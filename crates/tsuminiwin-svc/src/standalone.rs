@@ -5,10 +5,10 @@
 //!   （`/launch?k=...`）を開くと、現在のユーザーのセッションが作られる
 //! - `wslc` は現在のユーザーのまま `StdSpawner` で実行する（トークンの切替なし）
 
-use crate::{assets, config, service_ctl, Options};
+use crate::paths::Paths;
+use crate::{assets, config, logging, service_ctl, Options};
 use anyhow::{Context, Result};
 use std::net::SocketAddr;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::oneshot;
@@ -45,25 +45,16 @@ impl Running {
     }
 }
 
-/// 単体モードの既定データ保存先（`%LOCALAPPDATA%\TsuminiWin`）。
-pub fn default_data_dir() -> PathBuf {
-    if let Some(p) = std::env::var_os("LOCALAPPDATA") {
-        return PathBuf::from(p).join("TsuminiWin");
-    }
-    if let Some(p) = std::env::var_os("XDG_DATA_HOME") {
-        return PathBuf::from(p).join("tsuminiwin");
-    }
-    if let Some(h) = std::env::var_os("HOME") {
-        return PathBuf::from(h).join(".local/share/tsuminiwin");
-    }
-    PathBuf::from("./tsuminiwin-data")
+/// 単体モードの保存先（`--data-dir` > EXE と同じフォルダ > `%LOCALAPPDATA%\TsuminiWin`）。
+pub fn paths(o: &Options) -> Paths {
+    crate::paths::resolve(o.data_dir.as_deref(), crate::paths::user_fallback)
 }
 
 /// 単体サーバを起動する。`wslc` の場所は `o.wslc` > 設定ファイル > 既定の順。
 pub async fn start(o: &Options) -> Result<Running> {
-    let data_dir = o.data_dir.clone().unwrap_or_else(default_data_dir);
-    std::fs::create_dir_all(&data_dir).with_context(|| format!("{} を作成できません", data_dir.display()))?;
-    let cfg_path = o.config.clone().unwrap_or_else(|| data_dir.join("config.toml"));
+    let paths = paths(o);
+    paths.create_dirs()?;
+    let cfg_path = o.config.clone().unwrap_or_else(|| paths.config());
     let (mut cfg, warn) = config::Config::load(&cfg_path);
     if let Some(w) = warn {
         tracing::warn!("{w}");
@@ -73,7 +64,7 @@ pub async fn start(o: &Options) -> Result<Running> {
     }
     let wslc = config::resolve_wslc(&cfg.wslc.path);
     let runner = Runner::new(StdSpawner, wslc, cfg.wslc.max_parallel_per_user);
-    let store = Arc::new(Store::open(&data_dir.join("tsuminiwin.db")).context("データベースを開けません")?);
+    let store = Arc::new(Store::open(&paths.db()).context("データベースを開けません")?);
 
     let mut api_cfg = cfg.api_config();
     api_cfg.secure_cookie = false; // 127.0.0.1 の HTTP
@@ -125,6 +116,9 @@ pub async fn start(o: &Options) -> Result<Running> {
 /// `tsuminiwin-svc standalone`：前面で動かし URL を表示する（診断・開発・E2E 用）。
 pub fn run_foreground(o: Options) -> Result<()> {
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+    let p = paths(&o);
+    let (cfg, _) = config::Config::load(&o.config.clone().unwrap_or_else(|| p.config()));
+    let _log = logging::init(&p, &cfg, "tsuminiwin-standalone", false); // 標準出力は URL だけにする（E2E が 1 行目を読む）
     rt.block_on(async {
         let r = start(&o).await?;
         println!("{}", r.url);

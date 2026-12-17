@@ -1,0 +1,124 @@
+# 保存先（設定・データ・ログ）
+
+TsuminiWin が起動時に作るファイルの場所と中身。実装は `crates/tsuminiwin-svc/src/paths.rs`（場所）と `logging.rs`（ログ）。
+
+## 1. 保存先のルート
+
+起動のたびに、次の順でルートを決める。
+
+1. `--data-dir <フォルダ>` の指定（`tsuminiwin-svc.exe` のみ。開発・診断用）
+2. **実行ファイル（EXE）と同じフォルダ**（既定）。実際にファイルを作って消せるかを試し、書き込めるときだけ使う
+3. 書き込めない場合の退避先
+
+| 起動 | 既定のルート | 書き込めない場合 |
+|---|---|---|
+| `tsuminiwin.exe`（画面アプリ。単体モード・サービス連携モードとも） | `tsuminiwin.exe` のあるフォルダ | `%LOCALAPPDATA%\TsuminiWin` |
+| `tsuminiwin-svc.exe service`（サービス） | `tsuminiwin-svc.exe` のあるフォルダ。`install` 後は `%ProgramFiles%\TsuminiWin` | `%ProgramData%\TsuminiWin` |
+| `tsuminiwin-svc.exe standalone` / `--console` | `tsuminiwin-svc.exe` のあるフォルダ | 単体は `%LOCALAPPDATA%\TsuminiWin`、`--console` は `%ProgramData%\TsuminiWin` |
+
+- ZIP を展開したフォルダで `tsuminiwin.exe` を起動すると、そのフォルダに設定・データ・ログができる（持ち運べる形）。
+- サービスとして導入した後に `%ProgramFiles%\TsuminiWin\tsuminiwin.exe` を一般ユーザーで起動すると、`Program Files` には書き込めないため、画面アプリ自身のログは `%LOCALAPPDATA%\TsuminiWin` に出る。
+- 実際に使ったルートは、アプリログの起動時の行（`保存先: ...`）に出る。
+- 0.1.0 の先行版はルートを `%ProgramData%\TsuminiWin`（サービス）、`%LOCALAPPDATA%\TsuminiWin`（単体）に固定していた。古いデータは自動では移さない。
+
+## 2. ルートの下の配置
+
+```text
+<ルート>\
+  config.toml                         設定（無ければ既定値で動く。自動では作らない）
+  data\
+    tsuminiwin.db                     データベース
+    tls\cert.pem, key.pem             自己署名証明書（サービスのみ。config で別の証明書を指定しなければ初回に生成）
+  logs\
+    app\<名前>.YYYY-MM-DD.log         アプリログ
+    wslc\wslc.YYYY-MM-DD.log          wslc コマンドログ
+```
+
+アプリログのファイル名はプロセスごとに分かれる。
+
+| プロセス | アプリログ |
+|---|---|
+| 画面アプリ `tsuminiwin.exe` | `logs\app\tsuminiwin.YYYY-MM-DD.log` |
+| サービス・`--console` | `logs\app\tsuminiwin-svc.YYYY-MM-DD.log` |
+| `tsuminiwin-svc.exe standalone` | `logs\app\tsuminiwin-standalone.YYYY-MM-DD.log` |
+
+`install` は `data\` と `logs\` の継承を切り、SYSTEM と Administrators だけに権限を絞る（DB・秘密鍵・ユーザー名を一般ユーザーから読めなくする）。`config.toml` は `Program Files` の既定の権限（一般ユーザーは読み取りのみ）のまま。
+
+`uninstall` は `%ProgramFiles%\TsuminiWin` を消さない（設定・データ・ログが残る）。
+
+## 3. ログ
+
+### 3.1 アプリログ（`logs\app\`）
+
+アプリ自体の動作の記録。起動・停止、保存先と設定ファイル、待受アドレス、設定の読み込み警告、セッションの破棄、監査イベント（ログイン・操作の成否）、モードの切替、サービス登録の成否など。
+
+- レベルは `config.toml` の `[log] level`（既定 `info`）。`tracing` の書式（`debug`、`info,tsuminiwin_api=debug` など）を使える
+- `--console` で起動したときは標準エラーにも出す
+
+### 3.2 wslc コマンドログ（`logs\wslc\`）
+
+TsuminiWin が実行した `wslc` のコマンドを、1 回の実行につき 1 行で残す。画面の操作がどのコマンドになったか、失敗の原因が wslc 側かを後から追うためのもの。
+
+```text
+2026-12-17T22:34:26.29Z  INFO wslc container list --format json --no-trunc user=DESKTOP\alice outcome=success exit=0 ms=10
+2026-12-17T22:35:02.11Z  WARN wslc container rm web user=DESKTOP\alice outcome=failure exit=1 ms=85 stderr=Error: ...
+2026-12-17T22:36:10.40Z  INFO wslc container logs --follow web user=DESKTOP\alice outcome=stream_start
+2026-12-17T22:37:15.02Z  INFO wslc container logs --follow web user=DESKTOP\alice outcome=stream_end exit=0 ms=64620
+```
+
+| 項目 | 内容 |
+|---|---|
+| コマンド | 実行した引数（シェル引用つきの表示用文字列） |
+| `user` | 実行したアカウント |
+| `outcome` | `success` / `failure` / `partial_failure` / `cancelled` / `timeout` / `launch_error`。ストリーム（logs・events）は `stream_start` と `stream_end` |
+| `exit` | 終了コード（取れなければ `-1`） |
+| `ms` | 所要時間（ミリ秒） |
+| `stderr` | 失敗時だけ、標準エラーの先頭 500 文字（改行は空白に置換） |
+
+残さないもの：
+
+- 標準出力（量が多く、コンテナのログなど機密を含み得る）
+- `--env` / `-e` / `--build-arg` の値（`KEY=***` に伏せる）
+- パスワード（`registry login` は標準入力で渡すため、引数に現れない）
+
+レベル設定に関係なく、常に `info` 以上を記録する。
+
+### 3.3 保存期間
+
+どちらのログも日ごとにファイルを切り替え、`[log] retain_days`（既定 14）を超えた古いファイルを消す。
+
+### 3.4 Windows イベントログ（サービスのみ）
+
+監査イベントは、ファイルに加えて Windows イベントログ（アプリケーション、ソース `TsuminiWin`）にも書く。ソースは `install` が登録する。
+
+## 4. 設定ファイル（`config.toml`）
+
+無い項目は既定値。解析できない・値が不正なときは、全体を既定値にして起動し、アプリログに警告を出す。
+
+```toml
+[server]                       # サービスのみ
+bind = "127.0.0.1:47800"       # ループバック以外で待ち受けるには tls_cert / tls_key が必須
+allowed_hosts = ["localhost", "127.0.0.1"]
+tls_cert = ""                  # 空なら data\tls\ に自己署名を生成
+tls_key = ""
+
+[wslc]
+path = 'C:\Program Files\WSL\wslc.exe'   # 無ければ PATH から探す
+max_parallel_per_user = 4
+
+[auth]                         # サービスのみ
+allowed_group = "TsuminiWinUsers"
+logon_type = "interactive"     # interactive または batch
+idle_timeout_min = 30
+absolute_timeout_hour = 8
+lockout_threshold = 5
+lockout_minutes = 15
+allow_admin_mode = true
+
+[log]
+level = "info"
+retain_days = 14
+```
+
+`[wslc] list_timeout_sec` と `long_job_timeout_min` は読み込むが、現在は使っていない（コマンドごとの既定のタイムアウトを使う）。
+単体モードは `[server]` と `[auth]` を使わない（`127.0.0.1` の任意ポート、ログインなし）。

@@ -1,0 +1,74 @@
+# TsuminiWin 初期仕様
+
+0.x（先行版）時点の仕様のまとめ。詳しい設計の根拠は設計書 0.2（リポジトリ外）、実機で確かめた事実は `FACTS.md`、作業の進み具合は `PLAN.md`。
+
+## 1. 目的
+
+WSL 標準のコンテナ CLI `wslc.exe` を、Docker Desktop のような GUI で扱えるようにする。
+`wslc` の機能を置き換えるのではなく、`wslc` を子プロセスとして実行し、その JSON 出力を画面に出す。
+
+## 2. 動作モード
+
+画面アプリ `tsuminiwin.exe` は引数なしで起動し、状態から動作を決める。
+
+| モード | 条件 | 動作 |
+|---|---|---|
+| 単体モード | サービス未登録（または停止中） | プロセス内に HTTP サーバ（`127.0.0.1` の任意ポート）を立て、現在のユーザー権限で `wslc` を実行する。ログイン不要（起動ごとの起動トークン付き URL で入る） |
+| サービス連携モード | サービス `TsuminiWinSvc` が登録・稼働中 | サービスが配信する `https://localhost:47800/` を表示する。Windows アカウントでログインし、そのユーザーのトークンで `wslc` を実行する |
+
+- 3 秒ごとにサービスの状態を見て、モードを自動で切り替える（通知を出す）。
+- 閉じる・最小化でタスクトレイに格納する。トレイから再表示・サービス登録／解除（UAC）・ログオン時の自動起動・終了。
+- 二重起動は既存のウィンドウを前面に出す。
+
+サービス `tsuminiwin-svc.exe` は LocalSystem で動き、`LogonUserW` で認証、`CreateProcessAsUserW` + Job Object でユーザー権限の `wslc` を起動する（SYSTEM のまま `wslc` を実行しない）。
+
+## 3. 機能
+
+- コンテナ・イメージ・ボリューム・ネットワークの一覧と操作（起動・停止・再起動・削除・実行・ログ）
+- pull / push / build をジョブとして実行し、進捗の表示と取消
+- ホームでコンテナのリソース使用量（CPU・メモリ・ネットワーク）を 10 秒ごとに収集してグラフ表示（直近 1 時間、メモリ上のみ。再起動で消える。ログイン中のみ収集）
+- 通常権限と管理者権限（昇格トークン）は wslc の別セッション・別ストレージになるため、画面に現在のセッション名を表示
+- 設定・データ・ログは既定で EXE と同じフォルダ。アプリログと wslc コマンドログを分けて残す（`STORAGE.md`）
+
+## 4. 構成（Cargo ワークスペース）
+
+| クレート | 役割 |
+|---|---|
+| `wslc-model` | wslc の JSON 出力（JSON Lines / inspect 配列）の型とパーサ |
+| `wslc-commands` | 画面操作 → wslc 引数（シェル文字列を作らない引数ビルダー、引数インジェクション検証、ログ用の伏せ字表示） |
+| `wslc-runner` | wslc 子プロセス実行。終了コード判定、一部失敗の突合、タイムアウト、ストリーム、wslc コマンドログ。Windows は `CreateProcessAsUserW` + Job Object |
+| `winauth` | `LogonUserW` 認証、許可グループ、UAC トークン選択、プロファイルのロード |
+| `tsuminiwin-api` | axum の REST / WebSocket。CSRF、Host/Origin 検査、ロックアウト、監査、ジョブ、リソース収集 |
+| `tsuminiwin-svc` | サーバー本体（SCM、TLS = rustls + ring、設定、保存先、ログ、Web UI 埋め込み、イベントログ、`install` / `uninstall`、単体モード）。画面アプリからも lib として使う |
+| `tsuminiwin-ui` | Web UI（Leptos CSR / wasm32、trunk でビルドし `tsuminiwin-svc` に埋め込む） |
+| `tsuminiwin-desktop` | 画面アプリ `tsuminiwin.exe`（Tauri 2）。モード判定、トレイ、サービス登録・解除、自動起動 |
+
+UI とバックエンドは HTTP(S) で分ける（Tauri IPC は使わない）。サービス連携時は Session 0 のサービスが認証と実行を担うため。理由は `DESIGN_COMPARISON.md`。
+
+## 5. セキュリティの要点
+
+- `wslc` の引数は `Vec<OsString>` で組み立て、シェルを通さない。位置引数が `-` で始まるものは拒否する
+- パスワードは引数に載せず標準入力で渡し、使い終わったら消去する（`zeroize`）
+- 状態を変える API は CSRF トークン必須。Host / Origin を検査する。ログイン失敗はロックアウト
+- サービスはループバックで待ち受ける。LAN 公開は正規の証明書の指定が必須
+- サービス連携でログインできるのは許可グループ `TsuminiWinUsers` のメンバー
+- 単体モードは `127.0.0.1` の HTTP。Cookie は `HttpOnly; SameSite=Strict`、管理者モードは使えない
+
+## 6. 配布
+
+GitHub Releases の `TsuminiWin-v<版>-windows-x64.zip`（`tsuminiwin.exe` と `tsuminiwin-svc.exe`、`README.txt` = `dist-readme.txt`、`LICENSE`、`THIRD-PARTY-NOTICES.html`）。インストーラーは無い。
+
+| コマンド | 動作 |
+|---|---|
+| `tsuminiwin.exe` | 画面アプリ（上記のモード判定） |
+| `tsuminiwin-svc.exe service` | サービスとして起動（SCM が使う） |
+| `tsuminiwin-svc.exe install` | 管理者。`%ProgramFiles%\TsuminiWin` へコピー、`data\` `logs\` の権限設定、許可グループ作成、イベントログのソース登録、サービス登録（遅延自動開始、`WSLService` 依存、失敗時 1 分後に再起動）と開始、自己署名証明書を信頼ストアへ登録 |
+| `tsuminiwin-svc.exe uninstall` | 管理者。サービス削除、証明書削除、イベントログのソース削除。ファイル・設定・データ・ログ・許可グループは残す |
+| `tsuminiwin-svc.exe standalone` | 単体サーバを前面で起動し URL を表示（開発・診断・E2E） |
+| `tsuminiwin-svc.exe --console` | サービス本体を前面で起動（開発・診断） |
+
+## 7. 未実装・未検証
+
+- 未実装：Exec タブ（ConPTY の対話端末）、Files タブ、`settings.yaml` 編集、名前付きパイプ SSO、証明書ピン留め、Compose、英語 UI（設計書 13 章のフェーズ 2 を含む）
+- 実機（Windows 11 + wslc 3.0.5.0）で `wslc` の出力形式・終了コード・文字コード・管理者トークンの挙動は確認済み（`FACTS.md`）
+- **サービスとしての導入（`LogonUserW` 認証、`CreateProcessAsUserW` での起動、`install`）は実機で未検証**（設計書 V-02・V-08・V-09）。そのためリリースは先行版（pre-release）

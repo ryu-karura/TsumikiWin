@@ -5,3 +5,4 @@
 .DS_Store
 THIRD-PARTY-NOTICES.html
 crates/tsuminiwin-ui/dist
+/.dev-data

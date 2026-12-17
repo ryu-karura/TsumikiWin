@@ -1,7 +1,7 @@
 //! `config.toml`（設計書 9.3 節）。不正なら既定値で起動し、警告を返す。
 
 use serde::Deserialize;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -137,7 +137,6 @@ impl Config {
     }
 }
 
-/// 既定のデータフォルダ（`%ProgramData%\TsuminiWin`）。
 /// 設定の `wslc.path` が存在しなければ、PATH から `wslc.exe` を探す。見つからなければ元の値のまま。
 pub fn resolve_wslc(configured: &str) -> String {
     if Path::new(configured).exists() {
@@ -154,13 +153,6 @@ pub fn resolve_wslc(configured: &str) -> String {
         }
     }
     configured.to_string()
-}
-
-pub fn default_data_dir() -> PathBuf {
-    match std::env::var_os("ProgramData") {
-        Some(p) => PathBuf::from(p).join("TsuminiWin"),
-        None => PathBuf::from("./tsuminiwin-data"),
-    }
 }
 
 #[cfg(test)]

@@ -2,7 +2,7 @@
 //!
 //! 管理者権限（昇格したコマンドプロンプトまたは PowerShell）で実行する。やること：
 //! 1. EXE を `%ProgramFiles%\TsuminiWin\` へコピー
-//! 2. データフォルダ `%ProgramData%\TsuminiWin` を作り、SYSTEM と Administrators だけに権限を絞る
+//! 2. 保存先（コピー先と同じフォルダ）の `data\` と `logs\` を作り、SYSTEM と Administrators だけに権限を絞る
 //! 3. 許可グループ `TsuminiWinUsers` を作り、実行したユーザーを追加
 //! 4. イベントログのソースを登録
 //! 5. サービス登録（自動・遅延開始、WSL サービスに依存、失敗時は 1 分後に再起動）と起動
@@ -21,8 +21,9 @@ fn program_dir() -> PathBuf {
     PathBuf::from(std::env::var_os("ProgramFiles").unwrap_or_else(|| r"C:\Program Files".into())).join("TsuminiWin")
 }
 
-fn data_dir() -> PathBuf {
-    crate::config::default_data_dir()
+/// 導入後のサービスの保存先（EXE と同じフォルダ。`paths` 参照）。
+fn installed_paths() -> crate::paths::Paths {
+    crate::paths::Paths::at(program_dir())
 }
 
 /// コマンドを実行して成否を返す。出力は表示しない（`quiet`）か、そのまま流す。
@@ -115,12 +116,15 @@ fn install_inner() -> Result<()> {
         }
     }
 
-    let data = data_dir();
-    step(&format!("データフォルダの権限を設定: {}", data.display()));
-    std::fs::create_dir_all(&data)?;
-    let d = data.to_string_lossy().to_string();
-    if !run("icacls.exe", &[&d, "/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F"], true) {
-        bail!("データフォルダの権限設定に失敗しました");
+    // data（DB・証明書の秘密鍵）と logs（ユーザー名を含む）は一般ユーザーから読めないようにする
+    let paths = installed_paths();
+    paths.create_dirs()?;
+    for dir in [paths.data(), paths.logs()] {
+        step(&format!("フォルダの権限を設定: {}", dir.display()));
+        let d = dir.to_string_lossy().to_string();
+        if !run("icacls.exe", &[&d, "/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F"], true) {
+            bail!("{} の権限設定に失敗しました", dir.display());
+        }
     }
 
     step(&format!("許可グループ {GROUP} を作成（既にあれば何もしない）"));
@@ -161,7 +165,7 @@ fn install_inner() -> Result<()> {
     }
 
     step("自己署名証明書を信頼ストアへ登録（初回起動で作られるまで最大 30 秒待つ）");
-    let cert = data.join("tls").join("cert.pem");
+    let cert = paths.data().join("tls").join("cert.pem");
     for _ in 0..30 {
         if cert.exists() {
             break;
@@ -173,7 +177,7 @@ fn install_inner() -> Result<()> {
             println!("  証明書の登録に失敗しました。ブラウザーに警告が出る場合は {} を手動で信頼してください", cert.display());
         }
     } else {
-        println!("  証明書がまだ作られていません。サービスのログを確認してください");
+        println!("  証明書がまだ作られていません。サービスのログ（{}）を確認してください", paths.app_logs().display());
     }
 
     println!("\n完了しました。ブラウザーで https://localhost:47800/ を開き、Windows アカウントでログインしてください。");
@@ -198,7 +202,7 @@ fn uninstall_inner() -> Result<()> {
     stop_and_delete_service();
 
     step("信頼ストアから TsuminiWin の証明書だけを削除");
-    let cert = data_dir().join("tls").join("cert.pem");
+    let cert = installed_paths().data().join("tls").join("cert.pem");
     if cert.exists() {
         let ps = format!(
             "$c=New-Object Security.Cryptography.X509Certificates.X509Certificate2('{}'); certutil.exe -delstore Root $c.Thumbprint",
@@ -211,8 +215,7 @@ fn uninstall_inner() -> Result<()> {
     run("reg.exe", &["delete", EVENT_KEY, "/f"], true);
 
     println!("\n撤去しました。次のものは残してあります（不要なら手動で削除してください）：");
-    println!("  設定とデータ: {}", data_dir().display());
-    println!("  実行ファイル: {}", program_dir().display());
+    println!("  実行ファイル・設定・データ・ログ: {}", program_dir().display());
     println!("  許可グループ: {GROUP}（net localgroup {GROUP} /delete）");
     Ok(())
 }

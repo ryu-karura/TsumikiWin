@@ -4,12 +4,14 @@
 //!   それ以外（開発・テスト）は現在のユーザーで `std::process` を使う
 //! - `Runner`：タイムアウト・出力上限・文字コード・終了コード判定・ストリームを共通化
 
+mod cmdlog;
 mod decode;
 mod outcome;
 mod spawn;
 #[cfg(windows)]
 pub mod win;
 
+pub use cmdlog::TARGET as LOG_TARGET;
 pub use decode::decode_output;
 pub use outcome::{classify_error, extract_error_code, judge, CommandResult, ErrorClass, Outcome, TargetResult};
 pub use spawn::{ChildProc, Identity, Spawner, StdSpawner};
@@ -90,10 +92,12 @@ impl<S: Spawner> Runner<S> {
     /// コマンドを実行して完了まで待つ。終了コードで判定（一次判定）。
     pub async fn run(&self, id: &Identity, cmd: WslcCommand, cancel: CancelToken) -> CommandResult {
         let spawner = self.spawner.clone();
-        let (id, path) = (id.clone(), self.wslc_path.clone());
-        tokio::task::spawn_blocking(move || run_blocking(&*spawner, &id, &path, &cmd, &cancel))
+        let (id2, path, cmd2) = (id.clone(), self.wslc_path.clone(), cmd.clone());
+        let r = tokio::task::spawn_blocking(move || run_blocking(&*spawner, &id2, &path, &cmd2, &cancel))
             .await
-            .unwrap_or_else(|e| launch_failure(1, format!("内部エラー: {e}")))
+            .unwrap_or_else(|e| launch_failure(1, format!("内部エラー: {e}")));
+        cmdlog::finished(id, &cmd, &r);
+        r
     }
 
     /// logs・events などのストリーム実行。行単位でイベントを送る。
@@ -228,14 +232,18 @@ fn stream_blocking<S: Spawner>(
     cancel: &CancelToken,
     tx: tmpsc::Sender<StreamEvent>,
 ) {
+    let start = Instant::now();
     let mut child = match sp.spawn(id, path, cmd) {
         Ok(c) => c,
         Err(e) => {
-            let _ = tx.blocking_send(StreamEvent::Stderr(format!("wslc を起動できません: {e}")));
+            let msg = format!("wslc を起動できません: {e}");
+            cmdlog::stream_ended(id, cmd, None, 0, Some(&msg));
+            let _ = tx.blocking_send(StreamEvent::Stderr(msg));
             let _ = tx.blocking_send(StreamEvent::Exit(None));
             return;
         }
     };
+    cmdlog::stream_started(id, cmd);
     drop(child.stdin.take());
     let spawn_lines = |src: Option<Box<dyn Read + Send>>, err: bool| {
         let tx = tx.clone();
@@ -277,5 +285,6 @@ fn stream_blocking<S: Spawner>(
     };
     let _ = h1.join();
     let _ = h2.join();
+    cmdlog::stream_ended(id, cmd, exit, start.elapsed().as_millis() as u64, None);
     let _ = tx.blocking_send(StreamEvent::Exit(exit));
 }

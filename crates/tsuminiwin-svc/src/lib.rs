@@ -8,6 +8,8 @@ pub mod assets;
 pub mod config;
 #[cfg(windows)]
 mod eventlog;
+pub mod logging;
+pub mod paths;
 pub mod service_ctl;
 pub mod setup;
 pub mod standalone;
@@ -32,10 +34,11 @@ pub struct Options {
     /// 昇格した別ウィンドウで実行されたとき、終了前に Enter 待ちをする
     pub pause: bool,
     pub config: Option<PathBuf>,
+    /// 保存先のルート（既定は EXE と同じフォルダ。`paths` 参照）
     pub data_dir: Option<PathBuf>,
     pub wslc: Option<String>,
     pub dev_auth: bool,
-    /// `install` / `uninstall`
+    /// `install` / `uninstall` / `standalone`
     pub command: Option<String>,
 }
 
@@ -72,44 +75,21 @@ impl AuditSink for Fanout {
     }
 }
 
-fn init_logging(data_dir: &std::path::Path, cfg: &Config, console: bool) -> tracing_appender::non_blocking::WorkerGuard {
-    let dir = data_dir.join("logs");
-    let _ = std::fs::create_dir_all(&dir);
-    let appender = tracing_appender::rolling::RollingFileAppender::builder()
-        .rotation(tracing_appender::rolling::Rotation::DAILY)
-        .filename_prefix("tsuminiwin-svc")
-        .filename_suffix("log")
-        .max_log_files(cfg.log.retain_days.max(1))
-        .build(&dir)
-        .expect("ログフォルダを開けません");
-    let (nb, guard) = tracing_appender::non_blocking(appender);
-    let filter = tracing_subscriber::EnvFilter::try_new(&cfg.log.level).unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
-    let b = tracing_subscriber::fmt().with_env_filter(filter).with_ansi(false);
-    // コンソール実行ではファイルに加えて標準エラーにも出す
-    if console {
-        let _ = b.with_writer(std::io::stderr.and(nb)).try_init();
-    } else {
-        let _ = b.with_writer(nb).try_init();
-    }
-    guard
-}
-use tracing_subscriber::fmt::writer::MakeWriterExt;
-
 /// サービス本体。`shutdown` が完了したら新規受付を止めて終了する。
 pub async fn run(o: Options, shutdown: impl Future<Output = ()> + Send + 'static, on_ready: impl FnOnce()) -> Result<()> {
-    let data_dir = o.data_dir.clone().unwrap_or_else(config::default_data_dir);
-    std::fs::create_dir_all(&data_dir).with_context(|| format!("{} を作成できません", data_dir.display()))?;
-    let cfg_path = o.config.clone().unwrap_or_else(|| data_dir.join("config.toml"));
+    let paths = paths::resolve(o.data_dir.as_deref(), paths::service_fallback);
+    paths.create_dirs()?;
+    let cfg_path = o.config.clone().unwrap_or_else(|| paths.config());
     let (mut cfg, warn) = Config::load(&cfg_path);
     if let Some(w) = &o.wslc {
         cfg.wslc.path = w.clone();
     }
     cfg.wslc.path = config::resolve_wslc(&cfg.wslc.path);
-    let _log = init_logging(&data_dir, &cfg, o.console);
+    let _log = logging::init(&paths, &cfg, "tsuminiwin-svc", o.console);
     if let Some(w) = warn {
         tracing::warn!("{w}");
     }
-    tracing::info!("TsuminiWin サービスを起動します（設定: {}）", cfg_path.display());
+    tracing::info!("TsuminiWin サービスを起動します（保存先: {}、設定: {}）", paths.root.display(), cfg_path.display());
 
     // wslc の存在確認のみ。SYSTEM では実行しない（P2）。バージョン確認はユーザーログイン後
     if !std::path::Path::new(&cfg.wslc.path).exists() {
@@ -124,7 +104,7 @@ pub async fn run(o: Options, shutdown: impl Future<Output = ()> + Send + 'static
     }
 
     let (auth, exec) = build_backends(&cfg, &o)?;
-    let store = Arc::new(Store::open(&data_dir.join("tsuminiwin.db")).context("データベースを開けません")?);
+    let store = Arc::new(Store::open(&paths.db()).context("データベースを開けません")?);
     let mut api_cfg = cfg.api_config();
     api_cfg.secure_cookie = true;
     let state = AppState::new_with(
@@ -140,7 +120,7 @@ pub async fn run(o: Options, shutdown: impl Future<Output = ()> + Send + 'static
     let app = router(state.clone());
 
     let addr: SocketAddr = cfg.server.bind.parse()?;
-    let paths = tls::ensure_cert(&data_dir, &cfg.server.tls_cert, &cfg.server.tls_key, &cfg.server.allowed_hosts)?;
+    let paths = tls::ensure_cert(&paths.data(), &cfg.server.tls_cert, &cfg.server.tls_key, &cfg.server.allowed_hosts)?;
     let tls_cfg = tls::load(&paths).await?;
 
     // 期限切れセッションの掃除

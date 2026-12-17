@@ -35,3 +35,4 @@
 - 未実装：Exec（ConPTY）、Files、`settings.yaml` 編集、名前付きパイプ SSO、証明書ピン留め、Compose、英語 UI
 - 実装中に判明：HTTP/2 には Host ヘッダーが無い（`:authority` で判定するよう修正）、trunk のインライン初期化スクリプトは CSP でブロックされる（SHA-256 ハッシュを CSP に自動追加）、trunk の `wasm-opt` は最新 rustc の出力で失敗するため無効化
 - GitHub Actions（5 ジョブ＋インストーラー検証）が全て成功。配布は単一 EXE の ZIP に変更（`install` / `uninstall` は実機未確認）
+- 保存先を「EXE と同じフォルダ」（書き込めなければ従来の場所）に変更し、アプリログ（`logs\app\`）と wslc コマンドログ（`logs\wslc\`）を分けた（`docs/STORAGE.md`）。画面アプリもログを残す。初期仕様は `docs/SPEC.md` にまとめ、AI エージェント向けの指示を `AGENTS.md`（各フォルダ）に置いた

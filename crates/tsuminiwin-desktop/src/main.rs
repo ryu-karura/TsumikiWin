@@ -5,6 +5,7 @@
 //! - 単体モード中にサービスが登録・開始されたら、自動でサービスの画面に切り替える（逆も同様）
 //! - トレイメニューからサービスの登録・解除ができる（UAC の確認が出る）
 //! - 閉じる・最小化するとトレイに格納する
+//! - ログは保存先の `logs\app\tsuminiwin.*.log`、wslc コマンドは `logs\wslc\`（`docs/STORAGE.md`）
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -17,7 +18,7 @@ use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use tauri_plugin_notification::NotificationExt;
 use tsuminiwin_svc::service_ctl::{self, SERVICE_URL};
 use tsuminiwin_svc::standalone::{self, Running};
-use tsuminiwin_svc::Options;
+use tsuminiwin_svc::{config::Config, logging, Options};
 
 const LABEL: &str = "main";
 
@@ -102,6 +103,9 @@ fn spawn_watcher(app: AppHandle, register: MenuItem<tauri::Wry>, unregister: Men
                 },
                 _ => {}
             }
+            if let Some(m) = message {
+                tracing::info!("{m}");
+            }
             let _ = mode_label.set_text(match core.mode {
                 Mode::Service => "サービス連携モード",
                 Mode::Standalone => "単体モード（このアプリだけで動作）",
@@ -122,7 +126,7 @@ fn spawn_watcher(app: AppHandle, register: MenuItem<tauri::Wry>, unregister: Men
 }
 
 fn tracing_err(e: &str) {
-    eprintln!("TsuminiWin: {e}");
+    tracing::error!("{e}");
 }
 
 /// UAC で昇格して登録・解除する。別スレッドで待ち、結果を通知する。
@@ -130,13 +134,24 @@ fn elevated(app: &AppHandle, f: fn() -> Result<(), String>, ok: &'static str) {
     let app = app.clone();
     notify(&app, "管理者権限の確認（UAC）が表示されます。許可してください");
     std::thread::spawn(move || match f() {
-        Ok(()) => notify(&app, ok),
-        Err(e) => notify(&app, &e),
+        Ok(()) => {
+            tracing::info!("{ok}");
+            notify(&app, ok)
+        }
+        Err(e) => {
+            tracing::error!("サービスの登録・解除に失敗: {e}");
+            notify(&app, &e)
+        }
     });
 }
 
 fn main() {
     let hidden = std::env::args().any(|a| a == "--hidden");
+    // 単体モードと同じ保存先にログを書く（サービス連携モードでも画面アプリ自身のログはここ）
+    let paths = standalone::paths(&Options::default());
+    let (cfg, _) = Config::load(&paths.config());
+    let _log = logging::init(&paths, &cfg, "tsuminiwin", cfg!(debug_assertions));
+    tracing::info!("TsuminiWin 画面アプリを起動します（保存先: {}）", paths.root.display());
     tauri::Builder::default()
         // 二重起動は既存の画面を前面に出すだけ（必ず最初に登録する）
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_dashboard(app)))
@@ -144,7 +159,7 @@ fn main() {
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, Some(vec!["--hidden"])))
         .setup(move |app| {
             let core = tauri::async_runtime::block_on(decide()).map_err(|e| {
-                eprintln!("TsuminiWin を開始できません: {e}");
+                tracing::error!("TsuminiWin を開始できません: {e}");
                 e
             })?;
             app.manage(Shared(Mutex::new(core)));

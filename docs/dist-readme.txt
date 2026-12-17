@@ -19,8 +19,17 @@ TsuminiWin（wslc 用 GUI 管理ツール）
 
 【撤去】
   トレイメニューの「サービスの登録を解除…」、または管理者で  tsuminiwin-svc.exe uninstall
-  設定とデータ（%ProgramData%\TsuminiWin。単体モードは %LocalAppData%\TsuminiWin）は残す。
+  設定・データ・ログ（%ProgramFiles%\TsuminiWin の config.toml・data・logs）は残す。
   サービスの導入・撤去は、2 つの EXE を同じフォルダに置いたまま行う（サービスは Program Files にコピーされる）。
+
+【設定・データ・ログの保存先】
+  既定は EXE と同じフォルダ（書き込めなければ %LocalAppData%\TsuminiWin。サービスは %ProgramData%\TsuminiWin）。
+  サービスとして登録すると %ProgramFiles%\TsuminiWin が EXE のフォルダになる。
+    config.toml     設定（任意。無ければ既定値）
+    data\           データベース・証明書
+    logs\app\       アプリのログ（日ごと。既定 14 日分）
+    logs\wslc\      実行した wslc コマンドのログ（日ごと。--env の値は伏せる）
+  実際の保存先は logs\app\ のログの起動時の行（「保存先: ...」）にも出る。
 
 【メモ】
 - サービス連携モードでログインできるのは TsuminiWinUsers のメンバー。追加: net localgroup TsuminiWinUsers ユーザー名 /add

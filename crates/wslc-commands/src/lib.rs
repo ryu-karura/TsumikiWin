@@ -74,6 +74,25 @@ impl WslcCommand {
         }
         s
     }
+
+    /// ログ用の文字列。`--env` / `--build-arg` の値（`KEY=` より後ろ）を `***` に伏せる。
+    /// パスワードは標準入力で渡すため、引数には現れない。
+    pub fn display_redacted(&self) -> String {
+        const SECRET_VALUE_FLAGS: [&str; 3] = ["--env", "-e", "--build-arg"];
+        let mut s = String::from("wslc");
+        let mut mask_next = false;
+        for a in &self.args {
+            let a = a.to_string_lossy();
+            let shown = match (mask_next, a.split_once('=')) {
+                (true, Some((k, _))) => format!("{k}=***"),
+                _ => a.to_string(),
+            };
+            mask_next = SECRET_VALUE_FLAGS.contains(&a.as_ref());
+            s.push(' ');
+            s.push_str(&shell_quote(&shown));
+        }
+        s
+    }
 }
 
 fn shell_quote(s: &str) -> String {
@@ -602,6 +621,15 @@ mod tests {
         // シェルメタ文字は引数として渡るだけで解釈されない（検証は通り得るが、起動側が引用する）
         assert!(container_inspect("a;b&c\"d").is_ok());
         assert!(container_action(ContainerAction::Start, &[], false, false, 1).is_err());
+    }
+
+    #[test]
+    fn display_redacted_hides_env_values() {
+        let spec = RunSpec { image: "nginx".into(), env: ids(&["TOKEN=abc", "B=2"]), ..Default::default() };
+        let d = container_run(&spec, false).unwrap().display_redacted();
+        assert!(d.contains("--env \"TOKEN=***\""), "{d}");
+        assert!(d.contains("nginx"), "{d}");
+        assert!(!d.contains("abc"), "{d}");
     }
 
     #[test]

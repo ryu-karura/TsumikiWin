@@ -1,0 +1,14 @@
+# GitHub Copilot 向けの指示
+
+作業指示の本文はリポジトリ直下の `AGENTS.md`（Claude Code と共通）。作業するフォルダに `AGENTS.md` があれば、それも読むこと。
+
+- `crates/tsuminiwin-ui/AGENTS.md`：画面のデザイン指針
+- `crates/tsuminiwin-svc/AGENTS.md`：保存先・ログ・設定・`install`
+- `crates/wslc-commands/AGENTS.md`：wslc の引数の組み立て
+
+特に守ること（詳細は `AGENTS.md`）：
+
+- コメント・メッセージ・ドキュメント・コミットメッセージは日本語
+- `wslc` はシェルを通さず `WslcCommand` で実行する。パスワードを引数・ログに出さない
+- 設定・データ・ログの場所は `tsuminiwin_svc::paths::Paths` で決める（既定は EXE と同じフォルダ。`docs/STORAGE.md`）
+- 挙動を変えたら対応する `docs/` を同じコミットで直す

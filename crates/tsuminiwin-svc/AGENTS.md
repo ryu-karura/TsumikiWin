@@ -1,0 +1,44 @@
+# AGENTS.md — tsuminiwin-svc（サーバー本体）
+
+`tsuminiwin-svc.exe`（サービス・`install` / `uninstall`・単体サーバ）の本体。画面アプリ `tsuminiwin-desktop` からも lib として使う。
+利用者向けの説明は `docs/STORAGE.md`（保存先・ログ・設定）と `docs/SPEC.md`（モード・配布）。
+
+## ファイル
+
+- `lib.rs`：引数、サービス本体の起動 `run`（HTTPS・認証・監査）
+- `standalone.rs`：単体モード（現在のユーザー、`127.0.0.1` の HTTP、起動トークン）
+- `paths.rs`：保存先（ルートの決め方、`config.toml` / `data\` / `logs\app\` / `logs\wslc\`）
+- `logging.rs`：アプリログと wslc コマンドログの初期化
+- `config.rs`：`config.toml` の型・既定値・検査
+- `setup.rs`：`install` / `uninstall`
+- `service_ctl.rs`：サービスの状態確認と UAC 昇格での登録・解除
+- `winsvc.rs`・`eventlog.rs`：SCM とイベントログ（Windows のみ）
+- `tls.rs`：証明書（rustls + ring。aws-lc-rs は入れない）
+
+## 保存先
+
+- ルートは `paths::resolve(--data-dir, 退避先)`：指定 > EXE と同じフォルダ（書き込めるとき）> 退避先（サービス `%ProgramData%`、単体 `%LOCALAPPDATA%`）
+- ファイルの場所は `Paths` のメソッドから取る。`join("…")` でパスを組み立てない。新しい種類のファイルは `Paths` にメソッドを足す
+- `install` 後のサービスのルートは `%ProgramFiles%\TsuminiWin`。秘密を置くフォルダ（`data\`・`logs\`）は `setup.rs` で SYSTEM と Administrators だけに絞る。新しいフォルダを足したら権限設定も足す
+- 既定の保存先を変えると既存の利用者のデータが見えなくなる。変えるなら `docs/STORAGE.md` に移行方法を書く
+
+## ログ
+
+- `logging::init(&paths, &cfg, <プレフィックス>, console)` をプロセスの最初に 1 回呼び、戻り値をプロセス終了まで保持する（drop すると書き込まれない分が残る）
+- プレフィックスはプロセスごと：`tsuminiwin`（画面アプリ）、`tsuminiwin-svc`、`tsuminiwin-standalone`
+- `standalone` の標準出力は URL の 1 行だけ（CI の E2E が 1 行目を読む）。ログを標準出力に出さない
+- wslc コマンドログはターゲット `wslc`（`wslc_runner::LOG_TARGET`）。アプリログ側のフィルターから除外している
+
+## 設定
+
+- 項目を足したら：`config.rs` の型と `Default`、必要なら `validate`、`docs/STORAGE.md` の例
+- 解析失敗・不正値は既定値で起動して警告する（起動を止めない）
+
+## 確認
+
+```bash
+cargo test -p tsuminiwin-svc --features dev-auth
+cargo run -p tsuminiwin-svc -- standalone --data-dir ./.dev-data --wslc target/debug/fake-wslc
+```
+
+`setup.rs`・`winsvc.rs`・`eventlog.rs` は実機で未検証。変更したら実機確認が要ることを明記する。
