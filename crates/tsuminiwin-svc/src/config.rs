@@ -6,6 +6,7 @@ use std::time::Duration;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
+#[derive(Default)]
 pub struct Config {
     pub server: Server,
     pub wslc: Wslc,
@@ -51,11 +52,6 @@ pub struct Log {
     pub retain_days: usize,
 }
 
-impl Default for Config {
-    fn default() -> Self {
-        Self { server: Default::default(), wslc: Default::default(), auth: Default::default(), log: Default::default() }
-    }
-}
 impl Default for Server {
     fn default() -> Self {
         Self { bind: "127.0.0.1:47800".into(), allowed_hosts: vec!["localhost".into(), "127.0.0.1".into()], tls_cert: String::new(), tls_key: String::new() }
