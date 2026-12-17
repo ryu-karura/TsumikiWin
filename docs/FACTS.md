@@ -43,3 +43,9 @@
 - `system session terminate` の help に位置引数の記載がない。セッション名・ID の渡し方は未確認。
 - `container cp <source> <target>`（`-a -L -q`）、`image save -o`、`image load -i`、`image import <file> [<image>]`、`network prune --force --filter`、`network connect <network> <container>` を help で確認。現在の引数は整合。
 - `image pull` が長時間止まる環境では、取得を `-WithContainer` から外し、取得済みイメージで確認する方針にする。
+
+## 既知の環境問題：セキュリティソフトの TLS 検査
+- 症状：`wslc image pull` が `Get "https://registry-1.docker.io/v2/": net/http: TLS handshake timeout`（`E_FAIL`）で失敗する。Windows 側の `curl.exe` と通常の WSL（`wsl -e curl`）は成功する。
+- 原因：Norton Safe Web が wslc セッション VM の通信を妨害していた（利用者の報告による。Issue の本文は未確認）。
+- 対処：Safe Web の一時無効化、または例外登録。
+- TsuminiWin への反映：取得系ジョブ（pull / push / build）が `E_FAIL` と `TLS handshake timeout` で失敗したとき、UI にこの案内を出す（未実装）。
