@@ -4,13 +4,8 @@ name: Release
 #  - main に push したとき、Cargo.toml のバージョン（[workspace.package]）に対応するタグ v<version> が無ければ、
 #    ビルドしてタグと GitHub Release をこの Action が作る（同じバージョンのタグがあれば何もしない）
 #  - 手動実行（workflow_dispatch）、または v* タグの push でも実行できる
+# 注意：main への push による自動リリースは一時停止中（手動実行のみ）。再開するときは push の条件を戻す。
 on:
-  push:
-    tags: ["v*"]
-    branches: ["main"]
-    paths:
-      - "Cargo.toml"
-      - ".github/workflows/release.yml"
   workflow_dispatch:
 
 permissions:
