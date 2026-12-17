@@ -5,7 +5,7 @@ use tsuminiwin_api::{AuditEvent, AuditSink};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::System::EventLog::{
-    DeregisterEventSource, RegisterEventSourceW, ReportEventW, EVENTLOG_ERROR_TYPE, EVENTLOG_INFORMATION_TYPE, EVENTLOG_WARNING_TYPE,
+    DeregisterEventSource, RegisterEventSourceW, ReportEventW, EVENTLOG_INFORMATION_TYPE, EVENTLOG_WARNING_TYPE,
 };
 
 pub struct EventLogSink {
@@ -43,9 +43,6 @@ impl EventLogSink {
     }
     pub fn warn(&self, id: u32, t: &str) {
         self.write(EVENTLOG_WARNING_TYPE.0, id, t);
-    }
-    pub fn error(&self, id: u32, t: &str) {
-        self.write(EVENTLOG_ERROR_TYPE.0, id, t);
     }
 }
 

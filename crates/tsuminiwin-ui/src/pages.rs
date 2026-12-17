@@ -88,7 +88,11 @@ pub fn Containers() -> impl IntoView {
         rows.get()
             .into_iter()
             .filter(|r| !only_running.get() || r["running"] == true)
-            .filter(|r| q.is_empty() || r["summary"]["Names"].as_str().unwrap_or("").to_lowercase().contains(&q) || r["summary"]["Image"].as_str().unwrap_or("").to_lowercase().contains(&q))
+            .filter(|r| {
+                q.is_empty()
+                    || r["summary"]["Names"].as_str().unwrap_or("").to_lowercase().contains(&q)
+                    || r["summary"]["Image"].as_str().unwrap_or("").to_lowercase().contains(&q)
+            })
             .collect::<Vec<_>>()
     };
     view! {
@@ -256,7 +260,9 @@ pub fn Images() -> impl IntoView {
         spawn_local(async move {
             let r = call("POST", "/images/pull", Some(json!({ "ref": image }))).await;
             if r.status == 202 {
-                notice.set(Some(Notice { ok: true, text: "Pull を開始しました。進捗は「ジョブ・操作ログ」で確認できます。".into() }));
+                notice.set(Some(Notice {
+                    ok: true, text: "Pull を開始しました。進捗は「ジョブ・操作ログ」で確認できます。".into()
+                }));
             } else {
                 notify(notice, &r);
             }

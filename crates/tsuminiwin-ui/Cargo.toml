@@ -9,6 +9,9 @@ description = "TsuminiWin: tsuminiwin-ui"
 publish = false
 name = "tsuminiwin-ui"
 
+[lib]
+crate-type = ["cdylib", "rlib"]
+
 [dependencies]
 console_error_panic_hook = "0.1.7"
 gloo-net = { version = "0.8.0", features = ["http"] }

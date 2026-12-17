@@ -118,7 +118,10 @@ mod tests {
     fn message_prefers_error() {
         let r = Reply { status: 403, body: serde_json::json!({"error":"x"}) };
         assert_eq!(r.message(), "x");
-        let r = Reply { status: 207, body: serde_json::json!({"ok":false,"outcome":"partial_failure","targets":[{"id":"a","ok":false,"message":"m"}]}) };
+        let r = Reply {
+            status: 207,
+            body: serde_json::json!({"ok":false,"outcome":"partial_failure","targets":[{"id":"a","ok":false,"message":"m"}]}),
+        };
         assert!(r.message().contains("一部失敗") && r.message().contains("失敗: a m"));
         assert!(!r.ok());
     }
