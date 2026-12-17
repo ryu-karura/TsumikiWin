@@ -1,0 +1,82 @@
+name: CI
+
+on:
+  push:
+    branches: [main, "claude/**"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  lint-test-linux:
+    name: Linux（fmt・clippy・test）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.97"
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --exclude tsuminiwin-ui --exclude tsuminiwin-desktop --all-targets --features tsuminiwin-svc/dev-auth
+      - run: cargo test --workspace --exclude tsuminiwin-ui --exclude tsuminiwin-desktop --features tsuminiwin-svc/dev-auth
+
+  windows:
+    name: Windows（本番ターゲットの check・test）
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.97"
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      # 本番構成（dev-auth なし）で Windows 実装（CreateProcessAsUserW・LogonUserW・SCM）を検査
+      - run: cargo clippy -p wslc-runner -p winauth -p tsuminiwin-svc --all-targets
+      - run: cargo test -p wslc-model -p wslc-commands -p wslc-runner -p tsuminiwin-api -p tsuminiwin-svc
+
+  wasm-ui:
+    name: Web UI（wasm32）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.97"
+          targets: wasm32-unknown-unknown
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy -p tsuminiwin-ui --target wasm32-unknown-unknown
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: trunk,wasm-bindgen-cli
+      - run: trunk build --release
+        working-directory: crates/tsuminiwin-ui
+
+  desktop:
+    name: デスクトップシェル（Tauri / Windows）
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.97"
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check -p tsuminiwin-desktop
+
+  deny:
+    name: cargo-deny（ライセンス・脆弱性・禁止クレート）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check

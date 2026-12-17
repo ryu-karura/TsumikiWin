@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><title>TsuminiWin 第三者ライセンス</title>
+<style>body{font-family:sans-serif;max-width:60rem;margin:2rem auto;padding:0 1rem}pre{white-space:pre-wrap;background:#f6f6f6;padding:.5rem}</style></head>
+<body>
+<h1>TsuminiWin 第三者ライセンス表記</h1>
+<p>TsuminiWin（MIT）は次のソフトウェアを利用しています。「WSL」「Windows」は Microsoft、「Docker」は Docker, Inc. の商標です。</p>
+<h2>ライセンス一覧</h2>
+<ul>{{#each overview}}<li><a href="#{{id}}">{{name}}</a> ({{count}})</li>{{/each}}</ul>
+{{#each licenses}}
+<section id="{{id}}"><h3>{{name}}</h3>
+<h4>利用しているクレート</h4>
+<ul>{{#each used_by}}<li><a href="{{#if crate.repository}}{{crate.repository}}{{else}}https://crates.io/crates/{{crate.name}}{{/if}}">{{crate.name}} {{crate.version}}</a></li>{{/each}}</ul>
+<pre>{{text}}</pre></section>
+{{/each}}
+<h2>JavaScript 資産・実行時コンポーネント</h2>
+<ul>
+<li>xterm.js（MIT）— Exec タブの端末表示（導入時に追記）</li>
+<li>Microsoft Edge WebView2 Runtime — Microsoft ソフトウェアライセンス条項に従い別途配布</li>
+</ul>
+</body></html>

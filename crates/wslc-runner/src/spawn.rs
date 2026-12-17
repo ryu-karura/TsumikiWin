@@ -37,11 +37,7 @@ pub struct StdSpawner;
 impl Spawner for StdSpawner {
     fn spawn(&self, id: &Identity, path: &Path, cmd: &WslcCommand) -> io::Result<ChildProc> {
         let mut c = Command::new(path);
-        c.args(&cmd.args)
-            .env("NO_COLOR", "1")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+        c.args(&cmd.args).env("NO_COLOR", "1").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         if let Some(d) = &id.profile_dir {
             if d.is_dir() {
                 c.current_dir(d);

@@ -59,7 +59,14 @@ impl JobStore {
         let mut v: Vec<_> = m
             .values()
             .filter(|j| j.owner_sid == sid)
-            .map(|j| JobInfo { id: j.id.clone(), kind: j.kind.clone(), title: j.title.clone(), started_at: j.started_at, state: j.state.clone(), exit_code: j.exit_code })
+            .map(|j| JobInfo {
+                id: j.id.clone(),
+                kind: j.kind.clone(),
+                title: j.title.clone(),
+                started_at: j.started_at,
+                state: j.state.clone(),
+                exit_code: j.exit_code,
+            })
             .collect();
         v.sort_by_key(|j| std::cmp::Reverse(j.started_at));
         v
@@ -102,7 +109,18 @@ pub fn start(state: &Arc<AppState>, s: &Arc<Session>, kind: &str, title: &str, c
     let started = now();
     state.jobs.jobs.lock().unwrap().insert(
         id.clone(),
-        Job { id: id.clone(), owner_sid: s.user.sid.clone(), kind: kind.into(), title: title.into(), started_at: started, state: JobState::Running, exit_code: None, log: vec![], tx, cancel: ctx },
+        Job {
+            id: id.clone(),
+            owner_sid: s.user.sid.clone(),
+            kind: kind.into(),
+            title: title.into(),
+            started_at: started,
+            state: JobState::Running,
+            exit_code: None,
+            log: vec![],
+            tx,
+            cancel: ctx,
+        },
     );
     let (state2, s2, id2, kind2, title2) = (state.clone(), s.clone(), id.clone(), kind.to_string(), title.to_string());
     tokio::spawn(async move {
@@ -141,7 +159,16 @@ pub fn start(state: &Arc<AppState>, s: &Arc<Session>, kind: &str, title: &str, c
             j.log.join("\n")
         };
         state2.jobs.push(&id2, format!("[終了] {final_state:?} 終了コード={exit:?}"));
-        let rec = JobRecord { id: id2.clone(), kind: kind2, title: title2, started_at: started, finished_at: now(), exit_code: exit.map(i64::from), outcome: format!("{final_state:?}").to_lowercase(), log };
+        let rec = JobRecord {
+            id: id2.clone(),
+            kind: kind2,
+            title: title2,
+            started_at: started,
+            finished_at: now(),
+            exit_code: exit.map(i64::from),
+            outcome: format!("{final_state:?}").to_lowercase(),
+            log,
+        };
         if let Err(e) = state2.store.add_job(&s2.user.sid, &rec) {
             tracing::warn!("ジョブ履歴の保存に失敗: {e}");
         }

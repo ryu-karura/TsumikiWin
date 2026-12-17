@@ -63,7 +63,12 @@ fn run_service() -> Result<()> {
                 let _ = sd_rx.await;
             },
             move || {
-                let _ = handle.set_service_status(status(ServiceState::Running, ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN, 0, Duration::ZERO));
+                let _ = handle.set_service_status(status(
+                    ServiceState::Running,
+                    ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN,
+                    0,
+                    Duration::ZERO,
+                ));
             },
         ))
     })();

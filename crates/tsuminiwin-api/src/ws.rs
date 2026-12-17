@@ -39,7 +39,12 @@ async fn pump(mut socket: WebSocket, mut stream: wslc_runner::Stream) {
     let _ = socket.send(Message::Close(None)).await;
 }
 
-pub async fn container_logs(State(state): St, Authed(s): Authed, Path(id): Path<String>, ws: WebSocketUpgrade) -> Result<Response, ApiError> {
+pub async fn container_logs(
+    State(state): St,
+    Authed(s): Authed,
+    Path(id): Path<String>,
+    ws: WebSocketUpgrade,
+) -> Result<Response, ApiError> {
     let cmd = c::container_logs(&id, true, 1000, true)?;
     let stream = state.exec.stream(&s.user.identity, cmd);
     Ok(ws.on_upgrade(move |sock| pump(sock, stream)))
@@ -56,7 +61,8 @@ pub async fn container_exec(Authed(_s): Authed, Path(_id): Path<String>) -> ApiE
 }
 
 pub async fn job_stream(State(state): St, Authed(s): Authed, Path(id): Path<String>, ws: WebSocketUpgrade) -> Result<Response, ApiError> {
-    let (backlog, mut rx, st) = state.jobs.subscribe(&id, &s.user.sid).ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "ジョブが見つかりません"))?;
+    let (backlog, mut rx, st) =
+        state.jobs.subscribe(&id, &s.user.sid).ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "ジョブが見つかりません"))?;
     Ok(ws.on_upgrade(move |mut socket| async move {
         for l in backlog {
             if socket.send(Message::Text(l.into())).await.is_err() {

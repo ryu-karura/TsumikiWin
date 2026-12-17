@@ -11,7 +11,8 @@ use wslc_runner::{Runner, StdSpawner};
 
 fn app_with(cfg: ApiConfig) -> axum::Router {
     let runner = Runner::new(StdSpawner, env!("CARGO_BIN_EXE_fake-wslc"), 4);
-    let st = AppState::new(cfg, Arc::new(DevAuthenticator), Arc::new(runner), Arc::new(Store::memory().unwrap()), Arc::new(TracingAudit), None);
+    let st =
+        AppState::new(cfg, Arc::new(DevAuthenticator), Arc::new(runner), Arc::new(Store::memory().unwrap()), Arc::new(TracingAudit), None);
     router(st)
 }
 fn app() -> axum::Router {
@@ -44,7 +45,8 @@ async fn call(app: &axum::Router, method: &str, path: &str, cookie: Option<&str>
 
 /// ログインして (sid, csrf) を返す。
 async fn login(app: &axum::Router, account: &str, admin: bool) -> (String, String) {
-    let r = call(app, "POST", "/api/auth/login", None, None, Some(json!({"account": account, "password": "dev", "admin_mode": admin}))).await;
+    let r =
+        call(app, "POST", "/api/auth/login", None, None, Some(json!({"account": account, "password": "dev", "admin_mode": admin}))).await;
     assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
     let sc = r.headers.get(header::SET_COOKIE).unwrap().to_str().unwrap().to_string();
     assert!(sc.contains("HttpOnly") && sc.contains("SameSite=Strict"), "{sc}");
@@ -91,9 +93,19 @@ async fn host_and_origin_checks() {
     let a = app();
     let req = Request::builder().uri("/api/auth/me").header(header::HOST, "evil.example").body(Body::empty()).unwrap();
     assert_eq!(a.clone().oneshot(req).await.unwrap().status(), StatusCode::FORBIDDEN);
-    let req = Request::builder().uri("/api/auth/me").header(header::HOST, "localhost").header(header::ORIGIN, "https://evil.example").body(Body::empty()).unwrap();
+    let req = Request::builder()
+        .uri("/api/auth/me")
+        .header(header::HOST, "localhost")
+        .header(header::ORIGIN, "https://evil.example")
+        .body(Body::empty())
+        .unwrap();
     assert_eq!(a.clone().oneshot(req).await.unwrap().status(), StatusCode::FORBIDDEN);
-    let req = Request::builder().uri("/api/auth/me").header(header::HOST, "localhost:47800").header(header::ORIGIN, "https://localhost:47800").body(Body::empty()).unwrap();
+    let req = Request::builder()
+        .uri("/api/auth/me")
+        .header(header::HOST, "localhost:47800")
+        .header(header::ORIGIN, "https://localhost:47800")
+        .body(Body::empty())
+        .unwrap();
     let res = a.clone().oneshot(req).await.unwrap();
     assert_eq!(res.status(), StatusCode::UNAUTHORIZED); // Origin は通り、未ログインで 401
     for h in ["content-security-policy", "x-frame-options", "strict-transport-security", "x-content-type-options"] {
@@ -125,7 +137,15 @@ async fn container_list_and_actions() {
     assert_eq!(ok.status, StatusCode::OK);
     assert_eq!(ok.body["outcome"], "success");
 
-    let part = call(&a, "POST", "/api/containers/actions", Some(&sid), Some(&csrf), Some(json!({"action":"remove","ids":["aaaa1111","badbbbb2"]}))).await;
+    let part = call(
+        &a,
+        "POST",
+        "/api/containers/actions",
+        Some(&sid),
+        Some(&csrf),
+        Some(json!({"action":"remove","ids":["aaaa1111","badbbbb2"]})),
+    )
+    .await;
     assert_eq!(part.status, StatusCode::MULTI_STATUS);
     assert_eq!(part.body["outcome"], "partial_failure");
     assert_eq!(part.body["targets"][1]["ok"], false);
@@ -224,9 +244,25 @@ async fn pull_job_runs_and_is_owner_scoped() {
 async fn registry_password_not_leaked_in_response() {
     let a = app();
     let (sid, csrf) = login(&a, "rt", false).await;
-    let r = call(&a, "POST", "/api/registry/login", Some(&sid), Some(&csrf), Some(json!({"server":"ghcr.io","username":"me","password":"wrong"}))).await;
+    let r = call(
+        &a,
+        "POST",
+        "/api/registry/login",
+        Some(&sid),
+        Some(&csrf),
+        Some(json!({"server":"ghcr.io","username":"me","password":"wrong"})),
+    )
+    .await;
     assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(!r.body.to_string().contains("wrong"));
-    let r = call(&a, "POST", "/api/registry/login", Some(&sid), Some(&csrf), Some(json!({"server":"ghcr.io","username":"me","password":"right"}))).await;
+    let r = call(
+        &a,
+        "POST",
+        "/api/registry/login",
+        Some(&sid),
+        Some(&csrf),
+        Some(json!({"server":"ghcr.io","username":"me","password":"right"})),
+    )
+    .await;
     assert_eq!(r.status, StatusCode::OK);
 }

@@ -1,0 +1,46 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Windows インストーラーのビルド
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.97"
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: trunk,wasm-bindgen-cli,cargo-about,tauri-cli
+      - name: Web UI をビルド（サービスに埋め込まれる）
+        run: trunk build --release
+        working-directory: crates/tsuminiwin-ui
+      - name: サービスをビルド
+        run: cargo build --release -p tsuminiwin-svc
+      - name: 第三者ライセンス表記を生成
+        run: cargo about generate about.hbs -o THIRD-PARTY-NOTICES.html
+      - name: インストーラー（Tauri NSIS）をビルド
+        run: powershell -File installer/build.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tsuminiwin-windows
+          path: |
+            dist/*.exe
+            THIRD-PARTY-NOTICES.html
+      - name: GitHub Release に添付
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/*.exe
+            THIRD-PARTY-NOTICES.html

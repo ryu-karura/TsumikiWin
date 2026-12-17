@@ -141,7 +141,8 @@ mod tests {
         assert_eq!(ok.wslc_session, "wslc-cli-rt");
         let bad = a.logon(LogonRequest { account: "rt".into(), password: Zeroizing::new("x".into()), admin_mode: false }).await;
         assert!(matches!(bad, Err(AuthError::InvalidCredentials)));
-        let adm = a.logon(LogonRequest { account: "root-admin".into(), password: Zeroizing::new("dev".into()), admin_mode: true }).await.unwrap();
+        let adm =
+            a.logon(LogonRequest { account: "root-admin".into(), password: Zeroizing::new("dev".into()), admin_mode: true }).await.unwrap();
         assert_eq!(adm.wslc_session, "wslc-cli-admin-root-admin");
         let no = a.logon(LogonRequest { account: "rt".into(), password: Zeroizing::new("dev".into()), admin_mode: true }).await;
         assert!(matches!(no, Err(AuthError::NotAllowed)));

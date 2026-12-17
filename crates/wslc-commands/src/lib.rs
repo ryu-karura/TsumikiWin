@@ -59,13 +59,7 @@ pub struct WslcCommand {
 
 impl WslcCommand {
     fn new(kind: CommandKind, args: Vec<OsString>) -> Self {
-        Self {
-            args,
-            stdin: None,
-            kind,
-            targets: vec![],
-            timeout: kind.default_timeout(),
-        }
+        Self { args, stdin: None, kind, targets: vec![], timeout: kind.default_timeout() }
     }
     fn with_targets(mut self, t: &[String]) -> Self {
         self.targets = t.to_vec();
@@ -83,10 +77,7 @@ impl WslcCommand {
 }
 
 fn shell_quote(s: &str) -> String {
-    if !s.is_empty()
-        && s.chars()
-            .all(|c| c.is_ascii_alphanumeric() || "-_./:=@,+%".contains(c))
-    {
+    if !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_./:=@,+%".contains(c)) {
         s.to_string()
     } else {
         format!("\"{}\"", s.replace('"', "\\\""))
@@ -234,10 +225,7 @@ pub fn container_stats(ids: &[String]) -> Result<WslcCommand, CommandError> {
 
 pub fn container_inspect(id: &str) -> Result<WslcCommand, CommandError> {
     check_ref("コンテナ ID", id)?;
-    Ok(WslcCommand::new(
-        CommandKind::Query,
-        Args::of(&["container", "inspect", "--format", "json", id]).0,
-    ))
+    Ok(WslcCommand::new(CommandKind::Query, Args::of(&["container", "inspect", "--format", "json", id]).0))
 }
 
 /// start / stop / restart / kill / remove（複数 ID 可、確認プロンプトを避けるため remove は常に `--force`）。
@@ -290,10 +278,7 @@ pub fn container_exec(id: &str, shell: &str) -> Result<WslcCommand, CommandError
     if !["/bin/sh", "/bin/bash", "sh", "bash"].contains(&shell) {
         return Err(CommandError::Invalid { field: "シェル", value: shell.into() });
     }
-    Ok(WslcCommand::new(
-        CommandKind::Interactive,
-        Args::of(&["container", "exec", "--interactive", "--tty", id, shell]).0,
-    ))
+    Ok(WslcCommand::new(CommandKind::Interactive, Args::of(&["container", "exec", "--interactive", "--tty", id, shell]).0))
 }
 
 pub fn container_export(id: &str, output: &str) -> Result<WslcCommand, CommandError> {
@@ -638,8 +623,33 @@ mod tests {
         let c = container_run(&spec, false).unwrap();
         assert_eq!(
             strs(&c),
-            ["container","run","--detach","--name","web","--publish","8080:80/tcp","--volume","data:/data","--env","A=1",
-             "--restart","on-failure:3","--pull","missing","--rm","--gpus","all","--cpus","1.5","--memory","512m","nginx","sleep","10"]
+            [
+                "container",
+                "run",
+                "--detach",
+                "--name",
+                "web",
+                "--publish",
+                "8080:80/tcp",
+                "--volume",
+                "data:/data",
+                "--env",
+                "A=1",
+                "--restart",
+                "on-failure:3",
+                "--pull",
+                "missing",
+                "--rm",
+                "--gpus",
+                "all",
+                "--cpus",
+                "1.5",
+                "--memory",
+                "512m",
+                "nginx",
+                "sleep",
+                "10"
+            ]
         );
         assert!(c.display().starts_with("wslc container run --detach"));
         assert_eq!(strs(&container_run(&spec, true).unwrap())[1], "create");
@@ -674,7 +684,7 @@ mod tests {
 
     #[test]
     fn exec_shell_restricted() {
-        assert_eq!(strs(&container_exec("a", "/bin/sh").unwrap()), ["container","exec","--interactive","--tty","a","/bin/sh"]);
+        assert_eq!(strs(&container_exec("a", "/bin/sh").unwrap()), ["container", "exec", "--interactive", "--tty", "a", "/bin/sh"]);
         assert!(container_exec("a", "rm -rf /").is_err());
     }
 
@@ -683,7 +693,7 @@ mod tests {
         let c = container_logs("a", true, 1000, true).unwrap();
         assert_eq!(c.kind, CommandKind::Stream);
         assert_eq!(c.timeout, None);
-        assert_eq!(strs(&c), ["container","logs","--follow","--timestamps","--tail","1000","a"]);
+        assert_eq!(strs(&c), ["container", "logs", "--follow", "--timestamps", "--tail", "1000", "a"]);
         assert_eq!(container_logs("a", false, 10, false).unwrap().kind, CommandKind::Query);
     }
 

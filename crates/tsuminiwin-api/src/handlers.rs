@@ -23,7 +23,13 @@ type St = State<Arc<AppState>>;
 type R<T = Response> = Result<T, ApiError>;
 
 fn audit(state: &AppState, s: &Session, action: &str, target: &str, result: &str) {
-    state.audit.record(AuditEvent { event_id: 1100, user: s.user.account.clone(), action: action.into(), target: target.into(), result: result.into() });
+    state.audit.record(AuditEvent {
+        event_id: 1100,
+        user: s.user.account.clone(),
+        action: action.into(),
+        target: target.into(),
+        result: result.into(),
+    });
 }
 
 /// wslc を実行（並行数制限つき）。
@@ -100,11 +106,21 @@ pub struct LoginBody {
 }
 
 pub async fn login(State(state): St, parts: axum::http::request::Parts, Json(b): Json<LoginBody>) -> R {
-    let ip_key = format!("ip:{}", parts.extensions.get::<ConnectInfo<SocketAddr>>().map(|a| a.0.ip().to_string()).unwrap_or_else(|| "local".into()));
+    let ip_key =
+        format!("ip:{}", parts.extensions.get::<ConnectInfo<SocketAddr>>().map(|a| a.0.ip().to_string()).unwrap_or_else(|| "local".into()));
     let user_key = format!("user:{}", b.account.trim().to_lowercase());
     if let Some(left) = state.user_lockout.locked(&user_key).or_else(|| state.ip_lockout.locked(&ip_key)) {
-        state.audit.record(AuditEvent { event_id: 1001, user: b.account.clone(), action: "login".into(), target: "".into(), result: "locked".into() });
-        return Err(ApiError::new(StatusCode::TOO_MANY_REQUESTS, format!("ログイン試行が多すぎます。{} 秒後に再試行してください", left.as_secs() + 1)));
+        state.audit.record(AuditEvent {
+            event_id: 1001,
+            user: b.account.clone(),
+            action: "login".into(),
+            target: "".into(),
+            result: "locked".into(),
+        });
+        return Err(ApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            format!("ログイン試行が多すぎます。{} 秒後に再試行してください", left.as_secs() + 1),
+        ));
     }
     if b.admin_mode && !state.cfg.allow_admin_mode {
         return Err(ApiError::new(StatusCode::FORBIDDEN, "管理者モードは無効です"));
@@ -116,7 +132,13 @@ pub async fn login(State(state): St, parts: axum::http::request::Parts, Json(b):
             state.ip_lockout.success(&ip_key);
             state.sessions.reap();
             let s = state.sessions.create(user);
-            state.audit.record(AuditEvent { event_id: 1000, user: s.user.account.clone(), action: "login".into(), target: s.user.wslc_session.clone(), result: "success".into() });
+            state.audit.record(AuditEvent {
+                event_id: 1000,
+                user: s.user.account.clone(),
+                action: "login".into(),
+                target: s.user.wslc_session.clone(),
+                result: "success".into(),
+            });
             let body = json!({ "ok": true, "csrf_token": s.csrf, "user": user_json(&s) });
             let mut res = Json(body).into_response();
             res.headers_mut().insert(header::SET_COOKIE, set_cookie(&state, &s.id, state.cfg.absolute_timeout.as_secs() as i64));
@@ -125,7 +147,13 @@ pub async fn login(State(state): St, parts: axum::http::request::Parts, Json(b):
         Err(e) => {
             state.user_lockout.fail(&user_key);
             state.ip_lockout.fail(&ip_key);
-            state.audit.record(AuditEvent { event_id: 1001, user: account, action: "login".into(), target: "".into(), result: e.to_string() });
+            state.audit.record(AuditEvent {
+                event_id: 1001,
+                user: account,
+                action: "login".into(),
+                target: "".into(),
+                result: e.to_string(),
+            });
             let code = match e {
                 AuthError::InvalidCredentials => StatusCode::UNAUTHORIZED,
                 AuthError::NotAllowed => StatusCode::FORBIDDEN,
@@ -143,7 +171,13 @@ fn user_json(s: &Session) -> Value {
 }
 
 pub async fn logout(State(state): St, Authed(s): Authed) -> R {
-    state.audit.record(AuditEvent { event_id: 1002, user: s.user.account.clone(), action: "logout".into(), target: "".into(), result: "success".into() });
+    state.audit.record(AuditEvent {
+        event_id: 1002,
+        user: s.user.account.clone(),
+        action: "logout".into(),
+        target: "".into(),
+        result: "success".into(),
+    });
     state.sessions.remove(&s.id);
     let mut res = Json(json!({ "ok": true })).into_response();
     res.headers_mut().insert(header::SET_COOKIE, set_cookie(&state, "", 0));

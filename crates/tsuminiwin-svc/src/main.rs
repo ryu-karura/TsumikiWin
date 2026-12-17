@@ -184,5 +184,11 @@ fn main() -> Result<()> {
         return winsvc::run_as_service();
     }
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
-    rt.block_on(run(o, async { let _ = tokio::signal::ctrl_c().await; }, || {}))
+    rt.block_on(run(
+        o,
+        async {
+            let _ = tokio::signal::ctrl_c().await;
+        },
+        || {},
+    ))
 }

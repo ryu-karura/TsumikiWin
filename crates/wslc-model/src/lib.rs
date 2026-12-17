@@ -154,10 +154,7 @@ pub fn parse_lines<T: for<'de> Deserialize<'de>>(text: &str) -> Result<Vec<T>, P
         if line.is_empty() {
             continue;
         }
-        let v = serde_json::from_str(line).map_err(|source| ParseError::Line {
-            line: i + 1,
-            source,
-        })?;
+        let v = serde_json::from_str(line).map_err(|source| ParseError::Line { line: i + 1, source })?;
         out.push(v);
     }
     Ok(out)

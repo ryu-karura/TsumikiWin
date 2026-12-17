@@ -107,7 +107,16 @@ mod tests {
     #[test]
     fn jobs_are_per_user() {
         let s = Store::memory().unwrap();
-        let r = JobRecord { id: "j1".into(), kind: "pull".into(), title: "nginx".into(), started_at: 1, finished_at: 2, exit_code: Some(0), outcome: "success".into(), log: "ok".into() };
+        let r = JobRecord {
+            id: "j1".into(),
+            kind: "pull".into(),
+            title: "nginx".into(),
+            started_at: 1,
+            finished_at: 2,
+            exit_code: Some(0),
+            outcome: "success".into(),
+            log: "ok".into(),
+        };
         s.add_job("a", &r).unwrap();
         assert_eq!(s.jobs("a", 10).len(), 1);
         assert!(s.jobs("b", 10).is_empty());

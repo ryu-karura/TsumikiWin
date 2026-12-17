@@ -4,15 +4,15 @@ use crate::{split_account, AuthError, Authenticator, LogonRequest, LogonType, Us
 use std::ffi::c_void;
 use windows::core::{BOOL, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
-    CloseHandle, LocalFree, ERROR_LOGON_FAILURE, ERROR_LOGON_TYPE_NOT_GRANTED, ERROR_PASSWORD_EXPIRED, HANDLE, HLOCAL,
-    ERROR_ACCOUNT_RESTRICTION, ERROR_ACCOUNT_DISABLED, ERROR_ACCOUNT_LOCKED_OUT, ERROR_PASSWORD_MUST_CHANGE,
+    CloseHandle, LocalFree, ERROR_ACCOUNT_DISABLED, ERROR_ACCOUNT_LOCKED_OUT, ERROR_ACCOUNT_RESTRICTION, ERROR_LOGON_FAILURE,
+    ERROR_LOGON_TYPE_NOT_GRANTED, ERROR_PASSWORD_EXPIRED, ERROR_PASSWORD_MUST_CHANGE, HANDLE, HLOCAL,
 };
 use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows::Win32::Security::{
-    CheckTokenMembership, CreateWellKnownSid, DuplicateTokenEx, GetTokenInformation, LogonUserW, LookupAccountNameW,
-    SecurityImpersonation, TokenElevationType, TokenElevationTypeFull, TokenElevationTypeLimited, TokenLinkedToken, TokenPrimary,
-    TokenUser, WinBuiltinAdministratorsSid, LOGON32_LOGON_BATCH, LOGON32_LOGON_INTERACTIVE, LOGON32_PROVIDER_DEFAULT, PSID,
-    SID_NAME_USE, TOKEN_ELEVATION_TYPE, TOKEN_LINKED_TOKEN, TOKEN_ACCESS_MASK, TOKEN_ALL_ACCESS, TOKEN_USER, TokenImpersonation,
+    CheckTokenMembership, CreateWellKnownSid, DuplicateTokenEx, GetTokenInformation, LogonUserW, LookupAccountNameW, SecurityImpersonation,
+    TokenElevationType, TokenElevationTypeFull, TokenElevationTypeLimited, TokenImpersonation, TokenLinkedToken, TokenPrimary, TokenUser,
+    WinBuiltinAdministratorsSid, LOGON32_LOGON_BATCH, LOGON32_LOGON_INTERACTIVE, LOGON32_PROVIDER_DEFAULT, PSID, SID_NAME_USE,
+    TOKEN_ACCESS_MASK, TOKEN_ALL_ACCESS, TOKEN_ELEVATION_TYPE, TOKEN_LINKED_TOKEN, TOKEN_USER,
 };
 use windows::Win32::UI::Shell::{GetUserProfileDirectoryW, LoadUserProfileW, UnloadUserProfile, PROFILEINFOW};
 use wslc_runner::Identity;
@@ -111,8 +111,16 @@ fn group_sid(name: &str) -> Option<Vec<u8>> {
     let mut sid = vec![0u8; sl as usize];
     let mut dom = vec![0u16; dl as usize];
     unsafe {
-        LookupAccountNameW(PCWSTR::null(), PCWSTR(n.as_ptr()), Some(PSID(sid.as_mut_ptr() as *mut c_void)), &mut sl, Some(PWSTR(dom.as_mut_ptr())), &mut dl, &mut us)
-            .ok()?;
+        LookupAccountNameW(
+            PCWSTR::null(),
+            PCWSTR(n.as_ptr()),
+            Some(PSID(sid.as_mut_ptr() as *mut c_void)),
+            &mut sl,
+            Some(PWSTR(dom.as_mut_ptr())),
+            &mut dl,
+            &mut us,
+        )
+        .ok()?;
     }
     Some(sid)
 }
@@ -176,7 +184,9 @@ impl WindowsAuthenticator {
             let code = (e.code().0 & 0xFFFF) as u32;
             return Err(if code == ERROR_LOGON_FAILURE.0 || code == ERROR_PASSWORD_EXPIRED.0 || code == ERROR_PASSWORD_MUST_CHANGE.0 {
                 AuthError::InvalidCredentials
-            } else if [ERROR_LOGON_TYPE_NOT_GRANTED.0, ERROR_ACCOUNT_RESTRICTION.0, ERROR_ACCOUNT_DISABLED.0, ERROR_ACCOUNT_LOCKED_OUT.0].contains(&code) {
+            } else if [ERROR_LOGON_TYPE_NOT_GRANTED.0, ERROR_ACCOUNT_RESTRICTION.0, ERROR_ACCOUNT_DISABLED.0, ERROR_ACCOUNT_LOCKED_OUT.0]
+                .contains(&code)
+            {
                 AuthError::NotAllowed
             } else {
                 AuthError::Other(format!("LogonUserW: Win32 エラー {code}"))
@@ -186,7 +196,8 @@ impl WindowsAuthenticator {
 
         // 許可グループ（権限は偽装トークンで確認する）
         let imp = dup(logon.0, false).map_err(|e| AuthError::Other(e.to_string()))?;
-        let gsid = group_sid(&self.allowed_group).ok_or_else(|| AuthError::Other(format!("許可グループ {} が存在しません", self.allowed_group)))?;
+        let gsid = group_sid(&self.allowed_group)
+            .ok_or_else(|| AuthError::Other(format!("許可グループ {} が存在しません", self.allowed_group)))?;
         if !is_member(imp.0, PSID(gsid.as_ptr() as *mut c_void)) {
             return Err(AuthError::NotAllowed);
         }
@@ -225,7 +236,8 @@ impl WindowsAuthenticator {
 
         let sid = sid_string(primary.0).map_err(|e| AuthError::Other(e.to_string()))?;
         let mut up = wide(&user);
-        let mut pi = PROFILEINFOW { dwSize: std::mem::size_of::<PROFILEINFOW>() as u32, lpUserName: PWSTR(up.as_mut_ptr()), ..Default::default() };
+        let mut pi =
+            PROFILEINFOW { dwSize: std::mem::size_of::<PROFILEINFOW>() as u32, lpUserName: PWSTR(up.as_mut_ptr()), ..Default::default() };
         // wslc はユーザープロファイル（LocalAppData）に状態を持つため、起動前にロード必須（P5）
         unsafe { LoadUserProfileW(primary.0, &mut pi) }.map_err(|e| AuthError::Other(format!("LoadUserProfileW: {e}")))?;
         let dir = profile_dir(primary.0);

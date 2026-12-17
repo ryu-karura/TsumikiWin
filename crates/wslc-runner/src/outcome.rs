@@ -83,9 +83,7 @@ fn matches_target(target: &str, line: &str) -> bool {
     if line.is_empty() {
         return false;
     }
-    line == target
-        || (line.len() >= 4 && target.starts_with(line))
-        || (target.len() >= 4 && line.starts_with(target))
+    line == target || (line.len() >= 4 && target.starts_with(line)) || (target.len() >= 4 && line.starts_with(target))
 }
 
 /// 終了コードと出力から結果を判定する。`targets` は一部失敗の突合対象。
@@ -93,20 +91,13 @@ pub fn judge(exit_code: u32, targets: &[String], stdout: &str, stderr: &str) -> 
     let ok_lines: Vec<&str> = stdout.lines().collect();
     let mut per: Vec<TargetResult> = targets
         .iter()
-        .map(|t| TargetResult {
-            id: t.clone(),
-            ok: exit_code == 0 || ok_lines.iter().any(|l| matches_target(t, l)),
-            message: None,
-        })
+        .map(|t| TargetResult { id: t.clone(), ok: exit_code == 0 || ok_lines.iter().any(|l| matches_target(t, l)), message: None })
         .collect();
     if exit_code == 0 {
         return (Outcome::Success, per);
     }
     for r in per.iter_mut().filter(|r| !r.ok) {
-        r.message = stderr
-            .lines()
-            .find(|l| l.contains(&r.id))
-            .map(|l| l.trim().to_string());
+        r.message = stderr.lines().find(|l| l.contains(&r.id)).map(|l| l.trim().to_string());
     }
     let any_ok = per.iter().any(|r| r.ok);
     let any_ng = per.iter().any(|r| !r.ok);

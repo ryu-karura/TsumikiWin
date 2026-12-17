@@ -4,7 +4,9 @@
 use tsuminiwin_api::{AuditEvent, AuditSink};
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::HANDLE;
-use windows::Win32::System::EventLog::{DeregisterEventSource, RegisterEventSourceW, ReportEventW, EVENTLOG_ERROR_TYPE, EVENTLOG_INFORMATION_TYPE, EVENTLOG_WARNING_TYPE};
+use windows::Win32::System::EventLog::{
+    DeregisterEventSource, RegisterEventSourceW, ReportEventW, EVENTLOG_ERROR_TYPE, EVENTLOG_INFORMATION_TYPE, EVENTLOG_WARNING_TYPE,
+};
 
 pub struct EventLogSink {
     handle: HANDLE,
@@ -23,7 +25,16 @@ impl EventLogSink {
         let mut w: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
         let strings = [PWSTR(w.as_mut_ptr())];
         unsafe {
-            let _ = ReportEventW(self.handle, windows::Win32::System::EventLog::REPORT_EVENT_TYPE(kind), 0, event_id, None, 0, Some(&strings), None);
+            let _ = ReportEventW(
+                self.handle,
+                windows::Win32::System::EventLog::REPORT_EVENT_TYPE(kind),
+                0,
+                event_id,
+                None,
+                0,
+                Some(&strings),
+                None,
+            );
         }
     }
 

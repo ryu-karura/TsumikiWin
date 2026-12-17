@@ -13,7 +13,9 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 use std::sync::Arc;
 use windows::core::{BOOL, PCWSTR, PWSTR};
-use windows::Win32::Foundation::{CloseHandle, SetHandleInformation, ERROR_BROKEN_PIPE, HANDLE, HANDLE_FLAGS, HANDLE_FLAG_INHERIT, WAIT_OBJECT_0};
+use windows::Win32::Foundation::{
+    CloseHandle, SetHandleInformation, ERROR_BROKEN_PIPE, HANDLE, HANDLE_FLAGS, HANDLE_FLAG_INHERIT, WAIT_OBJECT_0,
+};
 use windows::Win32::Security::SECURITY_ATTRIBUTES;
 use windows::Win32::Storage::FileSystem::{ReadFile, WriteFile};
 use windows::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
@@ -89,7 +91,8 @@ fn pipe(child_reads: bool) -> io::Result<(Owned, Owned)> {
 /// Windows の引用規則で 1 引数をエスケープ（CommandLineToArgvW と整合）。
 pub fn quote_arg(arg: &OsStr, out: &mut Vec<u16>) {
     let w: Vec<u16> = arg.encode_wide().collect();
-    let needs = w.is_empty() || w.iter().any(|&c| c == b' ' as u16 || c == b'\t' as u16 || c == b'"' as u16 || c == b'\n' as u16 || c == 0x0B);
+    let needs =
+        w.is_empty() || w.iter().any(|&c| c == b' ' as u16 || c == b'\t' as u16 || c == b'"' as u16 || c == b'\n' as u16 || c == 0x0B);
     if !needs {
         out.extend(w);
         return;
