@@ -16,7 +16,7 @@ jobs:
     name: EXE（画面アプリ＋サービス）の ZIP をビルドしてリリース
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: バージョンとリリース要否を決める
         id: ver
         shell: pwsh
