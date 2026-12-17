@@ -47,5 +47,5 @@
 ## 既知の環境問題：セキュリティソフトの TLS 検査
 - 症状：`wslc image pull` が `Get "https://registry-1.docker.io/v2/": net/http: TLS handshake timeout`（`E_FAIL`）で失敗する。Windows 側の `curl.exe` と通常の WSL（`wsl -e curl`）は成功する。
 - 原因：Norton Safe Web が wslc セッション VM の通信を妨害していた（利用者の報告による。Issue の本文は未確認）。
-- 対処：Safe Web の一時無効化、または例外登録。
+- 対処：Safe Web の一時無効化、または例外登録。Docker Hub では `registry-1.docker.io`、`auth.docker.io`、`production.cloudfront.docker.com`（レイヤー配信。利用者の報告）が必要。
 - TsuminiWin への反映：取得系ジョブ（pull / push / build）が `E_FAIL` と `TLS handshake timeout` で失敗したとき、UI にこの案内を出す（未実装）。
