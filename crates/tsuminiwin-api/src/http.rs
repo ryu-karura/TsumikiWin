@@ -100,7 +100,7 @@ pub fn inline_script_hashes(html: &str) -> Vec<String> {
         let (attrs, after) = (&rest[..gt], &rest[gt + 1..]);
         let Some(end) = after.find("</script>") else { break };
         if !attrs.contains("src=") {
-            out.push(base64::engine::general_purpose::STANDARD.encode(Sha256::digest(after[..end].as_bytes())));
+            out.push(base64::engine::general_purpose::STANDARD.encode(Sha256::digest(&after.as_bytes()[..end])));
         }
         rest = &after[end..];
     }
