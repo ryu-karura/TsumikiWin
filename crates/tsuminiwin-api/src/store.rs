@@ -1,0 +1,115 @@
+//! ユーザー別設定とジョブ履歴の保存（SQLite、設計書 9.1 節）。
+
+use rusqlite::{params, Connection};
+use serde::Serialize;
+use std::path::Path;
+use std::sync::Mutex;
+
+pub struct Store {
+    db: Mutex<Connection>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct JobRecord {
+    pub id: String,
+    pub kind: String,
+    pub title: String,
+    pub started_at: i64,
+    pub finished_at: i64,
+    pub exit_code: Option<i64>,
+    pub outcome: String,
+    pub log: String,
+}
+
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS user_settings (sid TEXT PRIMARY KEY, json TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS job_history (
+  id TEXT PRIMARY KEY, sid TEXT NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL,
+  started_at INTEGER NOT NULL, finished_at INTEGER NOT NULL, exit_code INTEGER,
+  outcome TEXT NOT NULL, log TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS job_history_sid ON job_history (sid, finished_at DESC);
+";
+
+impl Store {
+    pub fn open(path: &Path) -> rusqlite::Result<Self> {
+        Self::init(Connection::open(path)?)
+    }
+    pub fn memory() -> rusqlite::Result<Self> {
+        Self::init(Connection::open_in_memory()?)
+    }
+    fn init(c: Connection) -> rusqlite::Result<Self> {
+        c.execute_batch(SCHEMA)?;
+        Ok(Self { db: Mutex::new(c) })
+    }
+
+    pub fn get_settings(&self, sid: &str) -> Option<String> {
+        let c = self.db.lock().unwrap();
+        c.query_row("SELECT json FROM user_settings WHERE sid = ?1", params![sid], |r| r.get(0)).ok()
+    }
+    pub fn put_settings(&self, sid: &str, json: &str) -> rusqlite::Result<()> {
+        let c = self.db.lock().unwrap();
+        c.execute(
+            "INSERT INTO user_settings (sid, json) VALUES (?1, ?2) ON CONFLICT(sid) DO UPDATE SET json = excluded.json",
+            params![sid, json],
+        )?;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_job(&self, sid: &str, r: &JobRecord) -> rusqlite::Result<()> {
+        let c = self.db.lock().unwrap();
+        c.execute(
+            "INSERT OR REPLACE INTO job_history (id, sid, kind, title, started_at, finished_at, exit_code, outcome, log)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+            params![r.id, sid, r.kind, r.title, r.started_at, r.finished_at, r.exit_code, r.outcome, r.log],
+        )?;
+        Ok(())
+    }
+    pub fn jobs(&self, sid: &str, limit: i64) -> Vec<JobRecord> {
+        let c = self.db.lock().unwrap();
+        let Ok(mut st) = c.prepare(
+            "SELECT id, kind, title, started_at, finished_at, exit_code, outcome, log FROM job_history
+             WHERE sid = ?1 ORDER BY finished_at DESC LIMIT ?2",
+        ) else {
+            return vec![];
+        };
+        st.query_map(params![sid, limit], |r| {
+            Ok(JobRecord {
+                id: r.get(0)?,
+                kind: r.get(1)?,
+                title: r.get(2)?,
+                started_at: r.get(3)?,
+                finished_at: r.get(4)?,
+                exit_code: r.get(5)?,
+                outcome: r.get(6)?,
+                log: r.get(7)?,
+            })
+        })
+        .map(|it| it.flatten().collect())
+        .unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_roundtrip_per_user() {
+        let s = Store::memory().unwrap();
+        assert!(s.get_settings("a").is_none());
+        s.put_settings("a", "{\"theme\":\"dark\"}").unwrap();
+        s.put_settings("a", "{\"theme\":\"light\"}").unwrap();
+        assert_eq!(s.get_settings("a").unwrap(), "{\"theme\":\"light\"}");
+        assert!(s.get_settings("b").is_none());
+    }
+
+    #[test]
+    fn jobs_are_per_user() {
+        let s = Store::memory().unwrap();
+        let r = JobRecord { id: "j1".into(), kind: "pull".into(), title: "nginx".into(), started_at: 1, finished_at: 2, exit_code: Some(0), outcome: "success".into(), log: "ok".into() };
+        s.add_job("a", &r).unwrap();
+        assert_eq!(s.jobs("a", 10).len(), 1);
+        assert!(s.jobs("b", 10).is_empty());
+    }
+}

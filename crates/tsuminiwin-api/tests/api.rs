@@ -1,0 +1,221 @@
+use axum::body::Body;
+use axum::http::{header, Request, StatusCode};
+use http_body_util::BodyExt;
+use serde_json::{json, Value};
+use std::sync::Arc;
+use std::time::Duration;
+use tower::ServiceExt;
+use tsuminiwin_api::{router, store::Store, ApiConfig, AppState, TracingAudit};
+use winauth::DevAuthenticator;
+use wslc_runner::{Runner, StdSpawner};
+
+fn app_with(cfg: ApiConfig) -> axum::Router {
+    let runner = Runner::new(StdSpawner, env!("CARGO_BIN_EXE_fake-wslc"), 4);
+    let st = AppState::new(cfg, Arc::new(DevAuthenticator), Arc::new(runner), Arc::new(Store::memory().unwrap()), Arc::new(TracingAudit), None);
+    router(st)
+}
+fn app() -> axum::Router {
+    app_with(ApiConfig { secure_cookie: false, ..Default::default() })
+}
+
+struct Resp {
+    status: StatusCode,
+    headers: axum::http::HeaderMap,
+    body: Value,
+}
+
+async fn call(app: &axum::Router, method: &str, path: &str, cookie: Option<&str>, csrf: Option<&str>, body: Option<Value>) -> Resp {
+    let mut b = Request::builder().method(method).uri(path).header(header::HOST, "localhost:47800");
+    if let Some(c) = cookie {
+        b = b.header(header::COOKIE, format!("tsw_sid={c}"));
+    }
+    if let Some(t) = csrf {
+        b = b.header("x-csrf-token", t);
+    }
+    let req = match body {
+        Some(v) => b.header(header::CONTENT_TYPE, "application/json").body(Body::from(v.to_string())).unwrap(),
+        None => b.body(Body::empty()).unwrap(),
+    };
+    let res = app.clone().oneshot(req).await.unwrap();
+    let (status, headers) = (res.status(), res.headers().clone());
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    Resp { status, headers, body: serde_json::from_slice(&bytes).unwrap_or(Value::Null) }
+}
+
+/// ログインして (sid, csrf) を返す。
+async fn login(app: &axum::Router, account: &str, admin: bool) -> (String, String) {
+    let r = call(app, "POST", "/api/auth/login", None, None, Some(json!({"account": account, "password": "dev", "admin_mode": admin}))).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    let sc = r.headers.get(header::SET_COOKIE).unwrap().to_str().unwrap().to_string();
+    assert!(sc.contains("HttpOnly") && sc.contains("SameSite=Strict"), "{sc}");
+    let sid = sc.split(';').next().unwrap().trim_start_matches("tsw_sid=").to_string();
+    (sid, r.body["csrf_token"].as_str().unwrap().to_string())
+}
+
+#[tokio::test]
+async fn unauthenticated_is_rejected() {
+    let a = app();
+    assert_eq!(call(&a, "GET", "/api/containers", None, None, None).await.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(call(&a, "GET", "/api/containers", Some("bogus"), None, None).await.status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn login_me_logout() {
+    let a = app();
+    let (sid, csrf) = login(&a, "rt", false).await;
+    let me = call(&a, "GET", "/api/auth/me", Some(&sid), None, None).await;
+    assert_eq!(me.body["user"]["session"], "wslc-cli-rt");
+    // CSRF なしのログアウトは拒否
+    assert_eq!(call(&a, "POST", "/api/auth/logout", Some(&sid), None, None).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(call(&a, "POST", "/api/auth/logout", Some(&sid), Some("wrong"), None).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(call(&a, "POST", "/api/auth/logout", Some(&sid), Some(&csrf), None).await.status, StatusCode::OK);
+    assert_eq!(call(&a, "GET", "/api/auth/me", Some(&sid), None, None).await.status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn wrong_password_and_lockout() {
+    let a = app();
+    for _ in 0..5 {
+        let r = call(&a, "POST", "/api/auth/login", None, None, Some(json!({"account":"x","password":"bad"}))).await;
+        assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+    }
+    // 6 回目は正しいパスワードでもロック
+    let r = call(&a, "POST", "/api/auth/login", None, None, Some(json!({"account":"x","password":"dev"}))).await;
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS);
+    // 別ユーザーは影響なし
+    login(&a, "y", false).await;
+}
+
+#[tokio::test]
+async fn host_and_origin_checks() {
+    let a = app();
+    let req = Request::builder().uri("/api/auth/me").header(header::HOST, "evil.example").body(Body::empty()).unwrap();
+    assert_eq!(a.clone().oneshot(req).await.unwrap().status(), StatusCode::FORBIDDEN);
+    let req = Request::builder().uri("/api/auth/me").header(header::HOST, "localhost").header(header::ORIGIN, "https://evil.example").body(Body::empty()).unwrap();
+    assert_eq!(a.clone().oneshot(req).await.unwrap().status(), StatusCode::FORBIDDEN);
+    let req = Request::builder().uri("/api/auth/me").header(header::HOST, "localhost:47800").header(header::ORIGIN, "https://localhost:47800").body(Body::empty()).unwrap();
+    let res = a.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED); // Origin は通り、未ログインで 401
+    for h in ["content-security-policy", "x-frame-options", "strict-transport-security", "x-content-type-options"] {
+        assert!(res.headers().contains_key(h), "{h}");
+    }
+}
+
+#[tokio::test]
+async fn container_list_and_actions() {
+    let a = app();
+    let (sid, csrf) = login(&a, "rt", false).await;
+    let l = call(&a, "GET", "/api/containers?all=true", Some(&sid), None, None).await;
+    assert_eq!(l.status, StatusCode::OK);
+    assert_eq!(l.body.as_array().unwrap().len(), 2);
+    assert_eq!(l.body[0]["running"], true);
+
+    let ok = call(&a, "POST", "/api/containers/actions", Some(&sid), Some(&csrf), Some(json!({"action":"stop","ids":["aaaa1111"]}))).await;
+    assert_eq!(ok.status, StatusCode::OK);
+    assert_eq!(ok.body["outcome"], "success");
+
+    let part = call(&a, "POST", "/api/containers/actions", Some(&sid), Some(&csrf), Some(json!({"action":"remove","ids":["aaaa1111","badbbbb2"]}))).await;
+    assert_eq!(part.status, StatusCode::MULTI_STATUS);
+    assert_eq!(part.body["outcome"], "partial_failure");
+    assert_eq!(part.body["targets"][1]["ok"], false);
+
+    // 引数インジェクション
+    let inj = call(&a, "POST", "/api/containers/actions", Some(&sid), Some(&csrf), Some(json!({"action":"start","ids":["--all"]}))).await;
+    assert_eq!(inj.status, StatusCode::BAD_REQUEST);
+    let unk = call(&a, "POST", "/api/containers/actions", Some(&sid), Some(&csrf), Some(json!({"action":"explode","ids":["a"]}))).await;
+    assert_eq!(unk.status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn run_returns_container_id() {
+    let a = app();
+    let (sid, csrf) = login(&a, "rt", false).await;
+    let r = call(&a, "POST", "/api/containers", Some(&sid), Some(&csrf), Some(json!({"image":"nginx","ports":["8080:80"]}))).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(r.body["data"]["container_id"], "cccc3333");
+    assert!(r.body["data"]["command"].as_str().unwrap().contains("--detach"));
+}
+
+#[tokio::test]
+async fn images_volumes_networks() {
+    let a = app();
+    let (sid, _) = login(&a, "rt", false).await;
+    let i = call(&a, "GET", "/api/images", Some(&sid), None, None).await;
+    assert_eq!(i.body[0]["reference"], "nginx:latest");
+    assert_eq!(i.body[1]["dangling"], true);
+    assert_eq!(call(&a, "GET", "/api/volumes", Some(&sid), None, None).await.body[0]["Name"], "data");
+    assert_eq!(call(&a, "GET", "/api/networks", Some(&sid), None, None).await.body[0]["Name"], "bridge");
+}
+
+#[tokio::test]
+async fn failure_is_reported_with_class() {
+    let a = app();
+    let (sid, _) = login(&a, "rt", false).await;
+    let r = call(&a, "GET", "/api/system/info", Some(&sid), None, None).await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(r.body["error_class"], "access_denied");
+}
+
+#[tokio::test]
+async fn admin_endpoints_require_admin_mode() {
+    let a = app();
+    let (sid, _) = login(&a, "rt", false).await;
+    assert_eq!(call(&a, "GET", "/api/admin/sessions", Some(&sid), None, None).await.status, StatusCode::FORBIDDEN);
+    // 管理者でない人が管理者モードを要求 → 拒否
+    let r = call(&a, "POST", "/api/auth/login", None, None, Some(json!({"account":"rt","password":"dev","admin_mode":true}))).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn settings_are_per_user() {
+    let a = app();
+    let (s1, c1) = login(&a, "alice", false).await;
+    let (s2, _) = login(&a, "bob", false).await;
+    assert_eq!(call(&a, "PUT", "/api/settings/user", Some(&s1), Some(&c1), Some(json!({"theme":"dark"}))).await.status, StatusCode::OK);
+    assert_eq!(call(&a, "GET", "/api/settings/user", Some(&s1), None, None).await.body["theme"], "dark");
+    assert_eq!(call(&a, "GET", "/api/settings/user", Some(&s2), None, None).await.body, json!({}));
+}
+
+#[tokio::test]
+async fn session_idle_timeout() {
+    let a = app_with(ApiConfig { secure_cookie: false, idle_timeout: Duration::from_millis(150), ..Default::default() });
+    let (sid, _) = login(&a, "rt", false).await;
+    assert_eq!(call(&a, "GET", "/api/auth/me", Some(&sid), None, None).await.status, StatusCode::OK);
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    assert_eq!(call(&a, "GET", "/api/auth/me", Some(&sid), None, None).await.status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn pull_job_runs_and_is_owner_scoped() {
+    let a = app();
+    let (sid, csrf) = login(&a, "rt", false).await;
+    let (other, other_csrf) = login(&a, "other", false).await;
+    let r = call(&a, "POST", "/api/images/pull", Some(&sid), Some(&csrf), Some(json!({"ref":"nginx"}))).await;
+    assert_eq!(r.status, StatusCode::ACCEPTED);
+    let id = r.body["job_id"].as_str().unwrap().to_string();
+    let mut done = false;
+    for _ in 0..50 {
+        let j = call(&a, "GET", "/api/jobs", Some(&sid), None, None).await;
+        if j.body["history"].as_array().is_some_and(|h| h.iter().any(|x| x["id"] == id.as_str() && x["outcome"] == "success")) {
+            done = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(done, "ジョブが完了しない");
+    let theirs = call(&a, "GET", "/api/jobs", Some(&other), None, None).await;
+    assert!(theirs.body["history"].as_array().unwrap().is_empty());
+    // 他人のジョブは取り消せない
+    assert_eq!(call(&a, "DELETE", &format!("/api/jobs/{id}"), Some(&other), Some(&other_csrf), None).await.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn registry_password_not_leaked_in_response() {
+    let a = app();
+    let (sid, csrf) = login(&a, "rt", false).await;
+    let r = call(&a, "POST", "/api/registry/login", Some(&sid), Some(&csrf), Some(json!({"server":"ghcr.io","username":"me","password":"wrong"}))).await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(!r.body.to_string().contains("wrong"));
+    let r = call(&a, "POST", "/api/registry/login", Some(&sid), Some(&csrf), Some(json!({"server":"ghcr.io","username":"me","password":"right"}))).await;
+    assert_eq!(r.status, StatusCode::OK);
+}

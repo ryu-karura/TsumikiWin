@@ -1,0 +1,150 @@
+//! 長時間処理（pull / push / build など）のジョブ管理（設計書 7.7 節）。
+
+use crate::session::{random_token, Session};
+use crate::store::JobRecord;
+use crate::AppState;
+use serde::Serialize;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+use tokio::sync::broadcast;
+use wslc_runner::{StreamEvent, WslcCommand};
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum JobState {
+    Running,
+    Success,
+    Failure,
+    Cancelled,
+    Timeout,
+}
+
+pub struct Job {
+    pub id: String,
+    pub owner_sid: String,
+    pub kind: String,
+    pub title: String,
+    pub started_at: i64,
+    pub state: JobState,
+    pub exit_code: Option<u32>,
+    pub log: Vec<String>,
+    pub tx: broadcast::Sender<String>,
+    cancel: tokio::sync::watch::Sender<bool>,
+}
+
+#[derive(Serialize)]
+pub struct JobInfo {
+    pub id: String,
+    pub kind: String,
+    pub title: String,
+    pub started_at: i64,
+    pub state: JobState,
+    pub exit_code: Option<u32>,
+}
+
+#[derive(Default)]
+pub struct JobStore {
+    jobs: Mutex<HashMap<String, Job>>,
+}
+
+fn now() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+impl JobStore {
+    /// 自分のジョブ一覧（実行中・完了直後）。
+    pub fn list(&self, sid: &str) -> Vec<JobInfo> {
+        let m = self.jobs.lock().unwrap();
+        let mut v: Vec<_> = m
+            .values()
+            .filter(|j| j.owner_sid == sid)
+            .map(|j| JobInfo { id: j.id.clone(), kind: j.kind.clone(), title: j.title.clone(), started_at: j.started_at, state: j.state.clone(), exit_code: j.exit_code })
+            .collect();
+        v.sort_by_key(|j| std::cmp::Reverse(j.started_at));
+        v
+    }
+
+    /// 過去ログと新着の購読を同時に取得する（所有者のみ）。
+    pub fn subscribe(&self, id: &str, sid: &str) -> Option<(Vec<String>, broadcast::Receiver<String>, JobState)> {
+        let m = self.jobs.lock().unwrap();
+        let j = m.get(id).filter(|j| j.owner_sid == sid)?;
+        Some((j.log.clone(), j.tx.subscribe(), j.state.clone()))
+    }
+
+    pub fn cancel(&self, id: &str, sid: &str) -> bool {
+        let m = self.jobs.lock().unwrap();
+        match m.get(id).filter(|j| j.owner_sid == sid && j.state == JobState::Running) {
+            Some(j) => {
+                let _ = j.cancel.send(true);
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn push(&self, id: &str, line: String) {
+        let mut m = self.jobs.lock().unwrap();
+        if let Some(j) = m.get_mut(id) {
+            if j.log.len() < 20_000 {
+                j.log.push(line.clone());
+            }
+            let _ = j.tx.send(line);
+        }
+    }
+}
+
+/// ジョブを開始して ID を返す。
+pub fn start(state: &Arc<AppState>, s: &Arc<Session>, kind: &str, title: &str, cmd: WslcCommand) -> String {
+    let id = random_token()[..16].to_string();
+    let (tx, _) = broadcast::channel(512);
+    let (ctx, mut crx) = tokio::sync::watch::channel(false);
+    let started = now();
+    state.jobs.jobs.lock().unwrap().insert(
+        id.clone(),
+        Job { id: id.clone(), owner_sid: s.user.sid.clone(), kind: kind.into(), title: title.into(), started_at: started, state: JobState::Running, exit_code: None, log: vec![], tx, cancel: ctx },
+    );
+    let (state2, s2, id2, kind2, title2) = (state.clone(), s.clone(), id.clone(), kind.to_string(), title.to_string());
+    tokio::spawn(async move {
+        let timeout = cmd.timeout;
+        // 並行数制限：枠が空くまでキュー待ち
+        let _permit = s2.limiter.clone().acquire_owned().await.ok();
+        let mut stream = state2.exec.stream(&s2.user.identity, cmd);
+        let deadline = async {
+            match timeout {
+                Some(t) => tokio::time::sleep(t).await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::pin!(deadline);
+        let (mut exit, mut final_state) = (None, JobState::Failure);
+        loop {
+            tokio::select! {
+                ev = stream.rx.recv() => match ev {
+                    Some(StreamEvent::Stdout(l)) | Some(StreamEvent::Stderr(l)) => state2.jobs.push(&id2, l),
+                    Some(StreamEvent::Exit(c)) => {
+                        exit = c;
+                        final_state = if c == Some(0) { JobState::Success } else { JobState::Failure };
+                        break;
+                    }
+                    None => break,
+                },
+                _ = crx.changed() => { stream.cancel(); final_state = JobState::Cancelled; break; }
+                _ = &mut deadline => { stream.cancel(); final_state = JobState::Timeout; break; }
+            }
+        }
+        let log = {
+            let mut m = state2.jobs.jobs.lock().unwrap();
+            let Some(j) = m.get_mut(&id2) else { return };
+            j.state = final_state.clone();
+            j.exit_code = exit;
+            j.log.join("\n")
+        };
+        state2.jobs.push(&id2, format!("[終了] {final_state:?} 終了コード={exit:?}"));
+        let rec = JobRecord { id: id2.clone(), kind: kind2, title: title2, started_at: started, finished_at: now(), exit_code: exit.map(i64::from), outcome: format!("{final_state:?}").to_lowercase(), log };
+        if let Err(e) = state2.store.add_job(&s2.user.sid, &rec) {
+            tracing::warn!("ジョブ履歴の保存に失敗: {e}");
+        }
+    });
+    id
+}

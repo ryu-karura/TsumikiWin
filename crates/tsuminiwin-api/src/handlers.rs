@@ -1,0 +1,427 @@
+//! REST ハンドラ。操作系は終了コードで成否を判定し、共通レスポンス（設計書 10 章）で返す。
+
+use crate::http::{set_cookie, ApiError, Authed};
+use crate::jobs;
+use crate::session::Session;
+use crate::{AppState, AuditEvent};
+use axum::extract::{ConnectInfo, Query, State};
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::net::SocketAddr;
+use std::sync::Arc;
+use winauth::{AuthError, LogonRequest};
+use wslc_commands as c;
+use wslc_commands::ContainerAction;
+use wslc_model::{parse_inspect, parse_list, ContainerSummary, ImageSummary, NamedResource};
+use wslc_runner::{CancelToken, CommandResult, Outcome, WslcCommand};
+use zeroize::Zeroizing;
+
+type St = State<Arc<AppState>>;
+type R<T = Response> = Result<T, ApiError>;
+
+fn audit(state: &AppState, s: &Session, action: &str, target: &str, result: &str) {
+    state.audit.record(AuditEvent { event_id: 1100, user: s.user.account.clone(), action: action.into(), target: target.into(), result: result.into() });
+}
+
+/// wslc を実行（並行数制限つき）。
+async fn exec(state: &AppState, s: &Session, cmd: WslcCommand) -> R<CommandResult> {
+    let _p = s.limiter.acquire().await.map_err(|_| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "停止中です"))?;
+    Ok(state.exec.run(&s.user.identity, cmd, CancelToken::new()).await)
+}
+
+fn status_for(o: &Outcome) -> StatusCode {
+    match o {
+        Outcome::Success => StatusCode::OK,
+        Outcome::PartialFailure => StatusCode::MULTI_STATUS,
+        Outcome::Failure(_) => StatusCode::UNPROCESSABLE_ENTITY,
+        Outcome::Timeout => StatusCode::GATEWAY_TIMEOUT,
+        Outcome::LaunchError(_) => StatusCode::BAD_GATEWAY,
+        Outcome::Cancelled => StatusCode::REQUEST_TIMEOUT,
+    }
+}
+
+/// 操作系の共通レスポンス。
+fn op_response(r: &CommandResult, extra: Option<Value>) -> Response {
+    let mut body = json!({
+        "ok": r.outcome.is_ok(),
+        "outcome": r.outcome.as_str(),
+        "exit_code": r.exit_code,
+        "targets": r.per_target,
+        "stderr": r.stderr,
+        "elapsed_ms": r.elapsed.as_millis() as u64,
+    });
+    if let Outcome::Failure(class) = &r.outcome {
+        body["error_class"] = json!(class);
+    }
+    if let Outcome::LaunchError(code) = &r.outcome {
+        body["win32_error"] = json!(code);
+    }
+    if let Some(x) = extra {
+        body["data"] = x;
+    }
+    (status_for(&r.outcome), Json(body)).into_response()
+}
+
+/// 状態を変える操作：実行→監査→共通レスポンス。
+async fn mutate(state: &AppState, s: &Session, action: &str, target: &str, cmd: WslcCommand) -> R {
+    let r = exec(state, s, cmd).await?;
+    audit(state, s, action, target, &format!("{} (exit={:?})", r.outcome.as_str(), r.exit_code));
+    Ok(op_response(&r, None))
+}
+
+/// 取得系：成功なら JSON を返し、失敗は共通レスポンス。
+async fn query<T: serde::Serialize>(
+    state: &AppState,
+    s: &Session,
+    cmd: WslcCommand,
+    parse: impl FnOnce(&str) -> Result<T, wslc_model::ParseError>,
+) -> R {
+    let r = exec(state, s, cmd).await?;
+    if !r.outcome.is_ok() {
+        return Ok(op_response(&r, None));
+    }
+    match parse(&r.stdout) {
+        Ok(v) => Ok(Json(v).into_response()),
+        Err(e) => Err(ApiError::new(StatusCode::BAD_GATEWAY, format!("wslc の出力を解析できません: {e}"))),
+    }
+}
+
+// ---------- 認証 ----------
+
+#[derive(Deserialize)]
+pub struct LoginBody {
+    pub account: String,
+    pub password: Zeroizing<String>,
+    #[serde(default)]
+    pub admin_mode: bool,
+}
+
+pub async fn login(State(state): St, parts: axum::http::request::Parts, Json(b): Json<LoginBody>) -> R {
+    let ip_key = format!("ip:{}", parts.extensions.get::<ConnectInfo<SocketAddr>>().map(|a| a.0.ip().to_string()).unwrap_or_else(|| "local".into()));
+    let user_key = format!("user:{}", b.account.trim().to_lowercase());
+    if let Some(left) = state.user_lockout.locked(&user_key).or_else(|| state.ip_lockout.locked(&ip_key)) {
+        state.audit.record(AuditEvent { event_id: 1001, user: b.account.clone(), action: "login".into(), target: "".into(), result: "locked".into() });
+        return Err(ApiError::new(StatusCode::TOO_MANY_REQUESTS, format!("ログイン試行が多すぎます。{} 秒後に再試行してください", left.as_secs() + 1)));
+    }
+    if b.admin_mode && !state.cfg.allow_admin_mode {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "管理者モードは無効です"));
+    }
+    let account = b.account.clone();
+    match state.auth.logon(LogonRequest { account: b.account, password: b.password, admin_mode: b.admin_mode }).await {
+        Ok(user) => {
+            state.user_lockout.success(&user_key);
+            state.ip_lockout.success(&ip_key);
+            state.sessions.reap();
+            let s = state.sessions.create(user);
+            state.audit.record(AuditEvent { event_id: 1000, user: s.user.account.clone(), action: "login".into(), target: s.user.wslc_session.clone(), result: "success".into() });
+            let body = json!({ "ok": true, "csrf_token": s.csrf, "user": user_json(&s) });
+            let mut res = Json(body).into_response();
+            res.headers_mut().insert(header::SET_COOKIE, set_cookie(&state, &s.id, state.cfg.absolute_timeout.as_secs() as i64));
+            Ok(res)
+        }
+        Err(e) => {
+            state.user_lockout.fail(&user_key);
+            state.ip_lockout.fail(&ip_key);
+            state.audit.record(AuditEvent { event_id: 1001, user: account, action: "login".into(), target: "".into(), result: e.to_string() });
+            let code = match e {
+                AuthError::InvalidCredentials => StatusCode::UNAUTHORIZED,
+                AuthError::NotAllowed => StatusCode::FORBIDDEN,
+                AuthError::Other(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            };
+            // 内部エラーの詳細は返さない
+            let msg = if matches!(e, AuthError::Other(_)) { "認証処理に失敗しました".to_string() } else { e.to_string() };
+            Err(ApiError::new(code, msg))
+        }
+    }
+}
+
+fn user_json(s: &Session) -> Value {
+    json!({ "account": s.user.account, "sid": s.user.sid, "session": s.user.wslc_session, "elevated": s.user.elevated, "is_admin": s.user.is_admin })
+}
+
+pub async fn logout(State(state): St, Authed(s): Authed) -> R {
+    state.audit.record(AuditEvent { event_id: 1002, user: s.user.account.clone(), action: "logout".into(), target: "".into(), result: "success".into() });
+    state.sessions.remove(&s.id);
+    let mut res = Json(json!({ "ok": true })).into_response();
+    res.headers_mut().insert(header::SET_COOKIE, set_cookie(&state, "", 0));
+    Ok(res)
+}
+
+pub async fn me(Authed(s): Authed) -> Json<Value> {
+    Json(json!({ "ok": true, "csrf_token": s.csrf, "user": user_json(&s) }))
+}
+
+// ---------- システム ----------
+
+pub async fn system_info(State(state): St, Authed(s): Authed) -> R {
+    query(&state, &s, c::system_info(), |t| parse_inspect(t)).await
+}
+pub async fn system_version(State(state): St, Authed(s): Authed) -> R {
+    query(&state, &s, c::version(), |t| parse_inspect(t)).await
+}
+
+// ---------- コンテナ ----------
+
+#[derive(Deserialize)]
+pub struct AllQ {
+    #[serde(default)]
+    all: bool,
+}
+
+pub async fn containers_list(State(state): St, Authed(s): Authed, Query(q): Query<AllQ>) -> R {
+    query(&state, &s, c::container_list(q.all), |t| {
+        let v: Vec<ContainerSummary> = parse_list(t)?;
+        Ok(v.into_iter().map(|x| json!({ "summary": x, "running": x.is_running() })).collect::<Vec<_>>())
+    })
+    .await
+}
+
+pub async fn containers_stats(State(state): St, Authed(s): Authed) -> R {
+    query(&state, &s, c::container_stats(&[])?, |t| parse_list::<Value>(t)).await
+}
+
+pub async fn containers_run(State(state): St, Authed(s): Authed, Json(spec): Json<RunBody>) -> R {
+    let cmd = c::container_run(&spec.spec, spec.create_only)?;
+    let display = cmd.display();
+    let r = exec(&state, &s, cmd).await?;
+    audit(&state, &s, if spec.create_only { "container create" } else { "container run" }, &spec.spec.image, r.outcome.as_str());
+    Ok(op_response(&r, Some(json!({ "container_id": r.stdout.trim(), "command": display }))))
+}
+
+#[derive(Deserialize)]
+pub struct RunBody {
+    #[serde(flatten)]
+    spec: c::RunSpec,
+    #[serde(default)]
+    create_only: bool,
+}
+
+pub async fn container_inspect(State(state): St, Authed(s): Authed, axum::extract::Path(id): axum::extract::Path<String>) -> R {
+    query(&state, &s, c::container_inspect(&id)?, |t| parse_inspect(t)).await
+}
+
+#[derive(Deserialize)]
+pub struct ActionBody {
+    action: String,
+    ids: Vec<String>,
+    #[serde(default)]
+    force: bool,
+    #[serde(default)]
+    volumes: bool,
+}
+
+pub async fn containers_actions(State(state): St, Authed(s): Authed, Json(b): Json<ActionBody>) -> R {
+    let action = match b.action.as_str() {
+        "start" => ContainerAction::Start,
+        "stop" => ContainerAction::Stop,
+        "restart" => ContainerAction::Restart,
+        "kill" => ContainerAction::Kill,
+        "remove" => ContainerAction::Remove,
+        other => return Err(ApiError::bad(format!("未対応の操作です: {other}"))),
+    };
+    // 確認プロンプトで拒否→終了コード 0 の罠（7.4 節）を避けるため、remove は常に --force
+    let force = b.force || action == ContainerAction::Remove;
+    let cmd = c::container_action(action, &b.ids, force, b.volumes, state.cfg.stop_timeout_sec)?;
+    mutate(&state, &s, &format!("container {}", b.action), &b.ids.join(","), cmd).await
+}
+
+pub async fn containers_prune(State(state): St, Authed(s): Authed) -> R {
+    mutate(&state, &s, "container prune", "", c::container_prune()).await
+}
+
+// ---------- イメージ ----------
+
+pub async fn images_list(State(state): St, Authed(s): Authed) -> R {
+    query(&state, &s, c::image_list(), |t| {
+        let v: Vec<ImageSummary> = parse_list(t)?;
+        Ok(v.into_iter()
+            .map(|x| json!({ "summary": x, "reference": x.reference(), "dangling": x.is_dangling(), "in_use": x.container_count() > 0 }))
+            .collect::<Vec<_>>())
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+pub struct RefBody {
+    #[serde(rename = "ref")]
+    reference: String,
+}
+
+pub async fn image_inspect(State(state): St, Authed(s): Authed, Json(b): Json<RefBody>) -> R {
+    query(&state, &s, c::image_inspect(&b.reference)?, |t| parse_inspect(t)).await
+}
+
+fn job_response(id: String) -> Response {
+    (StatusCode::ACCEPTED, Json(json!({ "ok": true, "job_id": id }))).into_response()
+}
+
+pub async fn images_pull(State(state): St, Authed(s): Authed, Json(b): Json<RefBody>) -> R {
+    let cmd = c::image_pull(&b.reference)?;
+    audit(&state, &s, "image pull", &b.reference, "accepted");
+    Ok(job_response(jobs::start(&state, &s, "pull", &b.reference, cmd)))
+}
+pub async fn images_push(State(state): St, Authed(s): Authed, Json(b): Json<RefBody>) -> R {
+    let cmd = c::image_push(&b.reference)?;
+    audit(&state, &s, "image push", &b.reference, "accepted");
+    Ok(job_response(jobs::start(&state, &s, "push", &b.reference, cmd)))
+}
+pub async fn images_build(State(state): St, Authed(s): Authed, Json(b): Json<c::BuildSpec>) -> R {
+    let cmd = c::image_build(&b)?;
+    let title = b.tags.first().cloned().unwrap_or_else(|| b.context.clone());
+    audit(&state, &s, "image build", &title, "accepted");
+    Ok(job_response(jobs::start(&state, &s, "build", &title, cmd)))
+}
+
+#[derive(Deserialize)]
+pub struct TagBody {
+    source: String,
+    target: String,
+}
+pub async fn images_tag(State(state): St, Authed(s): Authed, Json(b): Json<TagBody>) -> R {
+    mutate(&state, &s, "image tag", &b.target, c::image_tag(&b.source, &b.target)?).await
+}
+
+#[derive(Deserialize)]
+pub struct RemoveBody {
+    refs: Vec<String>,
+    #[serde(default)]
+    force: bool,
+}
+pub async fn images_delete(State(state): St, Authed(s): Authed, Json(b): Json<RemoveBody>) -> R {
+    mutate(&state, &s, "image remove", &b.refs.join(","), c::image_remove(&b.refs, b.force)?).await
+}
+
+#[derive(Deserialize, Default)]
+pub struct PruneBody {
+    #[serde(default)]
+    all: bool,
+}
+pub async fn images_prune(State(state): St, Authed(s): Authed, body: Option<Json<PruneBody>>) -> R {
+    let all = body.map(|b| b.0.all).unwrap_or(false);
+    mutate(&state, &s, "image prune", "", c::image_prune(all)).await
+}
+
+// ---------- ボリューム・ネットワーク ----------
+
+pub async fn volumes_list(State(state): St, Authed(s): Authed) -> R {
+    query(&state, &s, c::volume_list(), |t| parse_list::<NamedResource>(t)).await
+}
+#[derive(Deserialize)]
+pub struct NameBody {
+    name: String,
+}
+pub async fn volumes_create(State(state): St, Authed(s): Authed, Json(b): Json<NameBody>) -> R {
+    mutate(&state, &s, "volume create", &b.name, c::volume_create(&b.name)?).await
+}
+#[derive(Deserialize)]
+pub struct NamesBody {
+    names: Vec<String>,
+}
+pub async fn volumes_delete(State(state): St, Authed(s): Authed, Json(b): Json<NamesBody>) -> R {
+    mutate(&state, &s, "volume remove", &b.names.join(","), c::volume_remove(&b.names)?).await
+}
+pub async fn volumes_prune(State(state): St, Authed(s): Authed, body: Option<Json<PruneBody>>) -> R {
+    let all = body.map(|b| b.0.all).unwrap_or(false);
+    mutate(&state, &s, "volume prune", "", c::volume_prune(all)).await
+}
+
+pub async fn networks_list(State(state): St, Authed(s): Authed) -> R {
+    query(&state, &s, c::network_list(), |t| parse_list::<NamedResource>(t)).await
+}
+pub async fn networks_create(State(state): St, Authed(s): Authed, Json(b): Json<NameBody>) -> R {
+    mutate(&state, &s, "network create", &b.name, c::network_create(&b.name)?).await
+}
+pub async fn networks_delete(State(state): St, Authed(s): Authed, Json(b): Json<NamesBody>) -> R {
+    mutate(&state, &s, "network remove", &b.names.join(","), c::network_remove(&b.names)?).await
+}
+pub async fn networks_prune(State(state): St, Authed(s): Authed) -> R {
+    mutate(&state, &s, "network prune", "", c::network_prune()).await
+}
+#[derive(Deserialize)]
+pub struct ConnectBody {
+    network: String,
+    container: String,
+    #[serde(default = "yes")]
+    connect: bool,
+}
+fn yes() -> bool {
+    true
+}
+pub async fn networks_connect(State(state): St, Authed(s): Authed, Json(b): Json<ConnectBody>) -> R {
+    mutate(&state, &s, "network connect", &b.network, c::network_connect(&b.network, &b.container, b.connect)?).await
+}
+
+// ---------- レジストリ ----------
+
+#[derive(Deserialize)]
+pub struct RegLogin {
+    server: String,
+    username: String,
+    password: Zeroizing<String>,
+}
+pub async fn registry_login(State(state): St, Authed(s): Authed, Json(b): Json<RegLogin>) -> R {
+    // パスワードは標準入力で渡す。監査ログにも載せない
+    mutate(&state, &s, "registry login", &b.server, c::registry_login(&b.server, &b.username, b.password)?).await
+}
+#[derive(Deserialize)]
+pub struct ServerBody {
+    server: String,
+}
+pub async fn registry_logout(State(state): St, Authed(s): Authed, Json(b): Json<ServerBody>) -> R {
+    mutate(&state, &s, "registry logout", &b.server, c::registry_logout(&b.server)?).await
+}
+
+// ---------- ジョブ・設定・管理 ----------
+
+pub async fn jobs_list(State(state): St, Authed(s): Authed) -> Json<Value> {
+    Json(json!({ "running": state.jobs.list(&s.user.sid), "history": state.store.jobs(&s.user.sid, 100) }))
+}
+pub async fn job_cancel(State(state): St, Authed(s): Authed, axum::extract::Path(id): axum::extract::Path<String>) -> R {
+    if state.jobs.cancel(&id, &s.user.sid) {
+        audit(&state, &s, "job cancel", &id, "success");
+        Ok(Json(json!({ "ok": true })).into_response())
+    } else {
+        Err(ApiError::new(StatusCode::NOT_FOUND, "実行中のジョブがありません"))
+    }
+}
+
+pub async fn settings_get(State(state): St, Authed(s): Authed) -> Json<Value> {
+    let v = state.store.get_settings(&s.user.sid).and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_else(|| json!({}));
+    Json(v)
+}
+pub async fn settings_put(State(state): St, Authed(s): Authed, headers: HeaderMap, Json(v): Json<Value>) -> R {
+    let _ = headers;
+    if !v.is_object() {
+        return Err(ApiError::bad("設定は JSON オブジェクトで指定してください"));
+    }
+    let text = v.to_string();
+    if text.len() > 64 * 1024 {
+        return Err(ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "設定が大きすぎます"));
+    }
+    state.store.put_settings(&s.user.sid, &text).map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(json!({ "ok": true })).into_response())
+}
+/// `settings.yaml` の編集は設定キー（V-06）が未確定のため未対応。
+pub async fn settings_wslc_unsupported(Authed(_s): Authed) -> ApiError {
+    ApiError::new(StatusCode::NOT_IMPLEMENTED, "wslc の settings.yaml 編集は未実装です（検証項目 V-06）")
+}
+
+fn require_admin(s: &Session) -> R<()> {
+    if s.user.elevated {
+        Ok(())
+    } else {
+        Err(ApiError::new(StatusCode::FORBIDDEN, "管理者モードでログインしてください"))
+    }
+}
+pub async fn admin_sessions(State(state): St, Authed(s): Authed) -> R {
+    require_admin(&s)?;
+    let r = exec(&state, &s, c::session_list()).await?;
+    Ok(op_response(&r, Some(json!({ "lines": r.stdout.lines().collect::<Vec<_>>() }))))
+}
+pub async fn admin_session_terminate(State(state): St, Authed(s): Authed, Json(b): Json<NameBody>) -> R {
+    require_admin(&s)?;
+    mutate(&state, &s, "session terminate", &b.name, c::session_terminate(&b.name)?).await
+}
