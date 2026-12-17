@@ -62,3 +62,15 @@ alpine の取得後、コンテナの作成・停止・削除まで完了した�
 - **`stop` と `remove`** は stdout に対象の「名前」（CRLF 付き）を出力。ID ではなく指定した文字列がそのまま返る。
 - **一部失敗：** `remove --force <存在>, <存在しない>` は終了コード 0 で、存在するほうの名前だけを出力。`--force` ありでは一部失敗が表面化しない。`--force` なしでは終了コード 1（`WSLC_E_CONTAINER_NOT_FOUND`）。
 - 実データを `wslc-model` の回帰テストに追加した。
+
+## 5 回目の採取（管理者権限、-WithContainer なし）— V-01 解決
+- 昇格トークンでは `IsInRole(Administrators)` が True、整合性レベルは High。
+- **昇格トークンの `wslc` は別セッションを使う。** `system info` の `Sessions` に次の 2 つが並んだ：
+  - ID 1 `wslc-cli-toriihara`（通常権限）
+  - ID 2 `wslc-cli-admin-toriihara`（管理者権限、CreatorPid が別）
+- **ストレージも別。** 管理者側の `image list`・`container list`・`volume list` は空だった。通常権限側の alpine は見えない。network は管理者側で別 ID（bridge は `76d50f08afb4`）。
+- 実装への影響：
+  - TsuminiWin の既定は制限トークン（通常のコマンドプロンプトと同じセッション）で、設計どおりで正しい。
+  - 「管理者モード」は別の世界（別のコンテナ・イメージ一式）を操作する機能になる。UI に現在のセッション名（`system info` の `Sessions`）を常に表示し、取り違えを防ぐ。
+  - グローバルオプション `--session` で明示指定できるが、指定できる名前の規則は未確認。
+- 管理者権限でも help 出力や JSON の形は通常権限と同じ。

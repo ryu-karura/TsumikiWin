@@ -31,6 +31,7 @@
 
 - 完了：段階 0〜11。Linux で単体・結合テスト、HTTPS サービスの実起動、Web UI（Playwright）でログイン→一覧→停止まで確認済み
 - Windows 固有コード（`CreateProcessAsUserW`・`LogonUserW`・SCM・イベントログ）は GitHub Actions（windows-latest）で型検査・clippy・テスト。**実機での動作は未確認**（V-01〜V-09）
+- 実機採取で確認済み：V-01（昇格トークンは別セッション `wslc-cli-admin-<user>`）、V-03、V-04、V-05、V-06、V-07。詳細は `docs/FACTS.md`。未確認：V-02、V-08、V-09、`--session` の指定規則、UI でのセッション名表示。
 - 未実装：Exec（ConPTY）、Files、`settings.yaml` 編集、名前付きパイプ SSO、証明書ピン留め、Compose、英語 UI
 - 実装中に判明：HTTP/2 には Host ヘッダーが無い（`:authority` で判定するよう修正）、trunk のインライン初期化スクリプトは CSP でブロックされる（SHA-256 ハッシュを CSP に自動追加）、trunk の `wasm-opt` は最新 rustc の出力で失敗するため無効化
 - GitHub Actions（5 ジョブ＋インストーラー検証）が全て成功。NSIS インストーラーが CI でビルドできることを確認（インストール動作は実機未確認）
