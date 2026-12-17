@@ -1,6 +1,6 @@
 name: Build binaries (MSVC)
 
-# Windows（MSVC ツールチェーン）の GitHub ホストランナー上で、配布用の実行ファイルをビルドして成果物にする。
+# Windows（MSVC ツールチェーン）の GitHub ホストランナー上で、配布物（単一 EXE を ZIP にしたもの）をビルドして成果物にする。
 on:
   workflow_dispatch:
   push:
@@ -10,6 +10,7 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - "rust-toolchain.toml"
+      - "docs/dist-readme.txt"
       - ".github/workflows/build-binaries.yml"
 
 permissions:
@@ -35,25 +36,33 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@v2
         with:
-          tool: trunk,wasm-bindgen-cli
-      - name: Web UI をビルド（サービスに埋め込まれる）
+          tool: trunk,wasm-bindgen-cli,cargo-about
+      - name: Web UI をビルド（EXE に埋め込まれる）
         run: trunk build --release
         working-directory: crates/tsuminiwin-ui
-      - name: サービスとデスクトップシェルをビルド
-        run: cargo build --release --locked --target x86_64-pc-windows-msvc -p tsuminiwin-svc -p tsuminiwin-desktop
-      - name: 成果物を集めてハッシュを作る
+      - name: 単一の EXE をビルド
+        run: cargo build --release --locked --target x86_64-pc-windows-msvc -p tsuminiwin-svc
+      - name: 第三者ライセンス表記を生成
+        run: cargo about generate about.hbs -o THIRD-PARTY-NOTICES.html
+      - name: ZIP にまとめる
+        id: pkg
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force out | Out-Null
-          Copy-Item target/x86_64-pc-windows-msvc/release/tsuminiwin-svc.exe out/
-          Copy-Item target/x86_64-pc-windows-msvc/release/tsuminiwin-desktop.exe out/
-          Get-ChildItem out/*.exe | ForEach-Object {
-            $h = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
-            "$h  $($_.Name)" | Out-File -Append -Encoding ascii out/SHA256SUMS.txt
-          }
-          Get-Content out/SHA256SUMS.txt
+          $m = Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1
+          $version = $m.Matches[0].Groups[1].Value
+          $name = "TsuminiWin-v$version-windows-x64"
+          New-Item -ItemType Directory -Force "pkg/$name" | Out-Null
+          Copy-Item target/x86_64-pc-windows-msvc/release/tsuminiwin-svc.exe "pkg/$name/"
+          Copy-Item LICENSE, THIRD-PARTY-NOTICES.html "pkg/$name/"
+          Copy-Item docs/dist-readme.txt "pkg/$name/README.txt"
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Compress-Archive -Path "pkg/$name/*" -DestinationPath "dist/$name.zip" -Force
+          $h = (Get-FileHash "dist/$name.zip" -Algorithm SHA256).Hash.ToLower()
+          "$h  $name.zip" | Out-File -Encoding ascii "dist/SHA256SUMS.txt"
+          Get-Content dist/SHA256SUMS.txt
+          "version=$version" >> $env:GITHUB_OUTPUT
       - uses: actions/upload-artifact@v4
         with:
-          name: tsuminiwin-binaries-x86_64-pc-windows-msvc
-          path: out/*
+          name: tsuminiwin-windows-x64
+          path: dist/*
           if-no-files-found: error

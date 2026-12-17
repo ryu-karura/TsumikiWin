@@ -18,7 +18,7 @@ permissions:
 
 jobs:
   build:
-    name: Windows インストーラーのビルド
+    name: 単一 EXE の ZIP をビルドしてリリース
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -41,26 +41,39 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: "1.97"
-          targets: wasm32-unknown-unknown
+          targets: x86_64-pc-windows-msvc,wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@v2
         with:
-          tool: trunk,wasm-bindgen-cli,cargo-about,tauri-cli
-      - name: Web UI をビルド（サービスに埋め込まれる）
+          tool: trunk,wasm-bindgen-cli,cargo-about
+      - name: Web UI をビルド（EXE に埋め込まれる）
         run: trunk build --release
         working-directory: crates/tsuminiwin-ui
-      - name: サービスをビルド
-        run: cargo build --release -p tsuminiwin-svc
+      - name: 単一の EXE をビルド
+        run: cargo build --release --locked --target x86_64-pc-windows-msvc -p tsuminiwin-svc
       - name: 第三者ライセンス表記を生成
         run: cargo about generate about.hbs -o THIRD-PARTY-NOTICES.html
-      - name: インストーラー（Tauri NSIS）をビルド
-        run: powershell -File installer/build.ps1
+      - name: ZIP にまとめる
+        id: pkg
+        shell: pwsh
+        run: |
+          $m = Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1
+          $version = $m.Matches[0].Groups[1].Value
+          $name = "TsuminiWin-v$version-windows-x64"
+          New-Item -ItemType Directory -Force "pkg/$name" | Out-Null
+          Copy-Item target/x86_64-pc-windows-msvc/release/tsuminiwin-svc.exe "pkg/$name/"
+          Copy-Item LICENSE, THIRD-PARTY-NOTICES.html "pkg/$name/"
+          Copy-Item docs/dist-readme.txt "pkg/$name/README.txt"
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Compress-Archive -Path "pkg/$name/*" -DestinationPath "dist/$name.zip" -Force
+          $h = (Get-FileHash "dist/$name.zip" -Algorithm SHA256).Hash.ToLower()
+          "$h  $name.zip" | Out-File -Encoding ascii "dist/SHA256SUMS.txt"
+          Get-Content dist/SHA256SUMS.txt
+          "version=$version" >> $env:GITHUB_OUTPUT
       - uses: actions/upload-artifact@v4
         with:
-          name: tsuminiwin-windows
-          path: |
-            dist/*.exe
-            THIRD-PARTY-NOTICES.html
+          name: tsuminiwin-windows-x64
+          path: dist/*
       - name: GitHub Release を作成して添付（タグが無ければ作る）
         if: steps.ver.outputs.release == 'true'
         uses: softprops/action-gh-release@v2
@@ -72,5 +85,5 @@ jobs:
           prerelease: ${{ startsWith(steps.ver.outputs.version, '0.') }}
           generate_release_notes: true
           files: |
-            dist/*.exe
-            THIRD-PARTY-NOTICES.html
+            dist/*.zip
+            dist/SHA256SUMS.txt

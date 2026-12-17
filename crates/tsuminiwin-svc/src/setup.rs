@@ -1,0 +1,191 @@
+//! `tsuminiwin-svc install` / `uninstall`：単一 EXE だけで導入・撤去できるようにする（旧インストーラーの代替）。
+//!
+//! 管理者権限（昇格したコマンドプロンプトまたは PowerShell）で実行する。やること：
+//! 1. EXE を `%ProgramFiles%\TsuminiWin\` へコピー
+//! 2. データフォルダ `%ProgramData%\TsuminiWin` を作り、SYSTEM と Administrators だけに権限を絞る
+//! 3. 許可グループ `TsuminiWinUsers` を作り、実行したユーザーを追加
+//! 4. イベントログのソースを登録
+//! 5. サービス登録（自動・遅延開始、WSL サービスに依存、失敗時は 1 分後に再起動）と起動
+//! 6. 初回起動で作られた自己署名証明書を、このコンピューターの信頼ストアへ登録
+
+use anyhow::{bail, Context, Result};
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+const SERVICE: &str = "TsuminiWinSvc";
+const GROUP: &str = "TsuminiWinUsers";
+const EVENT_KEY: &str = r"HKLM\SYSTEM\CurrentControlSet\Services\EventLog\Application\TsuminiWin";
+
+fn program_dir() -> PathBuf {
+    PathBuf::from(std::env::var_os("ProgramFiles").unwrap_or_else(|| r"C:\Program Files".into())).join("TsuminiWin")
+}
+
+fn data_dir() -> PathBuf {
+    crate::config::default_data_dir()
+}
+
+/// コマンドを実行して成否を返す。出力は表示しない（`quiet`）か、そのまま流す。
+fn run(program: &str, args: &[&str], quiet: bool) -> bool {
+    let mut c = Command::new(program);
+    c.args(args);
+    if quiet {
+        c.stdout(Stdio::null()).stderr(Stdio::null());
+    }
+    c.status().map(|s| s.success()).unwrap_or(false)
+}
+
+fn step(msg: &str) {
+    println!("▶ {msg}");
+}
+
+fn is_admin() -> bool {
+    // `net session` は管理者権限がないと失敗する
+    run("net.exe", &["session"], true)
+}
+
+fn require_windows_admin() -> Result<()> {
+    if !cfg!(windows) {
+        bail!("install / uninstall は Windows 専用です");
+    }
+    if !is_admin() {
+        bail!("管理者権限が必要です。「管理者として実行」したコマンドプロンプトまたは PowerShell から実行してください");
+    }
+    Ok(())
+}
+
+fn stop_and_delete_service() {
+    run("sc.exe", &["stop", SERVICE], true);
+    // 停止の完了を待つ
+    for _ in 0..20 {
+        let stopped = Command::new("sc.exe")
+            .args(["query", SERVICE])
+            .output()
+            .map(|o| {
+                let t = String::from_utf8_lossy(&o.stdout).to_string();
+                t.contains("STOPPED") || !o.status.success()
+            })
+            .unwrap_or(true);
+        if stopped {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    run("sc.exe", &["delete", SERVICE], true);
+}
+
+pub fn install() -> Result<()> {
+    require_windows_admin()?;
+    let src = std::env::current_exe().context("実行ファイルの場所を取得できません")?;
+    let dir = program_dir();
+    let dst = dir.join("tsuminiwin-svc.exe");
+
+    step("既存のサービスを停止");
+    stop_and_delete_service();
+    std::thread::sleep(Duration::from_millis(1000));
+
+    step(&format!("実行ファイルをコピー: {}", dst.display()));
+    std::fs::create_dir_all(&dir)?;
+    if src != dst {
+        std::fs::copy(&src, &dst).with_context(|| format!("コピーに失敗しました: {}", dst.display()))?;
+    }
+
+    let data = data_dir();
+    step(&format!("データフォルダの権限を設定: {}", data.display()));
+    std::fs::create_dir_all(&data)?;
+    let d = data.to_string_lossy().to_string();
+    if !run("icacls.exe", &[&d, "/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F"], true) {
+        bail!("データフォルダの権限設定に失敗しました");
+    }
+
+    step(&format!("許可グループ {GROUP} を作成（既にあれば何もしない）"));
+    run("net.exe", &["localgroup", GROUP, "/add", "/comment:TsuminiWin users"], true);
+    if let (Some(dom), Some(user)) = (std::env::var_os("USERDOMAIN"), std::env::var_os("USERNAME")) {
+        let account = format!("{}\\{}", dom.to_string_lossy(), user.to_string_lossy());
+        if run("net.exe", &["localgroup", GROUP, &account, "/add"], true) {
+            println!("  {account} を {GROUP} に追加しました");
+        } else {
+            println!("  {account} は既に {GROUP} のメンバーか、追加できませんでした");
+        }
+    }
+
+    step("イベントログのソースを登録");
+    run(
+        "reg.exe",
+        &["add", EVENT_KEY, "/v", "EventMessageFile", "/t", "REG_EXPAND_SZ", "/d", r"%SystemRoot%\System32\EventCreate.exe", "/f"],
+        true,
+    );
+    run("reg.exe", &["add", EVENT_KEY, "/v", "TypesSupported", "/t", "REG_DWORD", "/d", "7", "/f"], true);
+
+    step("サービスを登録");
+    let bin = format!("\"{}\"", dst.display());
+    let created = run(
+        "sc.exe",
+        &["create", SERVICE, "binPath=", &bin, "start=", "delayed-auto", "depend=", "WSLService", "DisplayName=", "TsuminiWin Service"],
+        false,
+    );
+    if !created {
+        bail!("サービスの登録に失敗しました");
+    }
+    run("sc.exe", &["description", SERVICE, "wslc 用 GUI 管理ツール TsuminiWin のサービス"], true);
+    run("sc.exe", &["failure", SERVICE, "reset=", "86400", "actions=", "restart/60000/restart/60000//"], true);
+
+    step("サービスを開始");
+    if !run("sc.exe", &["start", SERVICE], false) {
+        bail!("サービスを開始できません。`wsl --update` で WSL を更新し、再度実行してください");
+    }
+
+    step("自己署名証明書を信頼ストアへ登録（初回起動で作られるまで最大 30 秒待つ）");
+    let cert = data.join("tls").join("cert.pem");
+    for _ in 0..30 {
+        if cert.exists() {
+            break;
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    if cert.exists() {
+        if !run("certutil.exe", &["-addstore", "-f", "Root", &cert.to_string_lossy()], true) {
+            println!("  証明書の登録に失敗しました。ブラウザーに警告が出る場合は {} を手動で信頼してください", cert.display());
+        }
+    } else {
+        println!("  証明書がまだ作られていません。サービスのログを確認してください");
+    }
+
+    println!("\n完了しました。ブラウザーで https://localhost:47800/ を開き、Windows アカウントでログインしてください。");
+    println!("ログインできるのは {GROUP} のメンバー（実行したユーザーは追加済み）です。追加: net localgroup {GROUP} <ユーザー名> /add");
+    Ok(())
+}
+
+pub fn uninstall() -> Result<()> {
+    require_windows_admin()?;
+    step("サービスを停止して削除");
+    stop_and_delete_service();
+
+    step("信頼ストアから TsuminiWin の証明書だけを削除");
+    let cert = data_dir().join("tls").join("cert.pem");
+    if cert.exists() {
+        let ps = format!(
+            "$c=New-Object Security.Cryptography.X509Certificates.X509Certificate2('{}'); certutil.exe -delstore Root $c.Thumbprint",
+            cert.display()
+        );
+        run("powershell.exe", &["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps], true);
+    }
+
+    step("イベントログのソースを削除");
+    run("reg.exe", &["delete", EVENT_KEY, "/f"], true);
+
+    println!("\n撤去しました。次のものは残してあります（不要なら手動で削除してください）：");
+    println!("  設定とデータ: {}", data_dir().display());
+    println!("  実行ファイル: {}", program_dir().display());
+    println!("  許可グループ: {GROUP}（net localgroup {GROUP} /delete）");
+    Ok(())
+}
+
+/// `install` / `uninstall` なら実行して true。
+pub fn dispatch(cmd: &str) -> Result<bool> {
+    match cmd {
+        "install" => install().map(|_| true),
+        "uninstall" => uninstall().map(|_| true),
+        _ => Ok(false),
+    }
+}

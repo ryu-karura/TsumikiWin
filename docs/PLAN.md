@@ -18,7 +18,7 @@
 | 7 | tsuminiwin-svc | 設定読込、TLS（rustls + ring、rcgen）、SCM 連携、コンソール実行モード | 起動して API 疎通、Windows 型検査 | [x] |
 | 8 | web-ui | Leptos CSR（ログイン、コンテナ一覧・操作、イメージ、ボリューム、ネットワーク） | `cargo check --target wasm32-unknown-unknown` | [x] |
 | 9 | desktop | Tauri 2 シェル、トレイ | Windows 型検査（可能な範囲） | [x] |
-| 10 | installer | NSIS フック（サービス登録・回復設定） | CI の Windows ジョブ | [x] |
+| 10 | setup | 単一 EXE の `install` / `uninstall`（サービス登録・回復設定・グループ・証明書）。旧 NSIS インストーラーは廃止 | Windows 実機（未確認） | [x] |
 | 11 | GitHub Actions | CI（fmt・clippy・test・Windows check・wasm・deny）、リリース、依存更新 | YAML 構文検査 | [x] |
 | 12 | 総点検 | 設計書との対応表、未実装一覧 | 全検証再実行 | [x] |
 
@@ -34,4 +34,4 @@
 - 実機採取で確認済み：V-01（昇格トークンは別セッション `wslc-cli-admin-<user>`）、V-03、V-04、V-05、V-06、V-07。詳細は `docs/FACTS.md`。未確認：V-02、V-08、V-09、`--session` の指定規則、UI でのセッション名表示。
 - 未実装：Exec（ConPTY）、Files、`settings.yaml` 編集、名前付きパイプ SSO、証明書ピン留め、Compose、英語 UI
 - 実装中に判明：HTTP/2 には Host ヘッダーが無い（`:authority` で判定するよう修正）、trunk のインライン初期化スクリプトは CSP でブロックされる（SHA-256 ハッシュを CSP に自動追加）、trunk の `wasm-opt` は最新 rustc の出力で失敗するため無効化
-- GitHub Actions（5 ジョブ＋インストーラー検証）が全て成功。NSIS インストーラーが CI でビルドできることを確認（インストール動作は実機未確認）
+- GitHub Actions（5 ジョブ＋インストーラー検証）が全て成功。配布は単一 EXE の ZIP に変更（`install` / `uninstall` は実機未確認）

@@ -18,10 +18,9 @@ Windows サービスとして常駐し、Windows アカウントで認証して�
 | `wslc-runner` | wslc 子プロセス実行。終了コード判定、一部失敗の突合、タイムアウト、ストリーム。Windows は `CreateProcessAsUserW` + Job Object |
 | `winauth` | `LogonUserW` 認証、許可グループ、UAC トークン選択、プロファイルのロード |
 | `tsuminiwin-api` | axum の REST / WebSocket。CSRF、Host/Origin 検査、ロックアウト、監査、ジョブ |
-| `tsuminiwin-svc` | サービス本体（SCM、TLS = rustls + ring、設定、Web UI 埋め込み、イベントログ） |
+| `tsuminiwin-svc` | サービス本体（SCM、TLS = rustls + ring、設定、Web UI 埋め込み、イベントログ）。`install` / `uninstall` で導入・撤去でき、これ 1 本で配布する |
 | `tsuminiwin-ui` | Web UI（Leptos CSR / wasm32） |
-| `tsuminiwin-desktop` | デスクトップシェル（Tauri 2。トレイ、自動起動） |
-| `installer/` | Tauri NSIS のインストールフック（サービス登録・回復設定・証明書の信頼登録） |
+| `tsuminiwin-desktop` | デスクトップシェル（Tauri 2。トレイ、自動起動）。配布物には含めない（ブラウザーで利用） |
 
 ## 開発
 
@@ -42,7 +41,20 @@ cargo run -p tsuminiwin-svc --features dev-auth -- --console --dev-auth \
 # https://localhost:47800/  アカウント: 任意 / パスワード: dev
 ```
 
-Windows の本番ビルドとインストーラーは `.github/workflows/release.yml` と `installer/build.ps1` を参照してください。
+## 配布と導入
+
+配布物は **単一の EXE（`tsuminiwin-svc.exe`、Web UI 埋め込み）を ZIP にしたもの** です（インストーラーはありません）。
+GitHub Releases の `TsuminiWin-v<版>-windows-x64.zip` を展開し、管理者権限で次を実行します。
+
+```bash
+.\tsuminiwin-svc.exe install
+```
+
+サービス登録・許可グループ `TsuminiWinUsers`（実行ユーザーを追加）・データフォルダの権限・イベントログ・証明書の信頼登録まで行います。
+その後 https://localhost:47800/ を開きます。撤去は `.\tsuminiwin-svc.exe uninstall`（設定とデータは残します）。
+
+ビルドとリリースは `.github/workflows/release.yml`（main の `Cargo.toml` のバージョンに対応するタグが無ければ、ビルドしてタグと Release を作成）と
+`.github/workflows/build-binaries.yml`（MSVC のランナーで ZIP を成果物として作成）です。
 
 ## 機能
 

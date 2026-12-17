@@ -1,12 +1,14 @@
 //! TsuminiWinSvc：Windows サービス本体（設計書 9 章）。
 //!
 //! - 既定：SCM から起動されるサービスとして動く（Windows）
+//! - `install` / `uninstall`：サービスの導入・撤去（管理者権限。単一 EXE の配布用）
 //! - `--console`：フォアグラウンド実行（開発・診断用。Ctrl+C で停止）
 
 mod assets;
 mod config;
 #[cfg(windows)]
 mod eventlog;
+mod setup;
 mod tls;
 
 use anyhow::{bail, Context, Result};
@@ -26,6 +28,8 @@ pub struct Options {
     pub data_dir: Option<PathBuf>,
     pub wslc: Option<String>,
     pub dev_auth: bool,
+    /// `install` / `uninstall`
+    pub command: Option<String>,
 }
 
 fn parse_args() -> Result<Options> {
@@ -33,13 +37,14 @@ fn parse_args() -> Result<Options> {
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
         match a.as_str() {
+            "install" | "uninstall" => o.command = Some(a),
             "--console" => o.console = true,
             "--dev-auth" => o.dev_auth = true,
             "--config" => o.config = Some(it.next().context("--config にパスが必要です")?.into()),
             "--data-dir" => o.data_dir = Some(it.next().context("--data-dir にパスが必要です")?.into()),
             "--wslc" => o.wslc = Some(it.next().context("--wslc にパスが必要です")?),
             "-h" | "--help" => {
-                println!("tsuminiwin-svc [--console] [--config <config.toml>] [--data-dir <dir>] [--wslc <wslc.exe>] [--dev-auth]");
+                println!("tsuminiwin-svc install | uninstall   （管理者権限。サービスの導入・撤去）\ntsuminiwin-svc [--console] [--config <config.toml>] [--data-dir <dir>] [--wslc <wslc.exe>] [--dev-auth]");
                 std::process::exit(0);
             }
             other => bail!("不明な引数: {other}"),
@@ -179,6 +184,10 @@ mod winsvc;
 
 fn main() -> Result<()> {
     let o = parse_args()?;
+    if let Some(cmd) = &o.command {
+        setup::dispatch(cmd)?;
+        return Ok(());
+    }
     #[cfg(windows)]
     if !o.console {
         return winsvc::run_as_service();
