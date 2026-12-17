@@ -9,20 +9,27 @@
 | # | 段階 | 内容 | 検証 | 状態 |
 |---|---|---|---|---|
 | 0 | 計画 | 本書 | ― | [x] |
-| 1 | ワークスペース | `Cargo.toml`、`rust-toolchain.toml`、`deny.toml`、`about.toml`、README、LICENSE 確認 | `cargo metadata` | [ ] |
-| 2 | wslc-model | JSON Lines / inspect 配列の serde 型、`<none>` → None | 単体テスト | [ ] |
-| 3 | wslc-commands | 画面操作 → 引数ビルダー（7.6 節の全コマンド） | 単体テスト（インジェクション含む） | [ ] |
-| 4 | wslc-runner | 戻り値判定表（7.4）、エラー分類（7.5）、一部失敗の ID 突合、Windows 実行（CreateProcessAsUserW・Job Object）、開発用の通常実行 | 単体＋偽 wslc での結合テスト、Windows 型検査 | [ ] |
-| 5 | winauth | LogonUserW、許可グループ、トークン、プロファイル（Windows）。非 Windows はスタブ | Windows 型検査 | [ ] |
-| 6 | tsuminiwin-api | axum：認証、Cookie、CSRF、Host 検査、ロックアウト、コンテナ／イメージ／ボリューム／ネットワーク API、セキュリティヘッダー | 結合テスト（偽 wslc ＋ 偽認証） | [ ] |
-| 7 | tsuminiwin-svc | 設定読込、TLS（rustls + ring、rcgen）、SCM 連携、コンソール実行モード | 起動して API 疎通、Windows 型検査 | [ ] |
-| 8 | web-ui | Leptos CSR（ログイン、コンテナ一覧・操作、イメージ、ボリューム、ネットワーク） | `cargo check --target wasm32-unknown-unknown` | [ ] |
-| 9 | desktop | Tauri 2 シェル、トレイ | Windows 型検査（可能な範囲） | [ ] |
-| 10 | installer | NSIS フック（サービス登録・回復設定） | CI の Windows ジョブ | [ ] |
-| 11 | GitHub Actions | CI（fmt・clippy・test・Windows check・wasm・deny）、リリース、依存更新 | YAML 構文検査 | [ ] |
+| 1 | ワークスペース | `Cargo.toml`、`rust-toolchain.toml`、`deny.toml`、`about.toml`、README、LICENSE 確認 | `cargo metadata` | [x] |
+| 2 | wslc-model | JSON Lines / inspect 配列の serde 型、`<none>` → None | 単体テスト | [x] |
+| 3 | wslc-commands | 画面操作 → 引数ビルダー（7.6 節の全コマンド） | 単体テスト（インジェクション含む） | [x] |
+| 4 | wslc-runner | 戻り値判定表（7.4）、エラー分類（7.5）、一部失敗の ID 突合、Windows 実行（CreateProcessAsUserW・Job Object）、開発用の通常実行 | 単体＋偽 wslc での結合テスト、Windows 型検査 | [x] |
+| 5 | winauth | LogonUserW、許可グループ、トークン、プロファイル（Windows）。非 Windows はスタブ | Windows 型検査 | [x] |
+| 6 | tsuminiwin-api | axum：認証、Cookie、CSRF、Host 検査、ロックアウト、コンテナ／イメージ／ボリューム／ネットワーク API、セキュリティヘッダー | 結合テスト（偽 wslc ＋ 偽認証） | [x] |
+| 7 | tsuminiwin-svc | 設定読込、TLS（rustls + ring、rcgen）、SCM 連携、コンソール実行モード | 起動して API 疎通、Windows 型検査 | [x] |
+| 8 | web-ui | Leptos CSR（ログイン、コンテナ一覧・操作、イメージ、ボリューム、ネットワーク） | `cargo check --target wasm32-unknown-unknown` | [x] |
+| 9 | desktop | Tauri 2 シェル、トレイ | Windows 型検査（可能な範囲） | [x] |
+| 10 | installer | NSIS フック（サービス登録・回復設定） | CI の Windows ジョブ | [x] |
+| 11 | GitHub Actions | CI（fmt・clippy・test・Windows check・wasm・deny）、リリース、依存更新 | YAML 構文検査 | [x] |
 | 12 | 総点検 | 設計書との対応表、未実装一覧 | 全検証再実行 | [ ] |
 
 ## 実装しない／後回し（設計書 13 章）
 
 - フェーズ 2 以降：Files タブ、ボリューム Clone/Export、名前付きパイプ SSO、Compose
 - 実機が必要な検証 V-01〜V-09：実装は設計書の仮定で書き、未確認として記録する
+
+## 実装状況メモ（最新）
+
+- 完了：段階 0〜11。Linux で単体・結合テスト、HTTPS サービスの実起動、Web UI（Playwright）でログイン→一覧→停止まで確認済み
+- Windows 固有コード（`CreateProcessAsUserW`・`LogonUserW`・SCM・イベントログ）は GitHub Actions（windows-latest）で型検査・clippy・テスト。**実機での動作は未確認**（V-01〜V-09）
+- 未実装：Exec（ConPTY）、Files、`settings.yaml` 編集、名前付きパイプ SSO、証明書ピン留め、Compose、英語 UI
+- 実装中に判明：HTTP/2 には Host ヘッダーが無い（`:authority` で判定するよう修正）、trunk のインライン初期化スクリプトは CSP でブロックされる（SHA-256 ハッシュを CSP に自動追加）、trunk の `wasm-opt` は最新 rustc の出力で失敗するため無効化

@@ -5256,12 +5256,14 @@ name = "tsuminiwin-api"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "base64 0.23.1",
  "futures-util",
  "getrandom 0.4.4",
  "http-body-util",
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "thiserror 2.0.21",
  "tokio",
  "tower",

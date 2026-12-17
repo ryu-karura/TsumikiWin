@@ -80,12 +80,41 @@ pub async fn guard(State(state): State<Arc<AppState>>, req: Request, next: Next)
     with_security_headers(res)
 }
 
+/// CSP（S9）。`inline_hashes` は index.html のインライン `<script>`（trunk が生成する初期化コード）を許可する SHA-256。
+pub fn csp(inline_hashes: &[String]) -> String {
+    let hashes: String = inline_hashes.iter().map(|h| format!(" 'sha256-{h}'")).collect();
+    format!(
+        "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'{hashes}; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' wss: ws:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+    )
+}
+
+/// HTML 中の `src` 属性を持たないインライン `<script>` の SHA-256（base64）を列挙する。
+pub fn inline_script_hashes(html: &str) -> Vec<String> {
+    use base64::Engine;
+    use sha2::{Digest, Sha256};
+    let mut out = vec![];
+    let mut rest = html;
+    while let Some(i) = rest.find("<script") {
+        rest = &rest[i + 7..];
+        let Some(gt) = rest.find('>') else { break };
+        let (attrs, after) = (&rest[..gt], &rest[gt + 1..]);
+        let Some(end) = after.find("</script>") else { break };
+        if !attrs.contains("src=") {
+            out.push(base64::engine::general_purpose::STANDARD.encode(Sha256::digest(after[..end].as_bytes())));
+        }
+        rest = &after[end..];
+    }
+    out
+}
+
 fn with_security_headers(mut res: Response) -> Response {
     let h = res.headers_mut();
     let set = |h: &mut axum::http::HeaderMap, k: &'static str, v: &'static str| {
         h.insert(header::HeaderName::from_static(k), HeaderValue::from_static(v));
     };
-    set(h, "content-security-policy", "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' wss: ws:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+    if !h.contains_key(header::CONTENT_SECURITY_POLICY) {
+        h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_str(&csp(&[])).unwrap());
+    }
     set(h, "x-frame-options", "DENY");
     set(h, "x-content-type-options", "nosniff");
     set(h, "referrer-policy", "no-referrer");
@@ -138,7 +167,14 @@ pub async fn static_handler(State(state): State<Arc<AppState>>, uri: Uri) -> Res
     // SPA：該当ファイルが無く拡張子も無いパスは index.html に回す
     let found = assets.get(path).or_else(|| if path.contains('.') { None } else { assets.get("index.html") });
     match found {
-        Some((mime, body)) => ([(header::CONTENT_TYPE, mime)], body).into_response(),
+        Some((mime, body)) => {
+            let mut res = ([(header::CONTENT_TYPE, mime.clone())], body.clone()).into_response();
+            if mime.starts_with("text/html") {
+                let hashes = inline_script_hashes(&String::from_utf8_lossy(&body));
+                res.headers_mut().insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_str(&csp(&hashes)).unwrap());
+            }
+            res
+        }
         None => (StatusCode::NOT_FOUND, "Not Found").into_response(),
     }
 }
@@ -146,6 +182,17 @@ pub async fn static_handler(State(state): State<Arc<AppState>>, uri: Uri) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inline_script_hash_is_computed() {
+        let h = inline_script_hashes("<script src=\"/a.js\"></script><script type=\"module\">alert(1)</script>");
+        assert_eq!(h.len(), 1);
+        // SHA-256("alert(1)") の base64
+        assert_eq!(h[0], "bhHHL3z2vDgxUt0W3dWQOrprscmda2Y5pLsLg4GF+pI=");
+        assert!(csp(&h).contains("'sha256-bhHHL3z2vDgxUt0W3dWQOrprscmda2Y5pLsLg4GF+pI='"));
+        assert!(inline_script_hashes("<p>none</p>").is_empty());
+    }
+
     #[test]
     fn host_parsing() {
         assert_eq!(host_only("localhost:47800"), "localhost");
