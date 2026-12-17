@@ -82,6 +82,17 @@ impl SessionStore {
         Some(s)
     }
 
+    /// 有効なら取得する。最終操作時刻は更新しない（バックグラウンド処理がセッションを延命しないため）。
+    pub fn peek(&self, id: &str) -> Option<Arc<Session>> {
+        let mut m = self.map.lock().unwrap();
+        let s = m.get(id)?.clone();
+        if self.expired(&s) {
+            m.remove(id);
+            return None;
+        }
+        Some(s)
+    }
+
     pub fn remove(&self, id: &str) {
         self.map.lock().unwrap().remove(id);
     }

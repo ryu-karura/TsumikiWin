@@ -3,6 +3,7 @@
 mod handlers;
 mod http;
 mod jobs;
+mod metrics;
 pub mod session;
 pub mod store;
 mod ws;
@@ -84,6 +85,9 @@ pub struct ApiConfig {
     pub secure_cookie: bool,
     pub max_parallel_per_user: usize,
     pub stop_timeout_sec: u32,
+    /// リソース使用量の収集間隔と保持点数（既定 10 秒 × 360 点 = 1 時間）
+    pub metrics_interval: Duration,
+    pub metrics_capacity: usize,
 }
 impl Default for ApiConfig {
     fn default() -> Self {
@@ -97,6 +101,8 @@ impl Default for ApiConfig {
             secure_cookie: true,
             max_parallel_per_user: 4,
             stop_timeout_sec: 10,
+            metrics_interval: Duration::from_secs(10),
+            metrics_capacity: 360,
         }
     }
 }
@@ -111,6 +117,7 @@ pub struct AppState {
     pub user_lockout: session::Lockout,
     pub ip_lockout: session::Lockout,
     pub jobs: JobStore,
+    pub metrics: metrics::MetricsStore,
     pub assets: Option<Arc<dyn StaticAssets>>,
 }
 
@@ -128,6 +135,7 @@ impl AppState {
             user_lockout: session::Lockout::new(cfg.lockout_threshold, cfg.lockout_duration),
             ip_lockout: session::Lockout::new(cfg.lockout_threshold * 4, cfg.lockout_duration),
             jobs: JobStore::default(),
+            metrics: Default::default(),
             cfg,
             auth,
             exec,
@@ -148,6 +156,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/system/version", get(h::system_version))
         .route("/containers", get(h::containers_list).post(h::containers_run))
         .route("/containers/stats", get(h::containers_stats))
+        .route("/metrics", get(h::metrics))
         .route("/containers/actions", post(h::containers_actions))
         .route("/containers/prune", post(h::containers_prune))
         .route("/containers/{id}", get(h::container_inspect))

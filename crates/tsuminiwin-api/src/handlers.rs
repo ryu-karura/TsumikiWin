@@ -135,6 +135,7 @@ pub async fn login(State(state): St, parts: axum::http::request::Parts, Json(b):
             state.ip_lockout.success(&ip_key);
             state.sessions.reap();
             let s = state.sessions.create(user);
+            crate::metrics::ensure_collector(&state, &s);
             state.audit.record(AuditEvent {
                 event_id: 1000,
                 user: s.user.account.clone(),
@@ -214,6 +215,15 @@ pub async fn containers_list(State(state): St, Authed(s): Authed, Query(q): Quer
         Ok(v.into_iter().map(|x| json!({ "summary": x, "running": x.is_running() })).collect::<Vec<_>>())
     })
     .await
+}
+
+pub async fn metrics(State(state): St, Authed(s): Authed) -> R {
+    crate::metrics::ensure_collector(&state, &s);
+    let samples = state.metrics.history(&crate::metrics::key_of(&s));
+    Ok(Json(
+        json!({ "interval_sec": state.cfg.metrics_interval.as_secs_f64(), "capacity": state.cfg.metrics_capacity, "samples": samples }),
+    )
+    .into_response())
 }
 
 pub async fn containers_stats(State(state): St, Authed(s): Authed) -> R {

@@ -34,6 +34,8 @@ async fn partial_failure_per_target() {
 
 #[tokio::test]
 async fn failure_classified() {
+    // 偽 wslc の system info は、この環境変数があるときだけ失敗する
+    std::env::set_var("FAKE_WSLC_FAIL_INFO", "1");
     let r = runner().run(&id(), c::system_info(), CancelToken::new()).await;
     assert_eq!(r.outcome, Outcome::Failure(ErrorClass::AccessDenied));
 }

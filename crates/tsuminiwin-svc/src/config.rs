@@ -132,6 +132,7 @@ impl Config {
             secure_cookie: true,
             max_parallel_per_user: self.wslc.max_parallel_per_user,
             stop_timeout_sec: 10,
+            ..Default::default()
         }
     }
 }

@@ -267,3 +267,33 @@ async fn registry_password_not_leaked_in_response() {
     .await;
     assert_eq!(r.status, StatusCode::OK);
 }
+
+#[tokio::test]
+async fn metrics_are_collected_in_background() {
+    let a = app_with(ApiConfig { secure_cookie: false, metrics_interval: Duration::from_millis(80), ..Default::default() });
+    let (sid, _) = login(&a, "rt", false).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let r = call(&a, "GET", "/api/metrics", Some(&sid), None, None).await;
+    assert_eq!(r.status, StatusCode::OK);
+    let samples = r.body["samples"].as_array().unwrap();
+    assert!(!samples.is_empty(), "収集されていない: {}", r.body);
+    let c = &samples[0]["containers"][0];
+    assert_eq!(c["name"], "web");
+    assert_eq!(c["cpu"], 3.25);
+    assert_eq!(c["pids"], 3);
+    assert!(c["mem"].as_u64().unwrap() > 2_000_000);
+}
+
+#[tokio::test]
+async fn metrics_stop_when_session_expires() {
+    let a = app_with(ApiConfig {
+        secure_cookie: false,
+        metrics_interval: Duration::from_millis(50),
+        idle_timeout: Duration::from_millis(200),
+        ..Default::default()
+    });
+    let (sid, _) = login(&a, "rt", false).await;
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    // 収集は最終操作時刻を延ばさないので、操作しなければ期限切れになる
+    assert_eq!(call(&a, "GET", "/api/metrics", Some(&sid), None, None).await.status, StatusCode::UNAUTHORIZED);
+}

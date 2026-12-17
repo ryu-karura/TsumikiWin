@@ -50,6 +50,14 @@ await step("wslc 稼働中ランプが緑", async () => {
   assert.match(await page.locator(".top").innerText(), /wslc 稼働中/);
 });
 
+await step("ホームに収集したリソース使用量（現在値とグラフ枠）が出る", async () => {
+  await page.click(".side a.navitem >> nth=0");
+  // 収集間隔は 10 秒。最初のサンプルが来るまで待つ
+  await page.locator(".cres", { hasText: "web" }).waitFor({ timeout: 30000 });
+  assert.match(await page.locator(".cres").first().innerText(), /3\.2%/);
+  assert.equal(await page.locator(".grid2 .panel").count(), 4);
+});
+
 await step("コンテナ一覧に行が出て、検索で絞り込める", async () => {
   await page.click(".side a.navitem >> text=コンテナ");
   await page.waitForSelector("tbody tr");

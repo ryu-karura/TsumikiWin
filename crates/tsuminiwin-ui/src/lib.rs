@@ -1,6 +1,7 @@
 //! TsuminiWin Web UI（Leptos CSR、設計書 6 章）。
 
 mod api;
+mod charts;
 mod pages;
 
 use api::call;

@@ -46,14 +46,72 @@ fn use_list(path: &'static str) -> (RwSignal<Vec<Value>>, RwSignal<String>, RwSi
     (rows, error, bump)
 }
 
+/// 系列の値を計算する関数（サンプル列、現在のサンプル、コンテナ名、添字）。
+type ValueFn<'a> = &'a dyn Fn(&[Value], &Value, &str, usize) -> f64;
+
+/// リソース使用量の履歴（サービスが定期収集したもの）を 10 秒ごとに取得する。
+fn use_metrics() -> RwSignal<Vec<Value>> {
+    let samples = RwSignal::new(Vec::<Value>::new());
+    let bump = RwSignal::new(0u32);
+    Effect::new(move |_| {
+        bump.track();
+        spawn_local(async move {
+            let r = call("GET", "/metrics", None).await;
+            if r.status == 200 {
+                samples.set(r.body["samples"].as_array().cloned().unwrap_or_default());
+            }
+        });
+    });
+    let _ = set_interval_with_handle(move || bump.update(|b| *b += 1), Duration::from_secs(10));
+    samples
+}
+
 #[component]
 pub fn Home(healthy: RwSignal<Option<bool>>, version: RwSignal<String>, session: String) -> impl IntoView {
+    use crate::charts::{fmt_bytes, fmt_percent, names_of, value_of, LineChart, Series, COLORS};
     let (containers, _, _) = use_list("/containers?all=true");
     let (images, _, _) = use_list("/images");
     let (volumes, _, _) = use_list("/volumes");
+    let metrics = use_metrics();
     let running = move || containers.get().iter().filter(|r| r["running"] == true).count();
     let total = move || containers.get().len();
     let unused = move || images.get().iter().filter(|r| r["Containers"].as_str().map(|c| c == "0").unwrap_or(false)).count();
+
+    let ts = move || metrics.get().iter().map(|s| s["t"].as_u64().unwrap_or(0)).collect::<Vec<_>>();
+    // 名前ごとの系列を作る共通処理
+    let series_of = move |f: ValueFn, skip_first: bool| -> Vec<Series> {
+        let m = metrics.get();
+        let names = names_of(&m, COLORS.len());
+        names
+            .iter()
+            .enumerate()
+            .map(|(k, name)| Series {
+                name: name.clone(),
+                color: COLORS[k % COLORS.len()],
+                values: m.iter().enumerate().skip(usize::from(skip_first)).map(|(i, s)| f(&m, s, name, i)).collect(),
+            })
+            .collect()
+    };
+    let cpu = move || series_of(&|_, s, n, _| value_of(s, n, "cpu"), false);
+    let mem = move || series_of(&|_, s, n, _| value_of(s, n, "mem"), false);
+    // ネットワークはカウンタの累計なので、前回との差を秒あたりに直す
+    let net = move || {
+        series_of(
+            &|m, s, n, i| {
+                let cur = value_of(s, n, "net_rx") + value_of(s, n, "net_tx");
+                let prev = value_of(&m[i - 1], n, "net_rx") + value_of(&m[i - 1], n, "net_tx");
+                let dt = (s["t"].as_u64().unwrap_or(0).saturating_sub(m[i - 1]["t"].as_u64().unwrap_or(0))).max(1) as f64;
+                ((cur - prev) / dt).max(0.0)
+            },
+            true,
+        )
+    };
+    let net_ts = move || ts().into_iter().skip(1).collect::<Vec<_>>();
+    let latest = move || metrics.get().last().and_then(|s| s["containers"].as_array().cloned()).unwrap_or_default();
+    let fmt_rate: fn(f64) -> String = |v| format!("{}/s", fmt_bytes(v));
+    let fmt_b: fn(f64) -> String = fmt_bytes;
+    let fmt_p: fn(f64) -> String = fmt_percent;
+
     view! {
         <div class="heading"><div><h1>"ホーム"</h1><p>{move || format!("wslc {} / セッション {}", version.get(), session)}</p></div></div>
         {move || match healthy.get() {
@@ -66,7 +124,45 @@ pub fn Home(healthy: RwSignal<Option<bool>>, version: RwSignal<String>, session:
             <div class="stat"><div class="label">"イメージ"</div><strong>{move || images.get().len()}</strong><div class="delta warn">{move || format!("未使用 {} 件", unused())}</div></div>
             <div class="stat"><div class="label">"ボリューム"</div><strong>{move || volumes.get().len()}</strong><div class="delta">"一覧"</div></div>
         </div>
-        <div class="panel"><h3>"操作の目安"</h3><p class="muted">"左のメニューからコンテナ・イメージ・ボリューム・ネットワークを操作できます。長い処理（pull / push / build）は「ジョブ・操作ログ」で進捗を確認します。"</p></div>
+        <div class="grid2">
+            <div class="panel">
+                <div class="panelhead"><span>"CPU 使用率（コンテナ別）"</span><span class="muted sm">"10 秒ごとに収集 / 直近 1 時間"</span></div>
+                {move || view! { <LineChart series=cpu() ts=ts() fmt=fmt_p min_max=10.0 /> }}
+            </div>
+            <div class="panel">
+                <div class="panelhead"><span>"実行中コンテナの現在値"</span><span class="muted sm">"container stats"</span></div>
+                {move || {
+                    let rows = latest();
+                    if rows.is_empty() {
+                        view! { <div class="empty">"実行中のコンテナはありません。"</div> }.into_any()
+                    } else {
+                        rows.into_iter().map(|c| {
+                            let cpu = c["cpu"].as_f64().unwrap_or(0.0);
+                            let mem = c["mem"].as_f64().unwrap_or(0.0);
+                            let lim = c["mem_limit"].as_f64().unwrap_or(0.0);
+                            let mp = if lim > 0.0 { mem / lim * 100.0 } else { 0.0 };
+                            view! {
+                                <div class="cres">
+                                    <div class="cname">{c["name"].as_str().unwrap_or("").to_string()}<span class="muted sm">{format!("PID {}", c["pids"])}</span></div>
+                                    <div class="meter"><span>"CPU"</span><div class="mbar"><i style=format!("width:{:.1}%", cpu.clamp(0.0, 100.0))></i></div><b>{fmt_percent(cpu)}</b></div>
+                                    <div class="meter"><span>"メモリ"</span><div class="mbar t"><i style=format!("width:{:.1}%", mp.clamp(0.0, 100.0).max(if mem > 0.0 { 1.0 } else { 0.0 }))></i></div><b>{fmt_bytes(mem)}</b></div>
+                                </div>
+                            }
+                        }).collect_view().into_any()
+                    }
+                }}
+            </div>
+        </div>
+        <div class="grid2 even">
+            <div class="panel">
+                <div class="panelhead"><span>"メモリ使用量"</span><span class="muted sm">"RSS 相当"</span></div>
+                {move || view! { <LineChart series=mem() ts=ts() fmt=fmt_b min_max=16.0 * 1024.0 * 1024.0 /> }}
+            </div>
+            <div class="panel">
+                <div class="panelhead"><span>"ネットワーク I/O（送受信の合計）"</span><span class="muted sm">"1 秒あたり"</span></div>
+                {move || view! { <LineChart series=net() ts=net_ts() fmt=fmt_rate min_max=1024.0 /> }}
+            </div>
+        </div>
     }
 }
 
