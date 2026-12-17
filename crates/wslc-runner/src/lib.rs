@@ -11,7 +11,7 @@ mod spawn;
 pub mod win;
 
 pub use decode::decode_output;
-pub use outcome::{classify_error, judge, CommandResult, ErrorClass, Outcome, TargetResult};
+pub use outcome::{classify_error, extract_error_code, judge, CommandResult, ErrorClass, Outcome, TargetResult};
 pub use spawn::{ChildProc, Identity, Spawner, StdSpawner};
 pub use wslc_commands::{CommandKind, WslcCommand};
 

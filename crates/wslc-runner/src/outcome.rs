@@ -12,6 +12,8 @@ pub enum ErrorClass {
     ElevationRequired,
     /// `WSL_E_LOCAL_SYSTEM_NOT_SUPPORTED`（実装不具合）
     LocalSystem,
+    /// `WSLC_E_*_NOT_FOUND`（対象が存在しない。実機 3.0.5.0 で確認）
+    NotFound,
     /// 分類不能（stderr 原文を表示）
     Unknown,
 }
@@ -72,9 +74,24 @@ pub fn classify_error(stderr: &str) -> ErrorClass {
         ErrorClass::ElevationRequired
     } else if s.contains("E_ACCESSDENIED") {
         ErrorClass::AccessDenied
+    } else if s.contains("WSLC_E_") && s.contains("NOT_FOUND") {
+        ErrorClass::NotFound
     } else {
         ErrorClass::Unknown
     }
+}
+
+/// stderr からエラーコード名（`WSLC_E_*` / `WSL_E_*` / `E_*` / `ERROR_*`）を取り出す。
+/// メッセージは OS 言語で翻訳されるため、コード名だけが言語非依存の手掛かりになる。
+pub fn extract_error_code(stderr: &str) -> Option<String> {
+    stderr
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .find(|w| {
+            w.len() > 3
+                && w.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+                && (w.starts_with("WSLC_E_") || w.starts_with("WSL_E_") || w.starts_with("E_") || w.starts_with("ERROR_"))
+        })
+        .map(str::to_string)
 }
 
 /// 対象 ID が stdout の行と一致するか。wslc は ID を短縮して返す場合があるため、前方一致（4 文字以上）も許す。
@@ -138,6 +155,14 @@ mod tests {
         let (o, per) = judge(1, &[], "", "boom");
         assert_eq!(o, Outcome::Failure(ErrorClass::Unknown));
         assert!(per.is_empty());
+    }
+
+    #[test]
+    fn real_localized_not_found() {
+        let e = "コンテナー 'x' が見つかりません。\nエラー コード: WSLC_E_CONTAINER_NOT_FOUND\n";
+        assert_eq!(classify_error(e), ErrorClass::NotFound);
+        assert_eq!(extract_error_code(e).as_deref(), Some("WSLC_E_CONTAINER_NOT_FOUND"));
+        assert_eq!(extract_error_code("boom"), None);
     }
 
     #[test]

@@ -62,6 +62,9 @@ fn op_response(r: &CommandResult, extra: Option<Value>) -> Response {
     if let Outcome::Failure(class) = &r.outcome {
         body["error_class"] = json!(class);
     }
+    if let Some(code) = wslc_runner::extract_error_code(&r.stderr) {
+        body["error_code"] = json!(code);
+    }
     if let Outcome::LaunchError(code) = &r.outcome {
         body["win32_error"] = json!(code);
     }

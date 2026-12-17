@@ -22,7 +22,7 @@
   WriteRegDWORD HKLM "SYSTEM\CurrentControlSet\Services\EventLog\Application\TsuminiWin" "TypesSupported" 7
 
   ; サービス登録：自動（遅延開始）、LocalSystem
-  nsExec::ExecToLog 'sc.exe create TsuminiWinSvc binPath= "\"$INSTDIR\tsuminiwin-svc.exe\"" start= delayed-auto DisplayName= "TsuminiWin Service"'
+  nsExec::ExecToLog 'sc.exe create TsuminiWinSvc binPath= "\"$INSTDIR\tsuminiwin-svc.exe\"" start= delayed-auto depend= WSLService DisplayName= "TsuminiWin Service"'
   nsExec::ExecToLog 'sc.exe description TsuminiWinSvc "wslc 用 GUI 管理ツール TsuminiWin のサービス"'
   ; 回復動作：1・2 回目は 1 分後に再起動、以降は何もしない。失敗カウントのリセットは 1 日
   nsExec::ExecToLog 'sc.exe failure TsuminiWinSvc reset= 86400 actions= restart/60000/restart/60000//'

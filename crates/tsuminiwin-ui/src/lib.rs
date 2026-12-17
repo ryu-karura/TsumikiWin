@@ -110,7 +110,7 @@ fn Shell(user: User, on_logout: impl Fn() + 'static + Copy + Send + Sync) -> imp
             }
             let v = call("GET", "/system/version", None).await;
             if v.ok() {
-                version.set(v.body[0]["Version"].as_str().unwrap_or("").to_string());
+                version.set(v.body[0]["Client"]["Version"].as_str().unwrap_or("").to_string());
             }
         });
     };

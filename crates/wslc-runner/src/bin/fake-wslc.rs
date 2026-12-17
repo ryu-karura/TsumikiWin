@@ -35,7 +35,7 @@ fn main() {
         }
     }
     match a.as_slice() {
-        ["version", ..] => out(&args, "{\"Version\":\"3.1.0\"}\n"),
+        ["version", ..] => out(&args, "{\"Client\":{\"Version\":\"3.0.5.0\"}}\n"),
         ["system", "info", ..] => {
             eprintln!("Error code: E_ACCESSDENIED");
             std::process::exit(1);
