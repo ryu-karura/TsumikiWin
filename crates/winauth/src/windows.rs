@@ -10,10 +10,11 @@ use windows::Win32::Foundation::{
 use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows::Win32::Security::{
     CheckTokenMembership, CreateWellKnownSid, DuplicateTokenEx, GetTokenInformation, LogonUserW, LookupAccountNameW, SecurityImpersonation,
-    TokenElevationType, TokenElevationTypeFull, TokenElevationTypeLimited, TokenImpersonation, TokenLinkedToken, TokenPrimary, TokenUser,
-    WinBuiltinAdministratorsSid, LOGON32_LOGON_BATCH, LOGON32_LOGON_INTERACTIVE, LOGON32_PROVIDER_DEFAULT, PSID, SID_NAME_USE,
-    TOKEN_ACCESS_MASK, TOKEN_ALL_ACCESS, TOKEN_ELEVATION_TYPE, TOKEN_LINKED_TOKEN, TOKEN_USER,
+    TokenElevation, TokenElevationType, TokenElevationTypeFull, TokenElevationTypeLimited, TokenImpersonation, TokenLinkedToken,
+    TokenPrimary, TokenUser, WinBuiltinAdministratorsSid, LOGON32_LOGON_BATCH, LOGON32_LOGON_INTERACTIVE, LOGON32_PROVIDER_DEFAULT, PSID,
+    SID_NAME_USE, TOKEN_ACCESS_MASK, TOKEN_ALL_ACCESS, TOKEN_ELEVATION, TOKEN_ELEVATION_TYPE, TOKEN_LINKED_TOKEN, TOKEN_QUERY, TOKEN_USER,
 };
+use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::Win32::UI::Shell::{GetUserProfileDirectoryW, LoadUserProfileW, UnloadUserProfile, PROFILEINFOW};
 use wslc_runner::Identity;
 use zeroize::Zeroize;
@@ -256,4 +257,18 @@ impl Authenticator for WindowsAuthenticator {
         let me = self.clone();
         tokio::task::spawn_blocking(move || me.logon_blocking(req)).await.map_err(|e| AuthError::Other(e.to_string()))?
     }
+}
+
+/// このプロセス自身のトークンについて（昇格しているか, SID 文字列）。単体モードの表示用。
+pub fn current_process_info() -> (bool, String) {
+    let mut t = HANDLE::default();
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut t) }.is_err() {
+        return (false, String::new());
+    }
+    let tok = Token(t);
+    let elevated = token_info::<TOKEN_ELEVATION>(tok.0, TokenElevation)
+        .ok()
+        .and_then(|b| b.get(..4).map(|x| u32::from_ne_bytes(x.try_into().unwrap()) != 0))
+        .unwrap_or(false);
+    (elevated, sid_string(tok.0).unwrap_or_default())
 }

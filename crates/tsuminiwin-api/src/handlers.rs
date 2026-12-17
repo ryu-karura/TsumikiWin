@@ -472,3 +472,71 @@ pub async fn admin_session_terminate(State(state): St, Authed(s): Authed, Json(b
     require_admin(&s)?;
     mutate(&state, &s, "session terminate", &b.name, c::session_terminate(&b.name)?).await
 }
+
+// ---------- 単体モード・サービス登録 ----------
+
+#[derive(Deserialize)]
+pub struct LaunchQuery {
+    k: String,
+}
+
+/// 単体モードの入口。起動トークンが合えばログイン不要で画面セッションを作り、`/` へ移す。
+pub async fn launch(State(state): St, axum::extract::Query(q): axum::extract::Query<LaunchQuery>) -> Response {
+    let Some(tok) = state.launch_token.as_deref() else { return StatusCode::NOT_FOUND.into_response() };
+    if !crate::session::ct_eq(tok, &q.k) {
+        state.audit.record(AuditEvent {
+            event_id: 1001,
+            user: "".into(),
+            action: "launch".into(),
+            target: "".into(),
+            result: "bad token".into(),
+        });
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    state.sessions.reap();
+    let s = state.sessions.create(winauth::current_user());
+    crate::metrics::ensure_collector(&state, &s);
+    state.audit.record(AuditEvent {
+        event_id: 1000,
+        user: s.user.account.clone(),
+        action: "launch".into(),
+        target: s.user.wslc_session.clone(),
+        result: "success".into(),
+    });
+    let mut res = StatusCode::SEE_OTHER.into_response();
+    res.headers_mut().insert(header::LOCATION, "/".parse().unwrap());
+    res.headers_mut().insert(header::SET_COOKIE, set_cookie(&state, &s.id, state.cfg.absolute_timeout.as_secs() as i64));
+    res
+}
+
+pub async fn service_status(State(state): St, Authed(_s): Authed) -> R {
+    let st = match &state.service {
+        Some(c) => c.status(),
+        None => crate::ServiceStatus { mode: "service", registered: true, running: true, can_register: false },
+    };
+    Ok(Json(st).into_response())
+}
+
+pub async fn service_register(State(state): St, Authed(s): Authed) -> R {
+    let Some(c) = state.service.clone() else {
+        return Err(ApiError::new(StatusCode::CONFLICT, "このモードではサービス登録できません"));
+    };
+    if !c.status().can_register {
+        return Err(ApiError::new(StatusCode::CONFLICT, "既にサービスとして動作しています"));
+    }
+    let r = c.register().await;
+    audit(
+        &state,
+        &s,
+        "service-register",
+        "TsuminiWinSvc",
+        &match &r {
+            Ok(()) => "success".to_string(),
+            Err(e) => e.clone(),
+        },
+    );
+    match r {
+        Ok(()) => Ok(Json(json!({ "ok": true, "status": c.status() })).into_response()),
+        Err(e) => Err(ApiError::new(StatusCode::BAD_GATEWAY, e)),
+    }
+}

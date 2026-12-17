@@ -107,6 +107,22 @@ impl Default for ApiConfig {
     }
 }
 
+/// Windows サービスとしての登録・状態の確認（単体モードの画面から登録できるようにする）。
+#[derive(Debug, Clone, serde::Serialize, PartialEq, Eq)]
+pub struct ServiceStatus {
+    /// `"service"`（サービスが提供している）または `"standalone"`（画面アプリの単体モード）
+    pub mode: &'static str,
+    pub registered: bool,
+    pub running: bool,
+    /// この画面から登録できるか（単体モードのみ true）
+    pub can_register: bool,
+}
+pub trait ServiceControl: Send + Sync {
+    fn status(&self) -> ServiceStatus;
+    /// 管理者権限（UAC）で登録して起動する。完了まで待つ
+    fn register(&self) -> BoxFuture<'_, Result<(), String>>;
+}
+
 pub struct AppState {
     pub cfg: ApiConfig,
     pub auth: Arc<dyn DynAuth>,
@@ -119,6 +135,9 @@ pub struct AppState {
     pub jobs: JobStore,
     pub metrics: metrics::MetricsStore,
     pub assets: Option<Arc<dyn StaticAssets>>,
+    pub service: Option<Arc<dyn ServiceControl>>,
+    /// 単体モードの起動トークン。`/launch?k=<token>` でログイン不要の画面セッションを作る（ローカルの他ユーザーには推測できない値）
+    pub launch_token: Option<String>,
 }
 
 impl AppState {
@@ -129,6 +148,20 @@ impl AppState {
         store: Arc<store::Store>,
         audit: Arc<dyn AuditSink>,
         assets: Option<Arc<dyn StaticAssets>>,
+    ) -> Arc<Self> {
+        Self::new_with(cfg, auth, exec, store, audit, assets, None, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_with(
+        cfg: ApiConfig,
+        auth: Arc<dyn DynAuth>,
+        exec: Arc<dyn Exec>,
+        store: Arc<store::Store>,
+        audit: Arc<dyn AuditSink>,
+        assets: Option<Arc<dyn StaticAssets>>,
+        service: Option<Arc<dyn ServiceControl>>,
+        launch_token: Option<String>,
     ) -> Arc<Self> {
         Arc::new(Self {
             sessions: session::SessionStore::new(cfg.idle_timeout, cfg.absolute_timeout, cfg.max_parallel_per_user),
@@ -142,6 +175,8 @@ impl AppState {
             audit,
             store,
             assets,
+            service,
+            launch_token,
         })
     }
 }
@@ -182,9 +217,12 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/events", get(ws::events))
         .route("/settings/user", get(h::settings_get).put(h::settings_put))
         .route("/settings/wslc", get(h::settings_wslc_unsupported).put(h::settings_wslc_unsupported))
+        .route("/service/status", get(h::service_status))
+        .route("/service/register", post(h::service_register))
         .route("/admin/sessions", get(h::admin_sessions).delete(h::admin_session_terminate));
     Router::new()
         .nest("/api", api)
+        .route("/launch", get(h::launch))
         .fallback(http::static_handler)
         .layer(axum::middleware::from_fn_with_state(state.clone(), http::guard))
         .with_state(state)

@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-const SERVICE: &str = "TsuminiWinSvc";
+use crate::service_ctl::SERVICE_NAME as SERVICE;
 const GROUP: &str = "TsuminiWinUsers";
 const EVENT_KEY: &str = r"HKLM\SYSTEM\CurrentControlSet\Services\EventLog\Application\TsuminiWin";
 
@@ -74,7 +74,25 @@ fn stop_and_delete_service() {
     run("sc.exe", &["delete", SERVICE], true);
 }
 
-pub fn install() -> Result<()> {
+pub fn install(pause: bool) -> Result<()> {
+    let r = install_inner();
+    if let Err(e) = &r {
+        eprintln!("\n失敗しました: {e:#}");
+    }
+    if pause {
+        wait_enter();
+    }
+    r
+}
+
+/// 画面アプリから別ウィンドウで実行されたとき、結果を読めるよう Enter まで閉じない。
+fn wait_enter() {
+    println!("\nEnter キーで閉じます。");
+    let mut s = String::new();
+    let _ = std::io::stdin().read_line(&mut s);
+}
+
+fn install_inner() -> Result<()> {
     require_windows_admin()?;
     let src = std::env::current_exe().context("実行ファイルの場所を取得できません")?;
     let dir = program_dir();
@@ -88,6 +106,13 @@ pub fn install() -> Result<()> {
     std::fs::create_dir_all(&dir)?;
     if src != dst {
         std::fs::copy(&src, &dst).with_context(|| format!("コピーに失敗しました: {}", dst.display()))?;
+    }
+    // 画面アプリ（tsuminiwin.exe）が同じフォルダにあれば一緒に置く
+    if let Some(gui) = src.parent().map(|p| p.join("tsuminiwin.exe")).filter(|g| g.exists()) {
+        let gdst = dir.join("tsuminiwin.exe");
+        if gui != gdst {
+            std::fs::copy(&gui, &gdst).with_context(|| format!("コピーに失敗しました: {}", gdst.display()))?;
+        }
     }
 
     let data = data_dir();
@@ -118,7 +143,7 @@ pub fn install() -> Result<()> {
     run("reg.exe", &["add", EVENT_KEY, "/v", "TypesSupported", "/t", "REG_DWORD", "/d", "7", "/f"], true);
 
     step("サービスを登録");
-    let bin = format!("\"{}\"", dst.display());
+    let bin = format!("\"{}\" service", dst.display());
     let created = run(
         "sc.exe",
         &["create", SERVICE, "binPath=", &bin, "start=", "delayed-auto", "depend=", "WSLService", "DisplayName=", "TsuminiWin Service"],
@@ -156,7 +181,18 @@ pub fn install() -> Result<()> {
     Ok(())
 }
 
-pub fn uninstall() -> Result<()> {
+pub fn uninstall(pause: bool) -> Result<()> {
+    let r = uninstall_inner();
+    if let Err(e) = &r {
+        eprintln!("\n失敗しました: {e:#}");
+    }
+    if pause {
+        wait_enter();
+    }
+    r
+}
+
+fn uninstall_inner() -> Result<()> {
     require_windows_admin()?;
     step("サービスを停止して削除");
     stop_and_delete_service();
@@ -182,10 +218,10 @@ pub fn uninstall() -> Result<()> {
 }
 
 /// `install` / `uninstall` なら実行して true。
-pub fn dispatch(cmd: &str) -> Result<bool> {
+pub fn dispatch(cmd: &str, pause: bool) -> Result<bool> {
     match cmd {
-        "install" => install().map(|_| true),
-        "uninstall" => uninstall().map(|_| true),
+        "install" => install(pause).map(|_| true),
+        "uninstall" => uninstall(pause).map(|_| true),
         _ => Ok(false),
     }
 }

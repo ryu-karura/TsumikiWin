@@ -297,3 +297,79 @@ async fn metrics_stop_when_session_expires() {
     // 収集は最終操作時刻を延ばさないので、操作しなければ期限切れになる
     assert_eq!(call(&a, "GET", "/api/metrics", Some(&sid), None, None).await.status, StatusCode::UNAUTHORIZED);
 }
+
+struct FakeService {
+    registered: std::sync::atomic::AtomicBool,
+}
+impl tsuminiwin_api::ServiceControl for FakeService {
+    fn status(&self) -> tsuminiwin_api::ServiceStatus {
+        let r = self.registered.load(std::sync::atomic::Ordering::SeqCst);
+        tsuminiwin_api::ServiceStatus { mode: "standalone", registered: r, running: r, can_register: !r }
+    }
+    fn register(&self) -> tsuminiwin_api::BoxFuture<'_, Result<(), String>> {
+        Box::pin(async {
+            self.registered.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        })
+    }
+}
+
+fn standalone_app() -> axum::Router {
+    let runner = Runner::new(StdSpawner, env!("CARGO_BIN_EXE_fake-wslc"), 4);
+    let st = AppState::new_with(
+        ApiConfig { secure_cookie: false, ..Default::default() },
+        Arc::new(DevAuthenticator),
+        Arc::new(runner),
+        Arc::new(Store::memory().unwrap()),
+        Arc::new(TracingAudit),
+        None,
+        Some(Arc::new(FakeService { registered: Default::default() })),
+        Some("secret-launch-token".into()),
+    );
+    router(st)
+}
+
+#[tokio::test]
+async fn launch_token_creates_session_without_login() {
+    let a = standalone_app();
+    // トークンなし／誤りは入れない
+    assert_eq!(call(&a, "GET", "/launch?k=wrong", None, None, None).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(call(&a, "GET", "/api/containers", None, None, None).await.status, StatusCode::UNAUTHORIZED);
+    // 正しいトークン：303 で / へ、Cookie 発行
+    let r = call(&a, "GET", "/launch?k=secret-launch-token", None, None, None).await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER);
+    assert_eq!(r.headers.get(header::LOCATION).unwrap(), "/");
+    let sc = r.headers.get(header::SET_COOKIE).unwrap().to_str().unwrap().to_string();
+    assert!(sc.contains("HttpOnly") && sc.contains("SameSite=Strict"), "{sc}");
+    let sid = sc.split(';').next().unwrap().trim_start_matches("tsw_sid=").to_string();
+    let me = call(&a, "GET", "/api/auth/me", Some(&sid), None, None).await;
+    assert_eq!(me.status, StatusCode::OK);
+    assert!(me.body["csrf_token"].as_str().unwrap().len() > 20);
+    assert_eq!(call(&a, "GET", "/api/containers", Some(&sid), None, None).await.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn launch_is_disabled_without_token() {
+    // サービスモード（起動トークンなし）では /launch は存在しない扱い
+    assert_eq!(call(&app(), "GET", "/launch?k=anything", None, None, None).await.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn service_status_and_register() {
+    let a = standalone_app();
+    let r = call(&a, "GET", "/launch?k=secret-launch-token", None, None, None).await;
+    let sid =
+        r.headers.get(header::SET_COOKIE).unwrap().to_str().unwrap().split(';').next().unwrap().trim_start_matches("tsw_sid=").to_string();
+    let csrf = call(&a, "GET", "/api/auth/me", Some(&sid), None, None).await.body["csrf_token"].as_str().unwrap().to_string();
+    let st = call(&a, "GET", "/api/service/status", Some(&sid), None, None).await;
+    assert_eq!((st.body["mode"].as_str(), st.body["can_register"].as_bool()), (Some("standalone"), Some(true)));
+    // CSRF なしの登録は拒否
+    assert_eq!(call(&a, "POST", "/api/service/register", Some(&sid), None, None).await.status, StatusCode::FORBIDDEN);
+    let ok = call(&a, "POST", "/api/service/register", Some(&sid), Some(&csrf), None).await;
+    assert_eq!(ok.status, StatusCode::OK, "{:?}", ok.body);
+    // 登録後はもう登録できない
+    let again = call(&a, "POST", "/api/service/register", Some(&sid), Some(&csrf), None).await;
+    assert_eq!(again.status, StatusCode::CONFLICT);
+    // 認証なしでは見えない
+    assert_eq!(call(&a, "GET", "/api/service/status", None, None, None).await.status, StatusCode::UNAUTHORIZED);
+}

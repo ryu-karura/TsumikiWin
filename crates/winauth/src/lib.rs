@@ -73,6 +73,19 @@ impl std::fmt::Debug for UserContext {
     }
 }
 
+/// 単体モード用：ログオン処理を行わず、このプロセスを動かしているユーザー自身のコンテキストを作る。
+/// wslc は `StdSpawner`（このプロセスと同じトークン）で実行するため、`identity.token` は使わない。
+pub fn current_user() -> UserContext {
+    let user = std::env::var("USERNAME").or_else(|_| std::env::var("USER")).unwrap_or_else(|_| "user".into());
+    let domain = std::env::var("USERDOMAIN").or_else(|_| std::env::var("HOSTNAME")).unwrap_or_default();
+    let account = if domain.is_empty() { user.clone() } else { format!("{domain}\\{user}") };
+    #[cfg(windows)]
+    let (elevated, sid) = windows::current_process_info();
+    #[cfg(not(windows))]
+    let (elevated, sid) = (false, String::new());
+    UserContext::new(sid, account, &user, elevated, elevated, Identity { account: user.clone(), token: 0, profile_dir: None }, Box::new(()))
+}
+
 /// `DOMAIN\user` / `user@domain` / `.\user` / `user` を (user, domain) に分解。
 pub fn split_account(account: &str) -> (String, Option<String>) {
     let a = account.trim();
