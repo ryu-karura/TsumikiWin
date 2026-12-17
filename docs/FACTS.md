@@ -25,3 +25,14 @@
 - V-02・V-08 はサービス導入後の確認。
 
 再採取は通常権限・管理者権限で各 1 回、`-WithContainer` 付きを 1 回（alpine を取得し、tsw-facts-probe を作成・削除する）。
+
+## 2 回目の採取（非管理者 2 ファイル、うち 1 つは -WithContainer）
+- **終了コードを取得できた。** 存在しない対象の `stop` / `logs` / `remove`（`--force` なし）は終了コード 1 で、stderr に `WSLC_E_CONTAINER_NOT_FOUND`。`remove --force` は存在しない対象でも終了コード 0 で出力なし。
+- **`inspect` の対象なし：** stdout は `[]`、終了コード 1。stderr に `WSLC_E_*` コードなし（メッセージのみ）。
+- **`container stats` は「スナップショット」：** help に記載。`--no-stream` はなく、`--all` / `--format` / `--no-trunc` だけ。ストリーム扱いは不要。
+- **`image pull` に `--progress` はない**（`--all-tags` と `--quiet` のみ）。TsuminiWin が付けていた `--progress plain` は実機で失敗するため削除した。
+- **`system session list` に `--format` はない**（終了コード 1）。`system prune` も存在しない。
+- **`settings reset` は存在する**（help に記載）。`--force` の有無は `settings reset --help` で要確認。
+- **help で確認できたもの：** list（`--all --filter --format --last --latest --no-trunc --quiet --size`）、run/create の全フラグ（`--gpus` は説明が英語）、stop は `--time`、restart は `--timeout`、remove は `--force --volumes`、logs は `--follow --tail --timestamps --since --until`、build は `--progress auto|tty|plain|quiet --secret --output`、volume・network の create/remove/inspect/prune、registry login は `--password-stdin`。
+- **alpine の取得が失敗した：** `Get "https://registry-1.docker.io/v2/": net/http: TLS handshake timeout`（`E_FAIL`）。採取機のネットワーク（プロキシ・VPN など）が原因とみられ、コンテナ・イメージの JSON と stats は未採取のまま。
+- 管理者権限での採取はまだない。

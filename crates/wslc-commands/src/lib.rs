@@ -386,7 +386,7 @@ pub fn image_inspect(image: &str) -> Result<WslcCommand, CommandError> {
 
 pub fn image_pull(image: &str) -> Result<WslcCommand, CommandError> {
     check_ref("イメージ", image)?;
-    Ok(WslcCommand::new(CommandKind::Job { build: false }, Args::of(&["image", "pull", "--progress", "plain", image]).0))
+    Ok(WslcCommand::new(CommandKind::Job { build: false }, Args::of(&["image", "pull", image]).0))
 }
 
 pub fn image_push(image: &str) -> Result<WslcCommand, CommandError> {

@@ -94,7 +94,10 @@ if (Test-Path $wslc) {
         @('volume','create','--help'), @('volume','remove','--help'), @('volume','inspect','--help'),
         @('volume','prune','--help'), @('network','create','--help'), @('network','remove','--help'),
         @('network','inspect','--help'), @('registry','login','--help'), @('registry','logout','--help'),
-        @('system','events','--help'), @('system','info','--help'), @('system','prune','--help')
+        @('system','events','--help'), @('system','info','--help'), @('settings','reset','--help'),
+        @('system','session','list','--help'), @('system','session','terminate','--help'), @('container','cp','--help'),
+        @('image','save','--help'), @('image','load','--help'), @('image','import','--help'), @('network','prune','--help'),
+        @('network','connect','--help'), @('network','disconnect','--help')
     )
     foreach ($h in $helps) { $null = Run-Wslc $h 15 }
 
@@ -107,8 +110,7 @@ if (Test-Path $wslc) {
         $null = Run-Wslc @('container', 'inspect', 'tsw-facts-probe')
         $null = Run-Wslc @('container', 'inspect', '--format', 'json', 'tsw-facts-probe')
         $null = Run-Wslc @('container', 'stats', '--format', 'json', '--no-trunc') 8
-        $null = Run-Wslc @('container', 'stats', '--no-stream', '--format', 'json', '--no-trunc') 15
-        $null = Run-Wslc @('container', 'logs', 'tsw-facts-probe')
+                $null = Run-Wslc @('container', 'logs', 'tsw-facts-probe')
         $null = Run-Wslc @('image', 'list', '--format', 'json', '--no-trunc')
         $null = Run-Wslc @('image', 'inspect', 'alpine:latest')
         $null = Run-Wslc @('container', 'stop', 'tsw-facts-probe')
