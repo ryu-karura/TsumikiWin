@@ -1,0 +1,7 @@
+/target
+/dist
+**/*.rs.bk
+*.log
+.DS_Store
+THIRD-PARTY-NOTICES.html
+crates/tsuminiwin-ui/dist

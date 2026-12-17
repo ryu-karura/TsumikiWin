@@ -1,0 +1,27 @@
+[package]
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+description = "TsuminiWin: winauth"
+publish = false
+name = "winauth"
+
+[dependencies]
+thiserror = "2.0.21"
+tokio = { version = "1.54.2", features = ["rt"] }
+tracing = "0.1.45"
+wslc-runner = { version = "0.1.0", path = "../wslc-runner" }
+zeroize = "1.9.2"
+
+[target."cfg(windows)".dependencies]
+windows = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Threading", "Win32_UI_Shell", "Win32_System_Memory"] }
+
+[features]
+# 開発・テスト専用の認証（任意のパスワードを受理）。本番ビルドでは有効にしない
+dev-auth = []
+
+[dev-dependencies]
+tokio = { version = "1.54.2", features = ["rt", "macros"] }

@@ -1,0 +1,726 @@
+//! 画面操作 → wslc 引数 への変換（引数ビルダー、設計書 7.1・7.6 節）。
+//!
+//! シェル文字列は組み立てず `Vec<OsString>` を作る。位置引数が `-` で始まるとオプション扱いに
+//! なるため、識別子・参照は検証で拒否する（引数インジェクション対策）。
+//! 正式な階層名（`container list` 等）だけを使い、短縮形や別名は使わない（4.2 節）。
+
+use std::ffi::OsString;
+use std::time::Duration;
+use zeroize::Zeroizing;
+
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum CommandError {
+    #[error("{field} が空です")]
+    Empty { field: &'static str },
+    #[error("{field} の形式が正しくありません: {value}")]
+    Invalid { field: &'static str, value: String },
+}
+
+/// 実行の種別（タイムアウトと扱いを決める）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommandKind {
+    /// 一覧・inspect・info（30 秒）
+    Query,
+    /// start・stop・restart・remove など（120 秒）
+    Mutation,
+    /// pull・push・build・save・load など（長時間）
+    Job { build: bool },
+    /// logs・events（WebSocket 接続中のみ）
+    Stream,
+    /// exec など対話端末
+    Interactive,
+}
+
+impl CommandKind {
+    /// 設計書 7.3 節のタイムアウト。`None` は無期限。
+    pub fn default_timeout(self) -> Option<Duration> {
+        match self {
+            CommandKind::Query => Some(Duration::from_secs(30)),
+            CommandKind::Mutation => Some(Duration::from_secs(120)),
+            CommandKind::Job { build: false } => Some(Duration::from_secs(60 * 60)),
+            CommandKind::Job { build: true } => Some(Duration::from_secs(120 * 60)),
+            CommandKind::Stream | CommandKind::Interactive => None,
+        }
+    }
+}
+
+/// wslc 実行要求。
+#[derive(Debug, Clone)]
+pub struct WslcCommand {
+    /// 例: `["container","stop","--time","10",id]`
+    pub args: Vec<OsString>,
+    /// 標準入力に渡す内容。`None` は `NUL`（閉じる）。パスワードは消去付き
+    pub stdin: Option<Zeroizing<Vec<u8>>>,
+    pub kind: CommandKind,
+    /// 一部失敗判定用の対象 ID（stdout の成功 ID と突き合わせる）
+    pub targets: Vec<String>,
+    pub timeout: Option<Duration>,
+}
+
+impl WslcCommand {
+    fn new(kind: CommandKind, args: Vec<OsString>) -> Self {
+        Self {
+            args,
+            stdin: None,
+            kind,
+            targets: vec![],
+            timeout: kind.default_timeout(),
+        }
+    }
+    fn with_targets(mut self, t: &[String]) -> Self {
+        self.targets = t.to_vec();
+        self
+    }
+    /// 表示・コピー用の文字列（シェル引用つき）。実行には使わない。
+    pub fn display(&self) -> String {
+        let mut s = String::from("wslc");
+        for a in &self.args {
+            s.push(' ');
+            s.push_str(&shell_quote(&a.to_string_lossy()));
+        }
+        s
+    }
+}
+
+fn shell_quote(s: &str) -> String {
+    if !s.is_empty()
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_./:=@,+%".contains(c))
+    {
+        s.to_string()
+    } else {
+        format!("\"{}\"", s.replace('"', "\\\""))
+    }
+}
+
+struct Args(Vec<OsString>);
+impl Args {
+    fn of(parts: &[&str]) -> Self {
+        Args(parts.iter().map(OsString::from).collect())
+    }
+    fn s(&mut self, v: impl Into<OsString>) -> &mut Self {
+        self.0.push(v.into());
+        self
+    }
+    fn opt(&mut self, name: &str, v: &str) -> &mut Self {
+        self.0.push(name.into());
+        self.0.push(v.into());
+        self
+    }
+    fn flag(&mut self, on: bool, name: &str) -> &mut Self {
+        if on {
+            self.0.push(name.into());
+        }
+        self
+    }
+    fn many(&mut self, name: &str, v: &[String]) -> &mut Self {
+        for x in v {
+            self.opt(name, x);
+        }
+        self
+    }
+}
+
+// ---------- 検証 ----------
+
+fn no_ctrl(s: &str) -> bool {
+    !s.chars().any(|c| c.is_control())
+}
+
+/// ID・名前・イメージ参照など位置引数に置く値。`-` 始まり・空白・制御文字を拒否。
+pub fn check_ref(field: &'static str, v: &str) -> Result<(), CommandError> {
+    if v.is_empty() {
+        return Err(CommandError::Empty { field });
+    }
+    if v.starts_with('-') || v.chars().any(|c| c.is_whitespace()) || !no_ctrl(v) || v.len() > 512 {
+        return Err(CommandError::Invalid { field, value: v.into() });
+    }
+    Ok(())
+}
+
+fn check_refs(field: &'static str, v: &[String]) -> Result<(), CommandError> {
+    if v.is_empty() {
+        return Err(CommandError::Empty { field });
+    }
+    v.iter().try_for_each(|x| check_ref(field, x))
+}
+
+/// コンテナ名・ボリューム名など（英数字と `_.-`、先頭は英数字）。
+pub fn check_name(field: &'static str, v: &str) -> Result<(), CommandError> {
+    let ok = !v.is_empty()
+        && v.len() <= 128
+        && v.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && v.chars().all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c));
+    if ok {
+        Ok(())
+    } else if v.is_empty() {
+        Err(CommandError::Empty { field })
+    } else {
+        Err(CommandError::Invalid { field, value: v.into() })
+    }
+}
+
+/// 自由形式の値（パス・環境変数など）。制御文字と `-` 始まりのパス引数を拒否しない（値は `--opt value` で渡す）。
+fn check_free(field: &'static str, v: &str) -> Result<(), CommandError> {
+    if v.is_empty() {
+        return Err(CommandError::Empty { field });
+    }
+    if !no_ctrl(v) {
+        return Err(CommandError::Invalid { field, value: v.into() });
+    }
+    Ok(())
+}
+
+/// `[host_ip:]host:container[/proto]` の簡易検証。
+pub fn check_port(v: &str) -> Result<(), CommandError> {
+    let bad = || CommandError::Invalid { field: "ポート", value: v.into() };
+    let (spec, proto) = match v.split_once('/') {
+        Some((s, p)) => (s, Some(p)),
+        None => (v, None),
+    };
+    if let Some(p) = proto {
+        if !["tcp", "udp"].contains(&p) {
+            return Err(bad());
+        }
+    }
+    let parts: Vec<&str> = spec.split(':').collect();
+    let nums: &[&str] = match parts.len() {
+        2 => &parts[..],
+        3 => &parts[1..],
+        _ => return Err(bad()),
+    };
+    for n in nums {
+        match n.parse::<u32>() {
+            Ok(1..=65535) => {}
+            _ => return Err(bad()),
+        }
+    }
+    if parts.len() == 3 && (parts[0].is_empty() || !parts[0].chars().all(|c| c.is_ascii_hexdigit() || ".:[]".contains(c))) {
+        return Err(bad());
+    }
+    Ok(())
+}
+
+fn check_env(v: &str) -> Result<(), CommandError> {
+    match v.split_once('=') {
+        Some((k, _)) if !k.is_empty() && no_ctrl(v) => Ok(()),
+        _ => Err(CommandError::Invalid { field: "環境変数", value: v.into() }),
+    }
+}
+
+// ---------- コンテナ ----------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContainerAction {
+    Start,
+    Stop,
+    Restart,
+    Kill,
+    Remove,
+}
+
+pub fn container_list(all: bool) -> WslcCommand {
+    let mut a = Args::of(&["container", "list", "--format", "json", "--no-trunc"]);
+    a.flag(all, "--all");
+    WslcCommand::new(CommandKind::Query, a.0)
+}
+
+pub fn container_stats(ids: &[String]) -> Result<WslcCommand, CommandError> {
+    ids.iter().try_for_each(|x| check_ref("コンテナ ID", x))?;
+    let mut a = Args::of(&["container", "stats", "--format", "json", "--no-trunc"]);
+    a.0.extend(ids.iter().map(OsString::from));
+    Ok(WslcCommand::new(CommandKind::Query, a.0))
+}
+
+pub fn container_inspect(id: &str) -> Result<WslcCommand, CommandError> {
+    check_ref("コンテナ ID", id)?;
+    Ok(WslcCommand::new(
+        CommandKind::Query,
+        Args::of(&["container", "inspect", "--format", "json", id]).0,
+    ))
+}
+
+/// start / stop / restart / kill / remove（複数 ID 可、確認プロンプトを避けるため remove は常に `--force`）。
+pub fn container_action(
+    action: ContainerAction,
+    ids: &[String],
+    force: bool,
+    remove_volumes: bool,
+    timeout_sec: u32,
+) -> Result<WslcCommand, CommandError> {
+    check_refs("コンテナ ID", ids)?;
+    let mut a = match action {
+        ContainerAction::Start => Args::of(&["container", "start"]),
+        ContainerAction::Stop => {
+            let mut a = Args::of(&["container", "stop"]);
+            a.opt("--time", &timeout_sec.to_string());
+            a
+        }
+        ContainerAction::Restart => {
+            let mut a = Args::of(&["container", "restart"]);
+            a.opt("--timeout", &timeout_sec.to_string());
+            a
+        }
+        ContainerAction::Kill => Args::of(&["container", "kill"]),
+        ContainerAction::Remove => {
+            let mut a = Args::of(&["container", "remove"]);
+            a.flag(force, "--force").flag(remove_volumes, "--volumes");
+            a
+        }
+    };
+    a.0.extend(ids.iter().map(OsString::from));
+    Ok(WslcCommand::new(CommandKind::Mutation, a.0).with_targets(ids))
+}
+
+pub fn container_prune() -> WslcCommand {
+    WslcCommand::new(CommandKind::Mutation, Args::of(&["container", "prune", "--force"]).0)
+}
+
+/// `container logs`。`follow` ならストリーム。
+pub fn container_logs(id: &str, follow: bool, tail: u32, timestamps: bool) -> Result<WslcCommand, CommandError> {
+    check_ref("コンテナ ID", id)?;
+    let mut a = Args::of(&["container", "logs"]);
+    a.flag(follow, "--follow").flag(timestamps, "--timestamps").opt("--tail", &tail.to_string()).s(id);
+    let kind = if follow { CommandKind::Stream } else { CommandKind::Query };
+    Ok(WslcCommand::new(kind, a.0))
+}
+
+pub fn container_exec(id: &str, shell: &str) -> Result<WslcCommand, CommandError> {
+    check_ref("コンテナ ID", id)?;
+    if !["/bin/sh", "/bin/bash", "sh", "bash"].contains(&shell) {
+        return Err(CommandError::Invalid { field: "シェル", value: shell.into() });
+    }
+    Ok(WslcCommand::new(
+        CommandKind::Interactive,
+        Args::of(&["container", "exec", "--interactive", "--tty", id, shell]).0,
+    ))
+}
+
+pub fn container_export(id: &str, output: &str) -> Result<WslcCommand, CommandError> {
+    check_ref("コンテナ ID", id)?;
+    check_free("出力先", output)?;
+    let mut a = Args::of(&["container", "export"]);
+    a.opt("--output", output).s(id);
+    Ok(WslcCommand::new(CommandKind::Job { build: false }, a.0))
+}
+
+pub fn container_cp(src: &str, dst: &str) -> Result<WslcCommand, CommandError> {
+    check_free("コピー元", src)?;
+    check_free("コピー先", dst)?;
+    // `--` で以降を位置引数に固定し、`-` 始まりのパスをオプション扱いにさせない
+    let mut a = Args::of(&["container", "cp", "--"]);
+    a.s(src).s(dst);
+    Ok(WslcCommand::new(CommandKind::Job { build: false }, a.0))
+}
+
+/// コンテナ実行ダイアログ（SCR-12）の入力。
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[serde(default)]
+pub struct RunSpec {
+    pub image: String,
+    pub name: Option<String>,
+    pub ports: Vec<String>,
+    pub volumes: Vec<String>,
+    pub env: Vec<String>,
+    pub restart: Option<String>,
+    pub pull: Option<String>,
+    pub rm: bool,
+    pub gpus: bool,
+    pub cpus: Option<String>,
+    pub memory: Option<String>,
+    pub command: Vec<String>,
+}
+
+/// `container run --detach`（非 detach は戻り値がコンテナ内プロセスのものになるため使わない、7.4 節）。
+/// `create_only` なら `container create`。
+pub fn container_run(spec: &RunSpec, create_only: bool) -> Result<WslcCommand, CommandError> {
+    check_ref("イメージ", &spec.image)?;
+    let mut a = Args::of(&["container", if create_only { "create" } else { "run" }]);
+    if !create_only {
+        a.s("--detach");
+    }
+    if let Some(n) = spec.name.as_deref().filter(|n| !n.is_empty()) {
+        check_name("コンテナ名", n)?;
+        a.opt("--name", n);
+    }
+    spec.ports.iter().try_for_each(|p| check_port(p))?;
+    a.many("--publish", &spec.ports);
+    for v in &spec.volumes {
+        check_free("ボリューム", v)?;
+    }
+    a.many("--volume", &spec.volumes);
+    spec.env.iter().try_for_each(|e| check_env(e))?;
+    a.many("--env", &spec.env);
+    if let Some(r) = spec.restart.as_deref().filter(|r| !r.is_empty()) {
+        let ok = matches!(r, "no" | "always" | "unless-stopped")
+            || r.strip_prefix("on-failure").is_some_and(|t| t.is_empty() || t.strip_prefix(':').is_some_and(|n| n.parse::<u32>().is_ok()));
+        if !ok {
+            return Err(CommandError::Invalid { field: "再起動ポリシー", value: r.into() });
+        }
+        a.opt("--restart", r);
+    }
+    if let Some(p) = spec.pull.as_deref().filter(|p| !p.is_empty()) {
+        if !["always", "missing", "never"].contains(&p) {
+            return Err(CommandError::Invalid { field: "プル方針", value: p.into() });
+        }
+        a.opt("--pull", p);
+    }
+    a.flag(spec.rm, "--rm");
+    if spec.gpus {
+        a.opt("--gpus", "all");
+    }
+    for (name, v, flag) in [("CPU", &spec.cpus, "--cpus"), ("メモリ", &spec.memory, "--memory")] {
+        if let Some(v) = v.as_deref().filter(|v| !v.is_empty()) {
+            let ok = v.chars().all(|c| c.is_ascii_alphanumeric() || c == '.') && v.chars().next().is_some_and(|c| c.is_ascii_digit());
+            if !ok {
+                return Err(CommandError::Invalid { field: name, value: v.into() });
+            }
+            a.opt(flag, v);
+        }
+    }
+    a.s(spec.image.as_str());
+    for c in &spec.command {
+        if !no_ctrl(c) {
+            return Err(CommandError::Invalid { field: "コマンド", value: c.clone() });
+        }
+        a.s(c.as_str());
+    }
+    Ok(WslcCommand::new(CommandKind::Mutation, a.0))
+}
+
+// ---------- イメージ ----------
+
+pub fn image_list() -> WslcCommand {
+    WslcCommand::new(CommandKind::Query, Args::of(&["image", "list", "--format", "json", "--no-trunc"]).0)
+}
+
+pub fn image_inspect(image: &str) -> Result<WslcCommand, CommandError> {
+    check_ref("イメージ", image)?;
+    Ok(WslcCommand::new(CommandKind::Query, Args::of(&["image", "inspect", "--format", "json", image]).0))
+}
+
+pub fn image_pull(image: &str) -> Result<WslcCommand, CommandError> {
+    check_ref("イメージ", image)?;
+    Ok(WslcCommand::new(CommandKind::Job { build: false }, Args::of(&["image", "pull", "--progress", "plain", image]).0))
+}
+
+pub fn image_push(image: &str) -> Result<WslcCommand, CommandError> {
+    check_ref("イメージ", image)?;
+    Ok(WslcCommand::new(CommandKind::Job { build: false }, Args::of(&["image", "push", image]).0))
+}
+
+pub fn image_tag(src: &str, target: &str) -> Result<WslcCommand, CommandError> {
+    check_ref("元イメージ", src)?;
+    check_ref("新タグ", target)?;
+    Ok(WslcCommand::new(CommandKind::Mutation, Args::of(&["image", "tag", src, target]).0))
+}
+
+pub fn image_remove(images: &[String], force: bool) -> Result<WslcCommand, CommandError> {
+    check_refs("イメージ", images)?;
+    let mut a = Args::of(&["image", "remove"]);
+    a.flag(force, "--force");
+    a.0.extend(images.iter().map(OsString::from));
+    Ok(WslcCommand::new(CommandKind::Mutation, a.0).with_targets(images))
+}
+
+pub fn image_prune(all: bool) -> WslcCommand {
+    let mut a = Args::of(&["image", "prune", "--force"]);
+    a.flag(all, "--all");
+    WslcCommand::new(CommandKind::Mutation, a.0)
+}
+
+pub fn image_save(images: &[String], output: &str) -> Result<WslcCommand, CommandError> {
+    check_refs("イメージ", images)?;
+    check_free("出力先", output)?;
+    let mut a = Args::of(&["image", "save"]);
+    a.opt("--output", output);
+    a.0.extend(images.iter().map(OsString::from));
+    Ok(WslcCommand::new(CommandKind::Job { build: false }, a.0))
+}
+
+pub fn image_load(input: &str) -> Result<WslcCommand, CommandError> {
+    check_free("入力元", input)?;
+    Ok(WslcCommand::new(CommandKind::Job { build: false }, Args::of(&["image", "load", "--input", input]).0))
+}
+
+pub fn image_import(file: &str, name: Option<&str>) -> Result<WslcCommand, CommandError> {
+    check_free("ファイル", file)?;
+    let mut a = Args::of(&["image", "import", "--"]);
+    a.s(file);
+    if let Some(n) = name.filter(|n| !n.is_empty()) {
+        check_ref("イメージ名", n)?;
+        a.s(n);
+    }
+    Ok(WslcCommand::new(CommandKind::Job { build: false }, a.0))
+}
+
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[serde(default)]
+pub struct BuildSpec {
+    pub context: String,
+    pub dockerfile: Option<String>,
+    pub tags: Vec<String>,
+    pub build_args: Vec<String>,
+    pub target: Option<String>,
+    pub no_cache: bool,
+    pub pull: bool,
+}
+
+pub fn image_build(spec: &BuildSpec) -> Result<WslcCommand, CommandError> {
+    check_free("コンテキスト", &spec.context)?;
+    let mut a = Args::of(&["image", "build", "--progress", "plain"]);
+    for t in &spec.tags {
+        check_ref("タグ", t)?;
+        a.opt("-t", t);
+    }
+    if let Some(f) = spec.dockerfile.as_deref().filter(|f| !f.is_empty()) {
+        check_free("Dockerfile", f)?;
+        a.opt("-f", f);
+    }
+    spec.build_args.iter().try_for_each(|e| check_env(e))?;
+    a.many("--build-arg", &spec.build_args);
+    if let Some(t) = spec.target.as_deref().filter(|t| !t.is_empty()) {
+        check_name("ターゲット", t)?;
+        a.opt("--target", t);
+    }
+    a.flag(spec.no_cache, "--no-cache").flag(spec.pull, "--pull");
+    a.s("--").s(spec.context.as_str());
+    Ok(WslcCommand::new(CommandKind::Job { build: true }, a.0))
+}
+
+// ---------- ボリューム・ネットワーク ----------
+
+pub fn volume_list() -> WslcCommand {
+    WslcCommand::new(CommandKind::Query, Args::of(&["volume", "list", "--format", "json"]).0)
+}
+pub fn volume_inspect(name: &str) -> Result<WslcCommand, CommandError> {
+    check_ref("ボリューム", name)?;
+    Ok(WslcCommand::new(CommandKind::Query, Args::of(&["volume", "inspect", "--format", "json", name]).0))
+}
+pub fn volume_create(name: &str) -> Result<WslcCommand, CommandError> {
+    check_name("ボリューム名", name)?;
+    Ok(WslcCommand::new(CommandKind::Mutation, Args::of(&["volume", "create", name]).0))
+}
+pub fn volume_remove(names: &[String]) -> Result<WslcCommand, CommandError> {
+    check_refs("ボリューム", names)?;
+    let mut a = Args::of(&["volume", "remove"]);
+    a.0.extend(names.iter().map(OsString::from));
+    Ok(WslcCommand::new(CommandKind::Mutation, a.0).with_targets(names))
+}
+pub fn volume_prune(all: bool) -> WslcCommand {
+    let mut a = Args::of(&["volume", "prune", "--force"]);
+    a.flag(all, "--all");
+    WslcCommand::new(CommandKind::Mutation, a.0)
+}
+
+pub fn network_list() -> WslcCommand {
+    WslcCommand::new(CommandKind::Query, Args::of(&["network", "list", "--format", "json"]).0)
+}
+pub fn network_inspect(name: &str) -> Result<WslcCommand, CommandError> {
+    check_ref("ネットワーク", name)?;
+    Ok(WslcCommand::new(CommandKind::Query, Args::of(&["network", "inspect", "--format", "json", name]).0))
+}
+pub fn network_create(name: &str) -> Result<WslcCommand, CommandError> {
+    check_name("ネットワーク名", name)?;
+    Ok(WslcCommand::new(CommandKind::Mutation, Args::of(&["network", "create", name]).0))
+}
+pub fn network_remove(names: &[String]) -> Result<WslcCommand, CommandError> {
+    check_refs("ネットワーク", names)?;
+    let mut a = Args::of(&["network", "remove"]);
+    a.0.extend(names.iter().map(OsString::from));
+    Ok(WslcCommand::new(CommandKind::Mutation, a.0).with_targets(names))
+}
+pub fn network_prune() -> WslcCommand {
+    WslcCommand::new(CommandKind::Mutation, Args::of(&["network", "prune", "--force"]).0)
+}
+pub fn network_connect(network: &str, container: &str, connect: bool) -> Result<WslcCommand, CommandError> {
+    check_ref("ネットワーク", network)?;
+    check_ref("コンテナ", container)?;
+    let sub = if connect { "connect" } else { "disconnect" };
+    Ok(WslcCommand::new(CommandKind::Mutation, Args::of(&["network", sub, network, container]).0))
+}
+
+// ---------- レジストリ・システム ----------
+
+/// パスワードは標準入力で渡す（コマンドラインに載せない、6.9 節）。
+pub fn registry_login(server: &str, username: &str, password: Zeroizing<String>) -> Result<WslcCommand, CommandError> {
+    check_ref("サーバ", server)?;
+    check_ref("ユーザー名", username)?;
+    let mut a = Args::of(&["registry", "login", "--username"]);
+    a.s(username).s("--password-stdin").s(server);
+    let mut c = WslcCommand::new(CommandKind::Mutation, a.0);
+    c.stdin = Some(Zeroizing::new(password.as_bytes().to_vec()));
+    Ok(c)
+}
+pub fn registry_logout(server: &str) -> Result<WslcCommand, CommandError> {
+    check_ref("サーバ", server)?;
+    Ok(WslcCommand::new(CommandKind::Mutation, Args::of(&["registry", "logout", server]).0))
+}
+
+pub fn system_info() -> WslcCommand {
+    WslcCommand::new(CommandKind::Query, Args::of(&["system", "info", "--format", "json"]).0)
+}
+pub fn version() -> WslcCommand {
+    WslcCommand::new(CommandKind::Query, Args::of(&["version", "--format", "json"]).0)
+}
+pub fn system_events() -> WslcCommand {
+    WslcCommand::new(CommandKind::Stream, Args::of(&["system", "events", "--format", "json"]).0)
+}
+pub fn session_list() -> WslcCommand {
+    WslcCommand::new(CommandKind::Query, Args::of(&["system", "session", "list"]).0)
+}
+pub fn session_terminate(name: &str) -> Result<WslcCommand, CommandError> {
+    check_ref("セッション", name)?;
+    Ok(WslcCommand::new(CommandKind::Mutation, Args::of(&["system", "session", "terminate", name]).0))
+}
+pub fn settings_reset() -> WslcCommand {
+    WslcCommand::new(CommandKind::Mutation, Args::of(&["settings", "reset", "--force"]).0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn strs(c: &WslcCommand) -> Vec<String> {
+        c.args.iter().map(|a| a.to_string_lossy().into_owned()).collect()
+    }
+    fn ids(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn list_uses_canonical_names() {
+        assert_eq!(strs(&container_list(true)), ["container", "list", "--format", "json", "--no-trunc", "--all"]);
+        assert_eq!(strs(&container_list(false)).last().unwrap(), "--no-trunc");
+        assert_eq!(strs(&image_list()), ["image", "list", "--format", "json", "--no-trunc"]);
+    }
+
+    #[test]
+    fn stop_restart_remove() {
+        let c = container_action(ContainerAction::Stop, &ids(&["a", "b"]), false, false, 10).unwrap();
+        assert_eq!(strs(&c), ["container", "stop", "--time", "10", "a", "b"]);
+        assert_eq!(c.targets, ["a", "b"]);
+        assert_eq!(c.timeout, Some(Duration::from_secs(120)));
+        let c = container_action(ContainerAction::Restart, &ids(&["a"]), false, false, 5).unwrap();
+        assert_eq!(strs(&c), ["container", "restart", "--timeout", "5", "a"]);
+        let c = container_action(ContainerAction::Remove, &ids(&["a"]), true, true, 0).unwrap();
+        assert_eq!(strs(&c), ["container", "remove", "--force", "--volumes", "a"]);
+    }
+
+    #[test]
+    fn rejects_injection_in_ids() {
+        for bad in ["--all", "-f", "a b", "a\nb", ""] {
+            assert!(container_inspect(bad).is_err(), "{bad:?}");
+            assert!(container_action(ContainerAction::Start, &ids(&[bad]), false, false, 1).is_err());
+            assert!(image_pull(bad).is_err());
+        }
+        // シェルメタ文字は引数として渡るだけで解釈されない（検証は通り得るが、起動側が引用する）
+        assert!(container_inspect("a;b&c\"d").is_ok());
+        assert!(container_action(ContainerAction::Start, &[], false, false, 1).is_err());
+    }
+
+    #[test]
+    fn run_builds_detach_and_options() {
+        let spec = RunSpec {
+            image: "nginx".into(),
+            name: Some("web".into()),
+            ports: ids(&["8080:80/tcp"]),
+            volumes: ids(&["data:/data"]),
+            env: ids(&["A=1"]),
+            restart: Some("on-failure:3".into()),
+            pull: Some("missing".into()),
+            rm: true,
+            gpus: true,
+            cpus: Some("1.5".into()),
+            memory: Some("512m".into()),
+            command: ids(&["sleep", "10"]),
+        };
+        let c = container_run(&spec, false).unwrap();
+        assert_eq!(
+            strs(&c),
+            ["container","run","--detach","--name","web","--publish","8080:80/tcp","--volume","data:/data","--env","A=1",
+             "--restart","on-failure:3","--pull","missing","--rm","--gpus","all","--cpus","1.5","--memory","512m","nginx","sleep","10"]
+        );
+        assert!(c.display().starts_with("wslc container run --detach"));
+        assert_eq!(strs(&container_run(&spec, true).unwrap())[1], "create");
+        assert!(!strs(&container_run(&spec, true).unwrap()).contains(&"--detach".to_string()));
+    }
+
+    #[test]
+    fn run_validation() {
+        let base = RunSpec { image: "nginx".into(), ..Default::default() };
+        let mut s = base.clone();
+        s.ports = ids(&["0:80"]);
+        assert!(container_run(&s, false).is_err());
+        s.ports = ids(&["80:70000"]);
+        assert!(container_run(&s, false).is_err());
+        s.ports = ids(&["127.0.0.1:80:80/udp"]);
+        assert!(container_run(&s, false).is_ok());
+        s.ports = ids(&["80"]);
+        assert!(container_run(&s, false).is_err());
+        let mut s = base.clone();
+        s.env = ids(&["NOEQ"]);
+        assert!(container_run(&s, false).is_err());
+        let mut s = base.clone();
+        s.name = Some("-bad".into());
+        assert!(container_run(&s, false).is_err());
+        let mut s = base.clone();
+        s.restart = Some("sometimes".into());
+        assert!(container_run(&s, false).is_err());
+        let mut s = base;
+        s.image = "--privileged".into();
+        assert!(container_run(&s, false).is_err());
+    }
+
+    #[test]
+    fn exec_shell_restricted() {
+        assert_eq!(strs(&container_exec("a", "/bin/sh").unwrap()), ["container","exec","--interactive","--tty","a","/bin/sh"]);
+        assert!(container_exec("a", "rm -rf /").is_err());
+    }
+
+    #[test]
+    fn logs_follow_is_stream() {
+        let c = container_logs("a", true, 1000, true).unwrap();
+        assert_eq!(c.kind, CommandKind::Stream);
+        assert_eq!(c.timeout, None);
+        assert_eq!(strs(&c), ["container","logs","--follow","--timestamps","--tail","1000","a"]);
+        assert_eq!(container_logs("a", false, 10, false).unwrap().kind, CommandKind::Query);
+    }
+
+    #[test]
+    fn login_password_not_in_args() {
+        let c = registry_login("ghcr.io", "me", Zeroizing::new("s3cret".into())).unwrap();
+        assert!(!strs(&c).iter().any(|a| a.contains("s3cret")));
+        assert_eq!(c.stdin.as_ref().unwrap().as_slice(), b"s3cret");
+        assert!(strs(&c).contains(&"--password-stdin".to_string()));
+    }
+
+    #[test]
+    fn build_args_and_double_dash() {
+        let spec = BuildSpec {
+            context: r"C:\src\app".into(),
+            dockerfile: Some("Dockerfile".into()),
+            tags: ids(&["app:1", "app:latest"]),
+            build_args: ids(&["K=V"]),
+            target: Some("prod".into()),
+            no_cache: true,
+            pull: true,
+        };
+        let c = image_build(&spec).unwrap();
+        let s = strs(&c);
+        assert_eq!(&s[..4], ["image", "build", "--progress", "plain"]);
+        assert_eq!(&s[s.len() - 2..], ["--", r"C:\src\app"]);
+        assert_eq!(c.kind, CommandKind::Job { build: true });
+        assert_eq!(c.timeout, Some(Duration::from_secs(7200)));
+    }
+
+    #[test]
+    fn misc_commands() {
+        assert_eq!(strs(&image_prune(true)), ["image", "prune", "--force", "--all"]);
+        assert_eq!(strs(&container_prune()), ["container", "prune", "--force"]);
+        assert_eq!(strs(&version()), ["version", "--format", "json"]);
+        assert_eq!(strs(&network_connect("n", "c", false).unwrap()), ["network", "disconnect", "n", "c"]);
+        assert!(volume_create("bad name").is_err());
+        assert_eq!(strs(&container_cp("-x", "c:/y").unwrap())[..3], ["container", "cp", "--"]);
+    }
+}
