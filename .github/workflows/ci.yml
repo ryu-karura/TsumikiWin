@@ -80,3 +80,28 @@ jobs:
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
           command: check
+
+  installer:
+    name: インストーラー（NSIS）ビルド検証
+    runs-on: windows-latest
+    needs: [windows, wasm-ui, desktop]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.97"
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: trunk,wasm-bindgen-cli,cargo-about,tauri-cli
+      - run: trunk build --release
+        working-directory: crates/tsuminiwin-ui
+      - run: cargo build --release -p tsuminiwin-svc
+      - run: cargo about generate about.hbs -o THIRD-PARTY-NOTICES.html
+      - run: powershell -File installer/build.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tsuminiwin-installer
+          path: dist/*.exe
+          retention-days: 7
