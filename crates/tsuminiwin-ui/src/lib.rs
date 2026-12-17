@@ -1,1 +1,167 @@
-//! placeholder
+//! TsuminiWin Web UI（Leptos CSR、設計書 6 章）。
+
+mod api;
+mod pages;
+
+use api::call;
+use leptos::prelude::*;
+use leptos::task::spawn_local;
+use serde_json::{json, Value};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Page {
+    Home,
+    Containers,
+    Images,
+    Volumes,
+    Networks,
+    Jobs,
+}
+
+#[derive(Clone, Default)]
+pub struct User {
+    pub account: String,
+    pub session: String,
+    pub elevated: bool,
+}
+
+fn user_from(v: &Value) -> User {
+    User {
+        account: v["user"]["account"].as_str().unwrap_or("").into(),
+        session: v["user"]["session"].as_str().unwrap_or("").into(),
+        elevated: v["user"]["elevated"].as_bool().unwrap_or(false),
+    }
+}
+
+#[component]
+pub fn App() -> impl IntoView {
+    let user = RwSignal::new(None::<User>);
+    let checked = RwSignal::new(false);
+    // 既存セッションの確認
+    spawn_local(async move {
+        let r = call("GET", "/auth/me", None).await;
+        if r.status == 200 {
+            api::set_csrf(r.body["csrf_token"].as_str().unwrap_or(""));
+            user.set(Some(user_from(&r.body)));
+        }
+        checked.set(true);
+    });
+    view! {
+        <Show when=move || checked.get() fallback=|| view! { <p class="muted">"読み込み中…"</p> }>
+            {move || match user.get() {
+                Some(u) => view! { <Shell user=u on_logout=move || user.set(None) /> }.into_any(),
+                None => view! { <Login on_ok=move |u| user.set(Some(u)) /> }.into_any(),
+            }}
+        </Show>
+    }
+}
+
+#[component]
+fn Login(on_ok: impl Fn(User) + 'static + Copy + Send + Sync) -> impl IntoView {
+    let account = RwSignal::new(String::new());
+    let password = RwSignal::new(String::new());
+    let admin = RwSignal::new(false);
+    let err = RwSignal::new(String::new());
+    let busy = RwSignal::new(false);
+    let submit = move || {
+        busy.set(true);
+        err.set(String::new());
+        let body = json!({ "account": account.get_untracked(), "password": password.get_untracked(), "admin_mode": admin.get_untracked() });
+        spawn_local(async move {
+            let r = call("POST", "/auth/login", Some(body)).await;
+            password.set(String::new());
+            busy.set(false);
+            if r.status == 200 {
+                api::set_csrf(r.body["csrf_token"].as_str().unwrap_or(""));
+                on_ok(user_from(&r.body));
+            } else {
+                err.set(r.message());
+            }
+        });
+    };
+    view! {
+        <form class="login" on:submit=move |ev| { ev.prevent_default(); submit(); }>
+            <h1>"TsuminiWin"</h1>
+            <span class="muted">"Windows アカウントでログイン"</span>
+            <input placeholder="DOMAIN\\ユーザー名 / .\\ユーザー名" autocomplete="username"
+                prop:value=move || account.get() on:input=move |e| account.set(event_target_value(&e)) />
+            <input type="password" placeholder="パスワード" autocomplete="current-password"
+                prop:value=move || password.get() on:input=move |e| password.set(event_target_value(&e)) />
+            <label><input type="checkbox" prop:checked=move || admin.get()
+                on:change=move |e| admin.set(event_target_checked(&e)) />" 管理者モード"</label>
+            <Show when=move || !err.get().is_empty()><div class="msg ng">{move || err.get()}</div></Show>
+            <button class="primary" type="submit" disabled=move || busy.get() || account.get().is_empty()>"ログイン"</button>
+        </form>
+    }
+}
+
+#[component]
+fn Shell(user: User, on_logout: impl Fn() + 'static + Copy + Send + Sync) -> impl IntoView {
+    let page = RwSignal::new(Page::Home);
+    let healthy = RwSignal::new(None::<bool>);
+    let version = RwSignal::new(String::new());
+    // 状態ランプ：`system info` の成否（6.2 節）
+    let check = move || {
+        spawn_local(async move {
+            let r = call("GET", "/system/info", None).await;
+            healthy.set(Some(r.ok()));
+            if r.status == 401 {
+                on_logout();
+            }
+            let v = call("GET", "/system/version", None).await;
+            if v.ok() {
+                version.set(v.body[0]["Version"].as_str().unwrap_or("").to_string());
+            }
+        });
+    };
+    check();
+    let _ = set_interval_with_handle(check, std::time::Duration::from_secs(30));
+    let nav = move |p: Page, label: &'static str| {
+        view! { <a class:on=move || page.get() == p on:click=move |_| page.set(p)>{label}</a> }
+    };
+    let logout = move |_| {
+        spawn_local(async move {
+            let _ = call("POST", "/auth/logout", None).await;
+            on_logout();
+        });
+    };
+    let (acct, sess) = (user.account.clone(), user.session.clone());
+    let footer_sess = sess.clone();
+    view! {
+        <div class="app">
+            <div class="top">
+                <span class="brand">"TsuminiWin"</span>
+                <span class="spacer"></span>
+                <span class="lamp" class:ok=move || healthy.get() == Some(true) class:ng=move || healthy.get() == Some(false)></span>
+                <span class="muted">{move || match healthy.get() { Some(true) => "稼働中", Some(false) => "wslc 異常", None => "確認中" }}</span>
+                <button on:click=logout>"ログアウト"</button>
+            </div>
+            <nav class="side">
+                {nav(Page::Home, "ホーム")}
+                {nav(Page::Containers, "コンテナ")}
+                {nav(Page::Images, "イメージ")}
+                {nav(Page::Volumes, "ボリューム")}
+                {nav(Page::Networks, "ネットワーク")}
+                {nav(Page::Jobs, "ジョブ・操作ログ")}
+                <div class="user">{acct}<br/>{format!("({sess})")}{if user.elevated { " 管理者" } else { "" }}</div>
+            </nav>
+            <main>
+                {move || match page.get() {
+                    Page::Home => view! { <pages::Home healthy=healthy /> }.into_any(),
+                    Page::Containers => view! { <pages::Containers /> }.into_any(),
+                    Page::Images => view! { <pages::Images /> }.into_any(),
+                    Page::Volumes => view! { <pages::Resources kind="volumes" title="ボリューム" /> }.into_any(),
+                    Page::Networks => view! { <pages::Resources kind="networks" title="ネットワーク" /> }.into_any(),
+                    Page::Jobs => view! { <pages::Jobs /> }.into_any(),
+                }}
+            </main>
+            <footer>{move || format!("wslc {} | セッション: {}", version.get(), footer_sess)}</footer>
+        </div>
+    }
+}
+
+#[wasm_bindgen::prelude::wasm_bindgen(start)]
+pub fn start() {
+    console_error_panic_hook::set_once();
+    leptos::mount::mount_to_body(App);
+}

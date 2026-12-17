@@ -1,0 +1,403 @@
+//! 各画面。一覧は 10 秒ごとのポーリングで更新（6.2 節）。
+
+use crate::api::{self, call, first_host_port};
+use leptos::prelude::*;
+use leptos::task::spawn_local;
+use serde_json::{json, Value};
+use std::collections::HashSet;
+use std::time::Duration;
+
+/// 結果メッセージ表示用。
+#[derive(Clone, Default, PartialEq)]
+struct Notice {
+    ok: bool,
+    text: String,
+}
+
+fn notify(n: RwSignal<Option<Notice>>, r: &api::Reply) {
+    n.set(Some(Notice { ok: r.ok(), text: if r.ok() { "完了しました".into() } else { r.message() } }));
+}
+
+#[component]
+fn NoticeBar(n: RwSignal<Option<Notice>>) -> impl IntoView {
+    view! {
+        {move || n.get().map(|x| view! { <div class="msg" class:ok=x.ok class:ng=!x.ok on:click=move |_| n.set(None)>{x.text}</div> })}
+    }
+}
+
+/// 一覧取得＋自動更新。`bump` を増やすと即再取得。
+fn use_list(path: &'static str) -> (RwSignal<Vec<Value>>, RwSignal<String>, RwSignal<u32>) {
+    let rows = RwSignal::new(Vec::<Value>::new());
+    let error = RwSignal::new(String::new());
+    let bump = RwSignal::new(0u32);
+    Effect::new(move |_| {
+        bump.track();
+        spawn_local(async move {
+            let r = call("GET", path, None).await;
+            if r.status == 200 {
+                rows.set(r.body.as_array().cloned().unwrap_or_default());
+                error.set(String::new());
+            } else {
+                error.set(r.message());
+            }
+        });
+    });
+    let _ = set_interval_with_handle(move || bump.update(|b| *b += 1), Duration::from_secs(10));
+    (rows, error, bump)
+}
+
+#[component]
+pub fn Home(healthy: RwSignal<Option<bool>>) -> impl IntoView {
+    view! {
+        <h2>"ホーム"</h2>
+        {move || match healthy.get() {
+            Some(true) => view! { <div class="msg ok">"wslc は正常に応答しています。"</div> }.into_any(),
+            Some(false) => view! { <div class="msg ng">"wslc が応答しません。WSL の更新（wsl --update）と、サービスの設定（wslc のパス）を確認してください。"</div> }.into_any(),
+            None => view! { <div class="msg">"確認中…"</div> }.into_any(),
+        }}
+        <p class="muted">"左のメニューからコンテナ・イメージ・ボリューム・ネットワークを操作できます。"</p>
+    }
+}
+
+#[component]
+pub fn Containers() -> impl IntoView {
+    let (rows, error, bump) = use_list("/containers?all=true");
+    let selected = RwSignal::new(HashSet::<String>::new());
+    let only_running = RwSignal::new(false);
+    let query = RwSignal::new(String::new());
+    let notice = RwSignal::new(None::<Notice>);
+    let show_run = RwSignal::new(false);
+    let logs_for = RwSignal::new(None::<String>);
+
+    let act = move |action: &'static str, ids: Vec<String>| {
+        if ids.is_empty() {
+            return;
+        }
+        if action == "remove" && !confirm(&format!("{} 件のコンテナを削除します。よろしいですか？", ids.len())) {
+            return;
+        }
+        spawn_local(async move {
+            let r = call("POST", "/containers/actions", Some(json!({ "action": action, "ids": ids }))).await;
+            notify(notice, &r);
+            selected.set(HashSet::new());
+            bump.update(|b| *b += 1);
+        });
+    };
+    let visible = move || {
+        let q = query.get().to_lowercase();
+        rows.get()
+            .into_iter()
+            .filter(|r| !only_running.get() || r["running"] == true)
+            .filter(|r| q.is_empty() || r["summary"]["Names"].as_str().unwrap_or("").to_lowercase().contains(&q) || r["summary"]["Image"].as_str().unwrap_or("").to_lowercase().contains(&q))
+            .collect::<Vec<_>>()
+    };
+    view! {
+        <h2>"コンテナ"</h2>
+        <NoticeBar n=notice />
+        <Show when=move || !error.get().is_empty()><div class="msg ng">{move || error.get()}</div></Show>
+        <div class="bar">
+            <input placeholder="名前・イメージで検索" on:input=move |e| query.set(event_target_value(&e)) />
+            <label><input type="checkbox" on:change=move |e| only_running.set(event_target_checked(&e)) />" 実行中のみ"</label>
+            <span class="spacer"></span>
+            <span class="muted">{move || format!("選択中 {} 件", selected.get().len())}</span>
+            <button disabled=move || selected.get().is_empty() on:click=move |_| act("start", selected.get().into_iter().collect())>"▶ 起動"</button>
+            <button disabled=move || selected.get().is_empty() on:click=move |_| act("stop", selected.get().into_iter().collect())>"■ 停止"</button>
+            <button disabled=move || selected.get().is_empty() on:click=move |_| act("restart", selected.get().into_iter().collect())>"⟳ 再起動"</button>
+            <button class="danger" disabled=move || selected.get().is_empty() on:click=move |_| act("remove", selected.get().into_iter().collect())>"削除"</button>
+            <button class="primary" on:click=move |_| show_run.set(true)>"+ コンテナ実行"</button>
+        </div>
+        <table>
+            <thead><tr><th></th><th>"名前"</th><th>"イメージ"</th><th>"状態"</th><th>"ポート"</th><th></th></tr></thead>
+            <tbody>
+                <For each=visible key=|r| r["summary"]["ID"].as_str().unwrap_or("").to_string() + r["summary"]["State"].as_str().unwrap_or("") let(r)>
+                    {
+                        let id = r["summary"]["ID"].as_str().unwrap_or("").to_string();
+                        let name = r["summary"]["Names"].as_str().unwrap_or("").to_string();
+                        let running = r["running"] == true;
+                        let ports = r["summary"]["Ports"].as_str().unwrap_or("").to_string();
+                        let port = first_host_port(&ports);
+                        let (i1, i2, i3, i4, i5) = (id.clone(), id.clone(), id.clone(), id.clone(), id.clone());
+                        view! {
+                            <tr>
+                                <td><input type="checkbox" prop:checked=move || selected.get().contains(&i1)
+                                    on:change=move |e| { let on = event_target_checked(&e); selected.update(|s| { if on { s.insert(i2.clone()); } else { s.remove(&i2); } }) } /></td>
+                                <td>{name}</td>
+                                <td>{r["summary"]["Image"].as_str().unwrap_or("").to_string()}</td>
+                                <td><span class="badge" class:run=running>{r["summary"]["State"].as_str().unwrap_or("").to_string()}</span></td>
+                                <td>{match port { Some(p) => view! { <a href=format!("http://localhost:{p}") target="_blank" rel="noopener">{format!("{p} ↗")}</a> }.into_any(), None => view! { <span class="muted">{ports.clone()}</span> }.into_any() }}</td>
+                                <td class="act">
+                                    <button on:click=move |_| act(if running { "stop" } else { "start" }, vec![i3.clone()])>{if running { "■" } else { "▶" }}</button>
+                                    <button on:click=move |_| act("restart", vec![i4.clone()])>"⟳"</button>
+                                    <button on:click=move |_| logs_for.set(Some(i5.clone()))>"ログ"</button>
+                                </td>
+                            </tr>
+                        }
+                    }
+                </For>
+            </tbody>
+        </table>
+        <Show when=move || show_run.get()><RunDialog on_close=move |done| { show_run.set(false); if done { bump.update(|b| *b += 1); } } notice=notice /></Show>
+        {move || logs_for.get().map(|id| view! { <LogsDialog id=id on_close=move || logs_for.set(None) /> })}
+    }
+}
+
+fn confirm(msg: &str) -> bool {
+    web_sys::window().and_then(|w| w.confirm_with_message(msg).ok()).unwrap_or(false)
+}
+
+fn lines(s: &str) -> Vec<String> {
+    s.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect()
+}
+
+#[component]
+fn RunDialog(on_close: impl Fn(bool) + 'static + Copy + Send + Sync, notice: RwSignal<Option<Notice>>) -> impl IntoView {
+    let image = RwSignal::new(String::new());
+    let name = RwSignal::new(String::new());
+    let ports = RwSignal::new(String::new());
+    let volumes = RwSignal::new(String::new());
+    let env = RwSignal::new(String::new());
+    let restart = RwSignal::new(String::new());
+    let err = RwSignal::new(String::new());
+    let preview = RwSignal::new(String::new());
+    let body = move || {
+        let opt = |s: String| if s.is_empty() { Value::Null } else { Value::String(s) };
+        json!({ "image": image.get_untracked(), "name": opt(name.get_untracked()), "ports": lines(&ports.get_untracked()),
+                "volumes": lines(&volumes.get_untracked()), "env": lines(&env.get_untracked()), "restart": opt(restart.get_untracked()) })
+    };
+    let run = move |_| {
+        let b = body();
+        spawn_local(async move {
+            let r = call("POST", "/containers", Some(b)).await;
+            if r.ok() {
+                if let Some(c) = r.body["data"]["command"].as_str() {
+                    preview.set(c.to_string());
+                }
+                notify(notice, &r);
+                on_close(true);
+            } else {
+                err.set(r.message());
+            }
+        });
+    };
+    view! {
+        <div class="dialog-bg"><div class="dialog">
+            <h2>"コンテナ実行"</h2>
+            <label>"イメージ（必須）"<input placeholder="nginx:latest" on:input=move |e| image.set(event_target_value(&e)) /></label>
+            <label>"コンテナ名"<input on:input=move |e| name.set(event_target_value(&e)) /></label>
+            <label>"ポート（ホスト:コンテナ/プロトコル、1 行 1 件）"<textarea rows="2" placeholder="8080:80/tcp" on:input=move |e| ports.set(event_target_value(&e))></textarea></label>
+            <label>"ボリューム（名前またはホストパス:コンテナパス）"<textarea rows="2" on:input=move |e| volumes.set(event_target_value(&e))></textarea></label>
+            <label>"環境変数（KEY=VALUE）"<textarea rows="2" on:input=move |e| env.set(event_target_value(&e))></textarea></label>
+            <label>"再起動ポリシー"
+                <select on:change=move |e| restart.set(event_target_value(&e))>
+                    <option value="">"指定なし"</option><option value="no">"no"</option><option value="always">"always"</option>
+                    <option value="on-failure">"on-failure"</option><option value="unless-stopped">"unless-stopped"</option>
+                </select></label>
+            <Show when=move || !err.get().is_empty()><div class="msg ng">{move || err.get()}</div></Show>
+            <div class="bar"><span class="spacer"></span>
+                <button on:click=move |_| on_close(false)>"キャンセル"</button>
+                <button class="primary" disabled=move || image.get().is_empty() on:click=run>"実行"</button></div>
+        </div></div>
+    }
+}
+
+#[component]
+fn LogsDialog(id: String, on_close: impl Fn() + 'static + Copy + Send + Sync) -> impl IntoView {
+    use wasm_bindgen::prelude::*;
+    use wasm_bindgen::JsCast;
+    let text = RwSignal::new(String::new());
+    let ws = web_sys::WebSocket::new(&api::ws_url(&format!("/containers/{id}/logs"))).ok();
+    if let Some(ws) = ws.clone() {
+        let cb = Closure::<dyn FnMut(web_sys::MessageEvent)>::new(move |e: web_sys::MessageEvent| {
+            if let Some(s) = e.data().as_string() {
+                text.update(|t| {
+                    if t.len() > 2_000_000 {
+                        t.drain(..500_000);
+                    }
+                    t.push_str(&s);
+                    t.push('\n');
+                });
+            }
+        });
+        ws.set_onmessage(Some(cb.as_ref().unchecked_ref()));
+        cb.forget();
+    }
+    let close = move |_| {
+        if let Some(ws) = &ws {
+            let _ = ws.close();
+        }
+        on_close();
+    };
+    view! {
+        <div class="dialog-bg"><div class="dialog" style="width:min(900px,95vw)">
+            <h2>{format!("ログ: {id}")}</h2>
+            <pre class="log">{move || text.get()}</pre>
+            <div class="bar"><button on:click=move |_| text.set(String::new())>"クリア"</button><span class="spacer"></span><button on:click=close>"閉じる"</button></div>
+        </div></div>
+    }
+}
+
+#[component]
+pub fn Images() -> impl IntoView {
+    let (rows, error, bump) = use_list("/images");
+    let notice = RwSignal::new(None::<Notice>);
+    let pull_ref = RwSignal::new(String::new());
+    let delete = move |reference: String| {
+        if !confirm(&format!("イメージ {reference} を削除します。よろしいですか？")) {
+            return;
+        }
+        spawn_local(async move {
+            let r = call("DELETE", "/images", Some(json!({ "refs": [reference] }))).await;
+            notify(notice, &r);
+            bump.update(|b| *b += 1);
+        });
+    };
+    let pull = move |_| {
+        let image = pull_ref.get_untracked();
+        spawn_local(async move {
+            let r = call("POST", "/images/pull", Some(json!({ "ref": image }))).await;
+            if r.status == 202 {
+                notice.set(Some(Notice { ok: true, text: "Pull を開始しました。進捗は「ジョブ・操作ログ」で確認できます。".into() }));
+            } else {
+                notify(notice, &r);
+            }
+        });
+    };
+    let prune = move |_| {
+        if !confirm("未使用（dangling）のイメージを削除します。よろしいですか？") {
+            return;
+        }
+        spawn_local(async move {
+            let r = call("POST", "/images/prune", Some(json!({ "all": false }))).await;
+            notify(notice, &r);
+            bump.update(|b| *b += 1);
+        });
+    };
+    view! {
+        <h2>"イメージ"</h2>
+        <NoticeBar n=notice />
+        <Show when=move || !error.get().is_empty()><div class="msg ng">{move || error.get()}</div></Show>
+        <div class="bar">
+            <input placeholder="Pull するイメージ（例: nginx:latest）" size="34" on:input=move |e| pull_ref.set(event_target_value(&e)) />
+            <button class="primary" disabled=move || pull_ref.get().is_empty() on:click=pull>"Pull"</button>
+            <span class="spacer"></span>
+            <button on:click=prune>"クリーンアップ"</button>
+        </div>
+        <table>
+            <thead><tr><th>"リポジトリ:タグ"</th><th>"ID"</th><th>"サイズ"</th><th>"作成"</th><th>"状態"</th><th></th></tr></thead>
+            <tbody>
+                <For each=move || rows.get() key=|r| r["summary"]["ID"].as_str().unwrap_or("").to_string() + r["reference"].as_str().unwrap_or("") let(r)>
+                    {
+                        let reference = r["reference"].as_str().unwrap_or("").to_string();
+                        let state = if r["dangling"] == true { "dangling" } else if r["in_use"] == true { "使用中" } else { "未使用" };
+                        let rf = reference.clone();
+                        view! { <tr>
+                            <td>{reference}</td>
+                            <td class="muted">{r["summary"]["ID"].as_str().unwrap_or("").chars().take(19).collect::<String>()}</td>
+                            <td>{r["summary"]["Size"].as_str().unwrap_or("").to_string()}</td>
+                            <td>{r["summary"]["CreatedSince"].as_str().unwrap_or("").to_string()}</td>
+                            <td><span class="badge">{state}</span></td>
+                            <td class="act"><button class="danger" on:click=move |_| delete(rf.clone())>"削除"</button></td>
+                        </tr> }
+                    }
+                </For>
+            </tbody>
+        </table>
+    }
+}
+
+/// ボリューム・ネットワーク共通の一覧（作成・削除）。
+#[component]
+pub fn Resources(kind: &'static str, title: &'static str) -> impl IntoView {
+    let path: &'static str = if kind == "volumes" { "/volumes" } else { "/networks" };
+    let (rows, error, bump) = use_list(path);
+    let notice = RwSignal::new(None::<Notice>);
+    let new_name = RwSignal::new(String::new());
+    let create = move |_| {
+        let n = new_name.get_untracked();
+        spawn_local(async move {
+            let r = call("POST", path, Some(json!({ "name": n }))).await;
+            notify(notice, &r);
+            bump.update(|b| *b += 1);
+        });
+    };
+    let delete = move |n: String| {
+        if !confirm(&format!("{n} を削除します。よろしいですか？")) {
+            return;
+        }
+        spawn_local(async move {
+            let r = call("DELETE", path, Some(json!({ "names": [n] }))).await;
+            notify(notice, &r);
+            bump.update(|b| *b += 1);
+        });
+    };
+    view! {
+        <h2>{title}</h2>
+        <NoticeBar n=notice />
+        <Show when=move || !error.get().is_empty()><div class="msg ng">{move || error.get()}</div></Show>
+        <div class="bar">
+            <input placeholder="新しい名前（英数字と _.-）" on:input=move |e| new_name.set(event_target_value(&e)) />
+            <button class="primary" disabled=move || new_name.get().is_empty() on:click=create>"作成"</button>
+        </div>
+        <table>
+            <thead><tr><th>"名前"</th><th>"ドライバ"</th><th></th></tr></thead>
+            <tbody>
+                <For each=move || rows.get() key=|r| r["Name"].as_str().unwrap_or("").to_string() let(r)>
+                    {
+                        let n = r["Name"].as_str().unwrap_or("").to_string();
+                        let n2 = n.clone();
+                        view! { <tr><td>{n}</td><td>{r["Driver"].as_str().unwrap_or("").to_string()}</td>
+                            <td class="act"><button class="danger" on:click=move |_| delete(n2.clone())>"削除"</button></td></tr> }
+                    }
+                </For>
+            </tbody>
+        </table>
+    }
+}
+
+#[component]
+pub fn Jobs() -> impl IntoView {
+    let data = RwSignal::new(Value::Null);
+    let bump = RwSignal::new(0u32);
+    let log_of = RwSignal::new(String::new());
+    Effect::new(move |_| {
+        bump.track();
+        spawn_local(async move {
+            let r = call("GET", "/jobs", None).await;
+            if r.status == 200 {
+                data.set(r.body);
+            }
+        });
+    });
+    let _ = set_interval_with_handle(move || bump.update(|b| *b += 1), Duration::from_secs(3));
+    let list = move |key: &'static str| data.get()[key].as_array().cloned().unwrap_or_default();
+    view! {
+        <h2>"ジョブ・操作ログ"</h2>
+        <h3>"実行中"</h3>
+        <table><thead><tr><th>"種別"</th><th>"対象"</th><th>"状態"</th><th></th></tr></thead><tbody>
+            <For each=move || list("running") key=|j| j["id"].as_str().unwrap_or("").to_string() + j["state"].as_str().unwrap_or("") let(j)>
+                {
+                    let id = j["id"].as_str().unwrap_or("").to_string();
+                    let running = j["state"] == "running";
+                    view! { <tr><td>{j["kind"].as_str().unwrap_or("").to_string()}</td><td>{j["title"].as_str().unwrap_or("").to_string()}</td>
+                        <td><span class="badge" class:run=running>{j["state"].as_str().unwrap_or("").to_string()}</span></td>
+                        <td class="act"><Show when=move || running><button on:click={let id = id.clone(); move |_| { let id = id.clone(); spawn_local(async move { let _ = call("DELETE", &format!("/jobs/{id}"), None).await; bump.update(|b| *b += 1); }) }}>"取消"</button></Show></td></tr> }
+                }
+            </For>
+        </tbody></table>
+        <h3>"履歴"</h3>
+        <table><thead><tr><th>"種別"</th><th>"対象"</th><th>"結果"</th><th>"終了コード"</th><th></th></tr></thead><tbody>
+            <For each=move || list("history") key=|j| j["id"].as_str().unwrap_or("").to_string() let(j)>
+                {
+                    let log = j["log"].as_str().unwrap_or("").to_string();
+                    view! { <tr><td>{j["kind"].as_str().unwrap_or("").to_string()}</td><td>{j["title"].as_str().unwrap_or("").to_string()}</td>
+                        <td>{j["outcome"].as_str().unwrap_or("").to_string()}</td><td>{j["exit_code"].to_string()}</td>
+                        <td class="act"><button on:click=move |_| log_of.set(log.clone())>"ログ"</button></td></tr> }
+                }
+            </For>
+        </tbody></table>
+        <Show when=move || !log_of.get().is_empty()>
+            <div class="dialog-bg"><div class="dialog" style="width:min(900px,95vw)"><pre class="log">{move || log_of.get()}</pre>
+                <div class="bar"><span class="spacer"></span><button on:click=move |_| log_of.set(String::new())>"閉じる"</button></div></div></div>
+        </Show>
+    }
+}

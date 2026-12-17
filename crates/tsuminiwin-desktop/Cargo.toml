@@ -10,3 +10,9 @@ publish = false
 name = "tsuminiwin-desktop"
 
 [dependencies]
+tauri = { version = "2.13.1", features = ["tray-icon"] }
+tauri-plugin-autostart = "2.7.0"
+tauri-plugin-notification = "2.8.1"
+
+[build-dependencies]
+tauri-build = "2.8.1"

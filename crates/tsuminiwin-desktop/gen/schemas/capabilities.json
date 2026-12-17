@@ -1,0 +1,1 @@
+{"default":{"identifier":"default","description":"トレイ・通知・自動起動のみ。外部ページ（サービス UI）には Tauri API を公開しない","local":true,"permissions":[]}}
