@@ -73,6 +73,19 @@ pub fn Home(healthy: RwSignal<Option<bool>>, version: RwSignal<String>, session:
 #[component]
 pub fn Containers() -> impl IntoView {
     let (rows, error, bump) = use_list("/containers?all=true");
+    let (stats, _, _) = use_list("/containers/stats");
+    let stat_of = move |id: &str, key: &str| -> String {
+        stats
+            .get()
+            .iter()
+            .find(|s| s["ID"].as_str() == Some(id))
+            .map(|s| match &s[key] {
+                Value::String(t) => t.clone(),
+                Value::Null => String::new(),
+                v => v.to_string(),
+            })
+            .unwrap_or_else(|| "—".into())
+    };
     let selected = RwSignal::new(HashSet::<String>::new());
     let only_running = RwSignal::new(false);
     let query = RwSignal::new(String::new());
@@ -122,7 +135,7 @@ pub fn Containers() -> impl IntoView {
             <button class="primary" on:click=move |_| show_run.set(true)>"+ コンテナ実行"</button>
         </div>
         <table>
-            <thead><tr><th></th><th>"名前"</th><th>"イメージ"</th><th>"状態"</th><th>"ポート"</th><th></th></tr></thead>
+            <thead><tr><th></th><th>"名前"</th><th>"イメージ"</th><th>"状態"</th><th>"CPU"</th><th>"メモリ（使用 / 上限）"</th><th>"PID"</th><th>"ポート"</th><th></th></tr></thead>
             <tbody>
                 <For each=visible key=|r| r["summary"]["ID"].as_str().unwrap_or("").to_string() + r["summary"]["State"].as_str().unwrap_or("") let(r)>
                     {
@@ -131,6 +144,7 @@ pub fn Containers() -> impl IntoView {
                         let running = r["running"] == true;
                         let ports = r["summary"]["Ports"].as_str().unwrap_or("").to_string();
                         let port = first_host_port(&ports);
+                        let (sid, sid2, sid3) = (id.clone(), id.clone(), id.clone());
                         let (i1, i2, i3, i4, i5) = (id.clone(), id.clone(), id.clone(), id.clone(), id.clone());
                         view! {
                             <tr>
@@ -139,6 +153,9 @@ pub fn Containers() -> impl IntoView {
                                 <td>{name}</td>
                                 <td>{r["summary"]["Image"].as_str().unwrap_or("").to_string()}</td>
                                 <td><span class="badge" class:run=running>{r["summary"]["State"].as_str().unwrap_or("").to_string()}</span></td>
+                                <td>{move || stat_of(&sid, "CPUPerc")}</td>
+                                <td>{move || { let u = stat_of(&sid2, "MemUsage"); let p = stat_of(&sid2, "MemPerc"); if p == "—" { u } else { format!("{u}（{p}）") } }}</td>
+                                <td>{move || stat_of(&sid3, "PIDs")}</td>
                                 <td>{match port { Some(p) => view! { <a href=format!("http://localhost:{p}") target="_blank" rel="noopener">{format!("{p} ↗")}</a> }.into_any(), None => view! { <span class="muted">{ports.clone()}</span> }.into_any() }}</td>
                                 <td class="act">
                                     <button on:click=move |_| act(if running { "stop" } else { "start" }, vec![i3.clone()])>{if running { "■" } else { "▶" }}</button>

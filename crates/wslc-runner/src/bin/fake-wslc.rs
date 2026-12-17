@@ -47,6 +47,10 @@ fn main() {
                 "{\"Client\":{\"SettingsFile\":\"C:\\\\Users\\\\dev\\\\AppData\\\\Local\\\\wslc\\\\settings.yaml\",\"Version\":\"3.0.5.0\"},\"Server\":{\"SessionManagerVersion\":\"3.0.5\",\"Sessions\":[{\"CreatorPid\":1,\"ID\":1,\"Name\":\"wslc-cli-dev\"}]}}\n",
             )
         }
+        ["container", "stats", ..] => out(
+            &args,
+            "{\"BlockIO\":\"1.52MB / 0B\",\"CPUPerc\":\"3.25%\",\"ID\":\"aaaa1111\",\"MemPerc\":\"0.02%\",\"MemUsage\":\"2.492MiB / 14.02GiB\",\"Name\":\"web\",\"NetIO\":\"682B / 0B\",\"PIDs\":3}\n",
+        ),
         ["container", "list", ..] => out(
             &args,
             concat!(

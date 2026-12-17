@@ -42,7 +42,7 @@ await step("ログインしてホームの統計カードが出る", async () =>
 
 await step("サイドバーとフッターにセッション名が出る", async () => {
   assert.match(await page.locator(".side .user").innerText(), /wslc-cli-dev/);
-  assert.match(await page.locator("footer").innerText(), /3\.0\.5\.0/);
+  await page.locator("footer", { hasText: "3.0.5.0" }).waitFor();
 });
 
 await step("wslc 稼働中ランプが緑", async () => {
@@ -57,6 +57,13 @@ await step("コンテナ一覧に行が出て、検索で絞り込める", async
   await page.fill("input[placeholder*=検索]", "postgres");
   assert.equal(await page.locator("tbody tr").count(), 1);
   await page.fill("input[placeholder*=検索]", "");
+});
+
+await step("実行中コンテナに CPU・メモリ・PID が表示される", async () => {
+  const row = page.locator("tbody tr", { hasText: "web" });
+  await row.getByText("3.25%").waitFor();
+  assert.match(await row.innerText(), /2\.492MiB \/ 14\.02GiB/);
+  assert.match(await page.locator("tbody tr", { hasText: "db" }).innerText(), /—/);
 });
 
 await step("停止操作が完了メッセージを出す", async () => {
