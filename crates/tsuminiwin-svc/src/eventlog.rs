@@ -2,7 +2,7 @@
 //! `eventlog` クレートは古い `windows` を引き込むため、`ReportEventW` を直接呼ぶ。
 
 use tsuminiwin_api::{AuditEvent, AuditSink};
-use windows::core::{PCWSTR, PWSTR};
+use windows::core::PCWSTR;
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::System::EventLog::{
     DeregisterEventSource, RegisterEventSourceW, ReportEventW, EVENTLOG_ERROR_TYPE, EVENTLOG_INFORMATION_TYPE, EVENTLOG_WARNING_TYPE,
@@ -22,8 +22,8 @@ impl EventLogSink {
     }
 
     pub fn write(&self, kind: u16, event_id: u32, text: &str) {
-        let mut w: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
-        let strings = [PWSTR(w.as_mut_ptr())];
+        let w: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
+        let strings = [PCWSTR(w.as_ptr())];
         unsafe {
             let _ = ReportEventW(
                 self.handle,
