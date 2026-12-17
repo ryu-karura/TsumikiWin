@@ -49,3 +49,16 @@
 - 原因：Norton Safe Web が wslc セッション VM の通信を妨害していた（利用者の報告による。Issue の本文は未確認）。
 - 対処：Safe Web の一時無効化、または例外登録。Docker Hub では `registry-1.docker.io`、`auth.docker.io`、`production.cloudfront.docker.com`（レイヤー配信。利用者の報告）が必要。
 - TsuminiWin への反映：取得系ジョブ（pull / push / build）が `E_FAIL` と `TLS handshake timeout` で失敗したとき、UI にこの案内を出す（未実装）。
+
+## 4 回目の採取（非管理者、-WithContainer 成功）
+alpine の取得後、コンテナの作成・停止・削除まで完了した。
+
+- **V-04 解決：コンテナ一覧**は JSON Lines。キーは `ID, Names, Image, Command, CreatedAt, RunningFor, State, Status, HealthStatus, Ports, Mounts, Networks, Labels, LocalVolumes, Size, Platform`。`Platform` だけオブジェクト（`{"architecture","os"}`）で、ほかは文字列。`State` は `running` など。`Labels` は文字列（"k=v,..."）。型は既存の `ContainerSummary` と一致していた。
+- **イメージ一覧**は `Containers, CreatedAt, CreatedSince, Digest("<none>"), ID("sha256:..."), Repository, SharedSize, Size("8.46MB"), Tag, UniqueSize`。`ImageSummary` と一致。サイズは人間向け文字列なので、数値のソートには使えない。
+- **inspect** は JSON 配列。`Config / HostConfig / Id / Image / Mounts / Name("/名前") / NetworkSettings.Networks.<net>.IPAddress / State{Running,Status,ExitCode,StartedAt,FinishedAt,Health}`。`--format json` は 1 行、指定なしはインデント付き。
+- **stats** は 1 コンテナ 1 行の JSON：`BlockIO, CPUPerc("0.00%"), ID, MemPerc, MemUsage("2.492MiB / 14.02GiB"), Name, NetIO, PIDs(数値)`。スナップショットで即終了（V-07 解決）。値は単位つき文字列なので、グラフ用に解析が必要。
+- **`image pull`** は stdout に `latest: Pulling from library/alpine` などを出力し、終了コード 0。進捗の形式は未確認。
+- **`container run --detach`** は stdout に完全な 64 桁 ID だけを出力。
+- **`stop` と `remove`** は stdout に対象の「名前」（CRLF 付き）を出力。ID ではなく指定した文字列がそのまま返る。
+- **一部失敗：** `remove --force <存在>, <存在しない>` は終了コード 0 で、存在するほうの名前だけを出力。`--force` ありでは一部失敗が表面化しない。`--force` なしでは終了コード 1（`WSLC_E_CONTAINER_NOT_FOUND`）。
+- 実データを `wslc-model` の回帰テストに追加した。

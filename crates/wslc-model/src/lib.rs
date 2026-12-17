@@ -229,4 +229,31 @@ mod tests {
         assert_eq!(v[0].name, "v1");
         assert!(v[0].extra.contains_key("X"));
     }
+
+    // 実機 wslc 3.0.5.0 の出力（docs/FACTS.md）
+    const REAL_CONTAINER: &str = r#"{"Command":"\"sleep 120\"","CreatedAt":"2026-12-17 22:42:11 +0900 JST","HealthStatus":"","ID":"9cd89dfc08cac406dd27266adf9d6fb6d43dd5506d1a7e1783b11ba12fbeb6e1","Image":"alpine:latest","Labels":"com.microsoft.wsl.container.metadata={\"V1\":{\"Flags\":0}}","LocalVolumes":"0","Mounts":"","Names":"tsw-facts-probe","Networks":"bridge","Platform":{"architecture":"amd64","os":"linux"},"Ports":"","RunningFor":"1 second ago","Size":"0B","State":"running","Status":"Up Less than a second"}"#;
+
+    #[test]
+    fn real_container_line() {
+        let v: Vec<ContainerSummary> = parse_list(REAL_CONTAINER).unwrap();
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].names, "tsw-facts-probe");
+        assert!(v[0].is_running());
+        assert_eq!(v[0].networks, "bridge");
+        assert!(v[0].platform.contains("amd64"));
+    }
+
+    #[test]
+    fn real_image_line() {
+        let l = r#"{"Containers":"1","CreatedAt":"2026-12-16 10:13:48 +0900 JST","CreatedSince":"36 hours ago","Digest":"<none>","ID":"sha256:846446f1","Repository":"alpine","SharedSize":"N/A","Size":"8.46MB","Tag":"latest","UniqueSize":"N/A"}"#;
+        let v: Vec<ImageSummary> = parse_list(l).unwrap();
+        assert_eq!((v[0].repository.as_str(), v[0].tag.as_str(), v[0].size.as_str()), ("alpine", "latest", "8.46MB"));
+    }
+
+    #[test]
+    fn real_inspect_is_array_and_empty_array_when_missing() {
+        let v = parse_inspect("[{\"Id\":\"x\",\"State\":{\"Running\":true}}]\r\n").unwrap();
+        assert_eq!(v[0]["State"]["Running"], true);
+        assert!(parse_inspect("[]\r\n").unwrap().is_empty());
+    }
 }
