@@ -20,7 +20,7 @@
 | 9 | desktop | Tauri 2 シェル、トレイ | Windows 型検査（可能な範囲） | [x] |
 | 10 | installer | NSIS フック（サービス登録・回復設定） | CI の Windows ジョブ | [x] |
 | 11 | GitHub Actions | CI（fmt・clippy・test・Windows check・wasm・deny）、リリース、依存更新 | YAML 構文検査 | [x] |
-| 12 | 総点検 | 設計書との対応表、未実装一覧 | 全検証再実行 | [ ] |
+| 12 | 総点検 | 設計書との対応表、未実装一覧 | 全検証再実行 | [x] |
 
 ## 実装しない／後回し（設計書 13 章）
 
@@ -33,3 +33,4 @@
 - Windows 固有コード（`CreateProcessAsUserW`・`LogonUserW`・SCM・イベントログ）は GitHub Actions（windows-latest）で型検査・clippy・テスト。**実機での動作は未確認**（V-01〜V-09）
 - 未実装：Exec（ConPTY）、Files、`settings.yaml` 編集、名前付きパイプ SSO、証明書ピン留め、Compose、英語 UI
 - 実装中に判明：HTTP/2 には Host ヘッダーが無い（`:authority` で判定するよう修正）、trunk のインライン初期化スクリプトは CSP でブロックされる（SHA-256 ハッシュを CSP に自動追加）、trunk の `wasm-opt` は最新 rustc の出力で失敗するため無効化
+- GitHub Actions（5 ジョブ＋インストーラー検証）が全て成功。NSIS インストーラーが CI でビルドできることを確認（インストール動作は実機未確認）
