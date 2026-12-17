@@ -171,7 +171,9 @@ mod tests {
     fn resolve_wslc_keeps_existing_and_falls_back() {
         let exe = std::env::current_exe().unwrap();
         assert_eq!(resolve_wslc(&exe.to_string_lossy()), exe.to_string_lossy());
-        assert_eq!(resolve_wslc("/nonexistent/zzz-wslc"), "/nonexistent/zzz-wslc");
+        // 見つからなければ元の値、PATH に wslc があればそのパス（実機の CI ランナーには入っている）
+        let r = resolve_wslc("/nonexistent/zzz-wslc");
+        assert!(r == "/nonexistent/zzz-wslc" || Path::new(&r).is_file(), "{r}");
     }
 
     #[test]
