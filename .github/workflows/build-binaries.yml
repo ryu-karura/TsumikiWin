@@ -1,0 +1,59 @@
+name: Build binaries (MSVC)
+
+# Windows（MSVC ツールチェーン）の GitHub ホストランナー上で、配布用の実行ファイルをビルドして成果物にする。
+on:
+  workflow_dispatch:
+  push:
+    branches: ["main", "claude/**"]
+    paths:
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".github/workflows/build-binaries.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-binaries-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: x86_64-pc-windows-msvc
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.97"
+          targets: x86_64-pc-windows-msvc,wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: trunk,wasm-bindgen-cli
+      - name: Web UI をビルド（サービスに埋め込まれる）
+        run: trunk build --release
+        working-directory: crates/tsuminiwin-ui
+      - name: サービスとデスクトップシェルをビルド
+        run: cargo build --release --locked --target x86_64-pc-windows-msvc -p tsuminiwin-svc -p tsuminiwin-desktop
+      - name: 成果物を集めてハッシュを作る
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force out | Out-Null
+          Copy-Item target/x86_64-pc-windows-msvc/release/tsuminiwin-svc.exe out/
+          Copy-Item target/x86_64-pc-windows-msvc/release/tsuminiwin-desktop.exe out/
+          Get-ChildItem out/*.exe | ForEach-Object {
+            $h = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
+            "$h  $($_.Name)" | Out-File -Append -Encoding ascii out/SHA256SUMS.txt
+          }
+          Get-Content out/SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tsuminiwin-binaries-x86_64-pc-windows-msvc
+          path: out/*
+          if-no-files-found: error

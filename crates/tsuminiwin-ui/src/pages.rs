@@ -47,15 +47,26 @@ fn use_list(path: &'static str) -> (RwSignal<Vec<Value>>, RwSignal<String>, RwSi
 }
 
 #[component]
-pub fn Home(healthy: RwSignal<Option<bool>>) -> impl IntoView {
+pub fn Home(healthy: RwSignal<Option<bool>>, version: RwSignal<String>, session: String) -> impl IntoView {
+    let (containers, _, _) = use_list("/containers?all=true");
+    let (images, _, _) = use_list("/images");
+    let (volumes, _, _) = use_list("/volumes");
+    let running = move || containers.get().iter().filter(|r| r["running"] == true).count();
+    let total = move || containers.get().len();
+    let unused = move || images.get().iter().filter(|r| r["Containers"].as_str().map(|c| c == "0").unwrap_or(false)).count();
     view! {
-        <h2>"ホーム"</h2>
+        <div class="heading"><div><h1>"ホーム"</h1><p>{move || format!("wslc {} / セッション {}", version.get(), session)}</p></div></div>
         {move || match healthy.get() {
-            Some(true) => view! { <div class="msg ok">"wslc は正常に応答しています。"</div> }.into_any(),
             Some(false) => view! { <div class="msg ng">"wslc が応答しません。WSL の更新（wsl --update）と、サービスの設定（wslc のパス）を確認してください。"</div> }.into_any(),
-            None => view! { <div class="msg">"確認中…"</div> }.into_any(),
+            _ => view! { <span></span> }.into_any(),
         }}
-        <p class="muted">"左のメニューからコンテナ・イメージ・ボリューム・ネットワークを操作できます。"</p>
+        <div class="stats">
+            <div class="stat"><div class="label">"実行中コンテナ"</div><strong>{running}</strong><div class="delta ok">{move || format!("全 {} 件中", total())}</div></div>
+            <div class="stat"><div class="label">"停止中"</div><strong>{move || total() - running()}</strong><div class="delta">"コンテナ"</div></div>
+            <div class="stat"><div class="label">"イメージ"</div><strong>{move || images.get().len()}</strong><div class="delta warn">{move || format!("未使用 {} 件", unused())}</div></div>
+            <div class="stat"><div class="label">"ボリューム"</div><strong>{move || volumes.get().len()}</strong><div class="delta">"一覧"</div></div>
+        </div>
+        <div class="panel"><h3>"操作の目安"</h3><p class="muted">"左のメニューからコンテナ・イメージ・ボリューム・ネットワークを操作できます。長い処理（pull / push / build）は「ジョブ・操作ログ」で進捗を確認します。"</p></div>
     }
 }
 
@@ -96,7 +107,7 @@ pub fn Containers() -> impl IntoView {
             .collect::<Vec<_>>()
     };
     view! {
-        <h2>"コンテナ"</h2>
+        <div class="heading"><div><h1>"コンテナ"</h1></div></div>
         <NoticeBar n=notice />
         <Show when=move || !error.get().is_empty()><div class="msg ng">{move || error.get()}</div></Show>
         <div class="bar">
@@ -279,7 +290,7 @@ pub fn Images() -> impl IntoView {
         });
     };
     view! {
-        <h2>"イメージ"</h2>
+        <div class="heading"><div><h1>"イメージ"</h1></div></div>
         <NoticeBar n=notice />
         <Show when=move || !error.get().is_empty()><div class="msg ng">{move || error.get()}</div></Show>
         <div class="bar">
@@ -337,7 +348,7 @@ pub fn Resources(kind: &'static str, title: &'static str) -> impl IntoView {
         });
     };
     view! {
-        <h2>{title}</h2>
+        <div class="heading"><div><h1>{title}</h1></div></div>
         <NoticeBar n=notice />
         <Show when=move || !error.get().is_empty()><div class="msg ng">{move || error.get()}</div></Show>
         <div class="bar">
@@ -377,7 +388,7 @@ pub fn Jobs() -> impl IntoView {
     let _ = set_interval_with_handle(move || bump.update(|b| *b += 1), Duration::from_secs(3));
     let list = move |key: &'static str| data.get()[key].as_array().cloned().unwrap_or_default();
     view! {
-        <h2>"ジョブ・操作ログ"</h2>
+        <div class="heading"><div><h1>"ジョブ・操作ログ"</h1></div></div>
         <h3>"実行中"</h3>
         <table><thead><tr><th>"種別"</th><th>"対象"</th><th>"状態"</th><th></th></tr></thead><tbody>
             <For each=move || list("running") key=|j| j["id"].as_str().unwrap_or("").to_string() + j["state"].as_str().unwrap_or("") let(j)>

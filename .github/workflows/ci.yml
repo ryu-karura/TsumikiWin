@@ -105,3 +105,40 @@ jobs:
           name: tsuminiwin-installer
           path: dist/*.exe
           retention-days: 7
+
+  e2e:
+    name: Web UI E2E（Playwright）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.97"
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: trunk,wasm-bindgen-cli
+      - run: trunk build --release
+        working-directory: crates/tsuminiwin-ui
+      - run: cargo build -p tsuminiwin-svc --features dev-auth
+      - run: cargo build -p tsuminiwin-api --bin fake-wslc
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Playwright を導入
+        working-directory: tests/e2e
+        run: |
+          npm install --no-audit --no-fund
+          npx playwright install --with-deps chromium
+      - name: サービスを偽 wslc で起動
+        run: |
+          mkdir -p "$RUNNER_TEMP/tsw"
+          nohup target/debug/tsuminiwin-svc --console --dev-auth --data-dir "$RUNNER_TEMP/tsw" --wslc target/debug/fake-wslc > "$RUNNER_TEMP/svc.log" 2>&1 &
+          for i in $(seq 1 30); do curl -ksf https://localhost:47800/ > /dev/null && break; sleep 1; done
+      - name: E2E テスト
+        working-directory: tests/e2e
+        run: npm test
+      - name: サービスのログ
+        if: failure()
+        run: cat "$RUNNER_TEMP/svc.log"

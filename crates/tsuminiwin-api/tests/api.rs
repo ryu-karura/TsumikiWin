@@ -180,6 +180,7 @@ async fn images_volumes_networks() {
 
 #[tokio::test]
 async fn failure_is_reported_with_class() {
+    std::env::set_var("FAKE_WSLC_FAIL_INFO", "1");
     let a = app();
     let (sid, _) = login(&a, "rt", false).await;
     let r = call(&a, "GET", "/api/system/info", Some(&sid), None, None).await;

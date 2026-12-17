@@ -80,8 +80,8 @@ fn Login(on_ok: impl Fn(User) + 'static + Copy + Send + Sync) -> impl IntoView {
         });
     };
     view! {
-        <form class="login" on:submit=move |ev| { ev.prevent_default(); submit(); }>
-            <h1>"TsuminiWin"</h1>
+        <div class="login-wrap"><form class="login" on:submit=move |ev| { ev.prevent_default(); submit(); }>
+            <div class="brand"><span class="brandmark">"積"</span><span>"TsuminiWin"</span></div>
             <span class="muted">"Windows アカウントでログイン"</span>
             <input placeholder="DOMAIN\\ユーザー名 / .\\ユーザー名" autocomplete="username"
                 prop:value=move || account.get() on:input=move |e| account.set(event_target_value(&e)) />
@@ -91,7 +91,8 @@ fn Login(on_ok: impl Fn(User) + 'static + Copy + Send + Sync) -> impl IntoView {
                 on:change=move |e| admin.set(event_target_checked(&e)) />" 管理者モード"</label>
             <Show when=move || !err.get().is_empty()><div class="msg ng">{move || err.get()}</div></Show>
             <button class="primary" type="submit" disabled=move || busy.get() || account.get().is_empty()>"ログイン"</button>
-        </form>
+            <p class="fine">"許可グループ TsuminiWinUsers のメンバーのみ利用できます。"</p>
+        </form></div>
     }
 }
 
@@ -116,8 +117,16 @@ fn Shell(user: User, on_logout: impl Fn() + 'static + Copy + Send + Sync) -> imp
     };
     check();
     let _ = set_interval_with_handle(check, std::time::Duration::from_secs(30));
-    let nav = move |p: Page, label: &'static str| {
-        view! { <a class:on=move || page.get() == p on:click=move |_| page.set(p)>{label}</a> }
+    let nav = move |p: Page, icon: &'static str, label: &'static str| {
+        view! { <a class="navitem" class:on=move || page.get() == p on:click=move |_| page.set(p)><i>{icon}</i><span>{label}</span></a> }
+    };
+    let title = move || match page.get() {
+        Page::Home => "ホーム",
+        Page::Containers => "コンテナ",
+        Page::Images => "イメージ",
+        Page::Volumes => "ボリューム",
+        Page::Networks => "ネットワーク",
+        Page::Jobs => "ジョブ・操作ログ",
     };
     let logout = move |_| {
         spawn_local(async move {
@@ -127,35 +136,45 @@ fn Shell(user: User, on_logout: impl Fn() + 'static + Copy + Send + Sync) -> imp
     };
     let (acct, sess) = (user.account.clone(), user.session.clone());
     let footer_sess = sess.clone();
+    let initial: String = acct.rsplit('\\').next().unwrap_or("?").chars().take(2).collect::<String>().to_lowercase();
+    let elevated = user.elevated;
     view! {
         <div class="app">
-            <div class="top">
-                <span class="brand">"TsuminiWin"</span>
-                <span class="spacer"></span>
-                <span class="lamp" class:ok=move || healthy.get() == Some(true) class:ng=move || healthy.get() == Some(false)></span>
-                <span class="muted">{move || match healthy.get() { Some(true) => "稼働中", Some(false) => "wslc 異常", None => "確認中" }}</span>
-                <button on:click=logout>"ログアウト"</button>
-            </div>
             <nav class="side">
-                {nav(Page::Home, "ホーム")}
-                {nav(Page::Containers, "コンテナ")}
-                {nav(Page::Images, "イメージ")}
-                {nav(Page::Volumes, "ボリューム")}
-                {nav(Page::Networks, "ネットワーク")}
-                {nav(Page::Jobs, "ジョブ・操作ログ")}
-                <div class="user">{acct}<br/>{format!("({sess})")}{if user.elevated { " 管理者" } else { "" }}</div>
+                <div class="brand"><span class="brandmark">"積"</span><span>"TsuminiWin"</span></div>
+                <div class="navlabel">"WORKSPACE"</div>
+                {nav(Page::Home, "▦", "ホーム")}
+                {nav(Page::Containers, "▣", "コンテナ")}
+                {nav(Page::Images, "◈", "イメージ")}
+                {nav(Page::Volumes, "▤", "ボリューム")}
+                {nav(Page::Networks, "⌘", "ネットワーク")}
+                <div class="navlabel">"OPERATIONS"</div>
+                {nav(Page::Jobs, "◷", "ジョブ・操作ログ")}
+                <div class="user">
+                    <span class="avatar">{initial}</span>
+                    <span>{acct}<br/><small>{format!("{sess}{}", if elevated { "（管理者）" } else { "" })}</small></span>
+                </div>
             </nav>
-            <main>
-                {move || match page.get() {
-                    Page::Home => view! { <pages::Home healthy=healthy /> }.into_any(),
-                    Page::Containers => view! { <pages::Containers /> }.into_any(),
-                    Page::Images => view! { <pages::Images /> }.into_any(),
-                    Page::Volumes => view! { <pages::Resources kind="volumes" title="ボリューム" /> }.into_any(),
-                    Page::Networks => view! { <pages::Resources kind="networks" title="ネットワーク" /> }.into_any(),
-                    Page::Jobs => view! { <pages::Jobs /> }.into_any(),
-                }}
-            </main>
-            <footer>{move || format!("wslc {} | セッション: {}", version.get(), footer_sess)}</footer>
+            <div class="content">
+                <header class="top">
+                    <span>{move || format!("Workspace / {}", title())}</span>
+                    <span class="spacer"></span>
+                    <span class="lamp" class:ok=move || healthy.get() == Some(true) class:ng=move || healthy.get() == Some(false)></span>
+                    <span>{move || match healthy.get() { Some(true) => "wslc 稼働中", Some(false) => "wslc 異常", None => "確認中" }}</span>
+                    <button class="ghost" on:click=logout>"ログアウト"</button>
+                </header>
+                <main>
+                    {move || match page.get() {
+                        Page::Home => view! { <pages::Home healthy=healthy version=version session=footer_sess.clone() /> }.into_any(),
+                        Page::Containers => view! { <pages::Containers /> }.into_any(),
+                        Page::Images => view! { <pages::Images /> }.into_any(),
+                        Page::Volumes => view! { <pages::Resources kind="volumes" title="ボリューム" /> }.into_any(),
+                        Page::Networks => view! { <pages::Resources kind="networks" title="ネットワーク" /> }.into_any(),
+                        Page::Jobs => view! { <pages::Jobs /> }.into_any(),
+                    }}
+                </main>
+                <footer>{move || format!("wslc {} | セッション: {}", version.get(), sess)}</footer>
+            </div>
         </div>
     }
 }

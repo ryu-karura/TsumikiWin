@@ -37,8 +37,15 @@ fn main() {
     match a.as_slice() {
         ["version", ..] => out(&args, "{\"Client\":{\"Version\":\"3.0.5.0\"}}\n"),
         ["system", "info", ..] => {
-            eprintln!("Error code: E_ACCESSDENIED");
-            std::process::exit(1);
+            // 環境変数 FAKE_WSLC_FAIL_INFO があるときだけ失敗（エラー分類のテスト用）。通常は実機 3.0.5.0 の形式を返す。
+            if std::env::var_os("FAKE_WSLC_FAIL_INFO").is_some() {
+                eprintln!("Error code: E_ACCESSDENIED");
+                std::process::exit(1);
+            }
+            out(
+                &args,
+                "{\"Client\":{\"SettingsFile\":\"C:\\\\Users\\\\dev\\\\AppData\\\\Local\\\\wslc\\\\settings.yaml\",\"Version\":\"3.0.5.0\"},\"Server\":{\"SessionManagerVersion\":\"3.0.5\",\"Sessions\":[{\"CreatorPid\":1,\"ID\":1,\"Name\":\"wslc-cli-dev\"}]}}\n",
+            )
         }
         ["container", "list", ..] => out(
             &args,
