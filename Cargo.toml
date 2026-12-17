@@ -34,4 +34,4 @@ unsafe_op_in_unsafe_fn = "warn"
 [profile.release]
 lto = "thin"
 codegen-units = 1
-strip = true
+strip = "debuginfo"

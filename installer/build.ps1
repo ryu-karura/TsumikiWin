@@ -1,10 +1,10 @@
-# インストーラー（Tauri NSIS）のビルド。事前に trunk build・cargo build --release -p tsuminiwin-svc・cargo about を済ませる。
+# Build the NSIS installer (Tauri). Run trunk build, cargo build --release -p tsuminiwin-svc and cargo about first.
 $ErrorActionPreference = 'Stop'
 $root = Resolve-Path "$PSScriptRoot\.."
 foreach ($f in @('target\release\tsuminiwin-svc.exe', 'THIRD-PARTY-NOTICES.html')) {
-    if (-not (Test-Path (Join-Path $root $f))) { throw "$f がありません" }
+    if (-not (Test-Path (Join-Path $root $f))) { throw "$f is missing" }
 }
-# サービス本体と第三者ライセンス表記をインストーラーに同梱する
+# Bundle the service binary and third-party notices into the installer
 $cfg = @{ bundle = @{ resources = @{
     '../../target/release/tsuminiwin-svc.exe' = 'tsuminiwin-svc.exe'
     '../../THIRD-PARTY-NOTICES.html'          = 'THIRD-PARTY-NOTICES.html'
