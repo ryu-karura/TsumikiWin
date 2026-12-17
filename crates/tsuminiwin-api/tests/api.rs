@@ -102,6 +102,17 @@ async fn host_and_origin_checks() {
 }
 
 #[tokio::test]
+async fn http2_authority_without_host_header() {
+    let a = app();
+    let ok = Request::builder().uri("https://localhost:47800/api/auth/me").body(Body::empty()).unwrap();
+    assert_eq!(a.clone().oneshot(ok).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+    let bad = Request::builder().uri("https://evil.example/api/auth/me").body(Body::empty()).unwrap();
+    assert_eq!(a.clone().oneshot(bad).await.unwrap().status(), StatusCode::FORBIDDEN);
+    let none = Request::builder().uri("/api/auth/me").body(Body::empty()).unwrap();
+    assert_eq!(a.clone().oneshot(none).await.unwrap().status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
 async fn container_list_and_actions() {
     let a = app();
     let (sid, csrf) = login(&a, "rt", false).await;

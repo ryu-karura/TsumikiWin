@@ -1,0 +1,192 @@
+//! `config.toml`（設計書 9.3 節）。不正なら既定値で起動し、警告を返す。
+
+use serde::Deserialize;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub server: Server,
+    pub wslc: Wslc,
+    pub auth: Auth,
+    pub log: Log,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct Server {
+    pub bind: String,
+    pub allowed_hosts: Vec<String>,
+    pub tls_cert: String,
+    pub tls_key: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct Wslc {
+    pub path: String,
+    pub max_parallel_per_user: usize,
+    pub list_timeout_sec: u64,
+    pub long_job_timeout_min: u64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct Auth {
+    pub allowed_group: String,
+    /// `interactive` または `batch`
+    pub logon_type: String,
+    pub idle_timeout_min: u64,
+    pub absolute_timeout_hour: u64,
+    pub lockout_threshold: u32,
+    pub lockout_minutes: u64,
+    pub allow_admin_mode: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct Log {
+    pub level: String,
+    pub retain_days: usize,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self { server: Default::default(), wslc: Default::default(), auth: Default::default(), log: Default::default() }
+    }
+}
+impl Default for Server {
+    fn default() -> Self {
+        Self { bind: "127.0.0.1:47800".into(), allowed_hosts: vec!["localhost".into(), "127.0.0.1".into()], tls_cert: String::new(), tls_key: String::new() }
+    }
+}
+impl Default for Wslc {
+    fn default() -> Self {
+        Self { path: r"C:\Program Files\WSL\wslc.exe".into(), max_parallel_per_user: 4, list_timeout_sec: 30, long_job_timeout_min: 60 }
+    }
+}
+impl Default for Auth {
+    fn default() -> Self {
+        Self {
+            allowed_group: "TsuminiWinUsers".into(),
+            logon_type: "interactive".into(),
+            idle_timeout_min: 30,
+            absolute_timeout_hour: 8,
+            lockout_threshold: 5,
+            lockout_minutes: 15,
+            allow_admin_mode: true,
+        }
+    }
+}
+impl Default for Log {
+    fn default() -> Self {
+        Self { level: "info".into(), retain_days: 14 }
+    }
+}
+
+impl Config {
+    /// 読込。ファイルが無ければ既定値。解析失敗は既定値＋警告メッセージ。
+    pub fn load(path: &Path) -> (Config, Option<String>) {
+        match std::fs::read_to_string(path) {
+            Ok(t) => match toml::from_str::<Config>(&t) {
+                Ok(c) => match c.validate() {
+                    Ok(()) => (c, None),
+                    Err(e) => (Config::default(), Some(format!("{}: {e}。既定値で起動します", path.display()))),
+                },
+                Err(e) => (Config::default(), Some(format!("{} を解析できません: {e}。既定値で起動します", path.display()))),
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Config::default(), None),
+            Err(e) => (Config::default(), Some(format!("{} を読めません: {e}。既定値で起動します", path.display()))),
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        self.server.bind.parse::<std::net::SocketAddr>().map_err(|e| format!("server.bind が不正です: {e}"))?;
+        if !matches!(self.auth.logon_type.as_str(), "interactive" | "batch") {
+            return Err("auth.logon_type は interactive か batch です".into());
+        }
+        if self.auth.allowed_group.trim().is_empty() {
+            return Err("auth.allowed_group が空です".into());
+        }
+        // LAN 公開（非ループバック）は正規証明書の指定が必須（S1）
+        let addr: std::net::SocketAddr = self.server.bind.parse().unwrap();
+        if !addr.ip().is_loopback() && (self.server.tls_cert.is_empty() || self.server.tls_key.is_empty()) {
+            return Err("ループバック以外で待ち受けるには server.tls_cert / tls_key（正規証明書）が必要です".into());
+        }
+        if self.wslc.max_parallel_per_user == 0 {
+            return Err("wslc.max_parallel_per_user は 1 以上です".into());
+        }
+        Ok(())
+    }
+
+    pub fn api_config(&self) -> tsuminiwin_api::ApiConfig {
+        tsuminiwin_api::ApiConfig {
+            allowed_hosts: self.server.allowed_hosts.clone(),
+            idle_timeout: Duration::from_secs(self.auth.idle_timeout_min * 60),
+            absolute_timeout: Duration::from_secs(self.auth.absolute_timeout_hour * 3600),
+            lockout_threshold: self.auth.lockout_threshold,
+            lockout_duration: Duration::from_secs(self.auth.lockout_minutes * 60),
+            allow_admin_mode: self.auth.allow_admin_mode,
+            secure_cookie: true,
+            max_parallel_per_user: self.wslc.max_parallel_per_user,
+            stop_timeout_sec: 10,
+        }
+    }
+}
+
+/// 既定のデータフォルダ（`%ProgramData%\TsuminiWin`）。
+pub fn default_data_dir() -> PathBuf {
+    match std::env::var_os("ProgramData") {
+        Some(p) => PathBuf::from(p).join("TsuminiWin"),
+        None => PathBuf::from("./tsuminiwin-data"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_are_valid() {
+        Config::default().validate().unwrap();
+    }
+
+    #[test]
+    fn partial_toml_uses_defaults() {
+        let c: Config = toml::from_str("[auth]\nlockout_threshold = 3\n").unwrap();
+        assert_eq!(c.auth.lockout_threshold, 3);
+        assert_eq!(c.server.bind, "127.0.0.1:47800");
+    }
+
+    #[test]
+    fn lan_bind_requires_cert() {
+        let mut c = Config::default();
+        c.server.bind = "0.0.0.0:47800".into();
+        assert!(c.validate().is_err());
+        c.server.tls_cert = "a".into();
+        c.server.tls_key = "b".into();
+        assert!(c.validate().is_ok());
+    }
+
+    #[test]
+    fn invalid_values_rejected() {
+        let mut c = Config::default();
+        c.auth.logon_type = "network".into();
+        assert!(c.validate().is_err());
+    }
+
+    #[test]
+    fn broken_file_falls_back_with_warning() {
+        let d = std::env::temp_dir().join(format!("tsw-cfg-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("config.toml");
+        std::fs::write(&p, "this is not toml [[[").unwrap();
+        let (c, w) = Config::load(&p);
+        assert!(w.is_some());
+        assert_eq!(c.server.bind, "127.0.0.1:47800");
+        let (_, w) = Config::load(&d.join("none.toml"));
+        assert!(w.is_none());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}

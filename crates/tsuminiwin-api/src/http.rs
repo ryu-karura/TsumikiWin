@@ -53,7 +53,9 @@ fn host_allowed(state: &AppState, host: &str) -> bool {
 
 /// 全リクエストに適用：DNS リバインディング対策、Origin 検査、セキュリティヘッダー。
 pub async fn guard(State(state): State<Arc<AppState>>, req: Request, next: Next) -> Response {
-    let host_ok = req.headers().get(header::HOST).and_then(|v| v.to_str().ok()).is_some_and(|h| host_allowed(&state, h));
+    // HTTP/2 には Host ヘッダーが無く :authority（URI の authority）で届くため両方を見る
+    let host = req.headers().get(header::HOST).and_then(|v| v.to_str().ok()).map(str::to_string).or_else(|| req.uri().authority().map(|a| a.to_string()));
+    let host_ok = host.is_some_and(|h| host_allowed(&state, &h));
     if !host_ok {
         return with_security_headers(ApiError::new(StatusCode::FORBIDDEN, "許可されていない Host です").into_response());
     }

@@ -157,10 +157,10 @@ pub async fn me(Authed(s): Authed) -> Json<Value> {
 // ---------- システム ----------
 
 pub async fn system_info(State(state): St, Authed(s): Authed) -> R {
-    query(&state, &s, c::system_info(), |t| parse_inspect(t)).await
+    query(&state, &s, c::system_info(), parse_inspect).await
 }
 pub async fn system_version(State(state): St, Authed(s): Authed) -> R {
-    query(&state, &s, c::version(), |t| parse_inspect(t)).await
+    query(&state, &s, c::version(), parse_inspect).await
 }
 
 // ---------- コンテナ ----------
@@ -180,7 +180,7 @@ pub async fn containers_list(State(state): St, Authed(s): Authed, Query(q): Quer
 }
 
 pub async fn containers_stats(State(state): St, Authed(s): Authed) -> R {
-    query(&state, &s, c::container_stats(&[])?, |t| parse_list::<Value>(t)).await
+    query(&state, &s, c::container_stats(&[])?, parse_list::<Value>).await
 }
 
 pub async fn containers_run(State(state): St, Authed(s): Authed, Json(spec): Json<RunBody>) -> R {
@@ -200,7 +200,7 @@ pub struct RunBody {
 }
 
 pub async fn container_inspect(State(state): St, Authed(s): Authed, axum::extract::Path(id): axum::extract::Path<String>) -> R {
-    query(&state, &s, c::container_inspect(&id)?, |t| parse_inspect(t)).await
+    query(&state, &s, c::container_inspect(&id)?, parse_inspect).await
 }
 
 #[derive(Deserialize)]
@@ -251,7 +251,7 @@ pub struct RefBody {
 }
 
 pub async fn image_inspect(State(state): St, Authed(s): Authed, Json(b): Json<RefBody>) -> R {
-    query(&state, &s, c::image_inspect(&b.reference)?, |t| parse_inspect(t)).await
+    query(&state, &s, c::image_inspect(&b.reference)?, parse_inspect).await
 }
 
 fn job_response(id: String) -> Response {
@@ -307,7 +307,7 @@ pub async fn images_prune(State(state): St, Authed(s): Authed, body: Option<Json
 // ---------- ボリューム・ネットワーク ----------
 
 pub async fn volumes_list(State(state): St, Authed(s): Authed) -> R {
-    query(&state, &s, c::volume_list(), |t| parse_list::<NamedResource>(t)).await
+    query(&state, &s, c::volume_list(), parse_list::<NamedResource>).await
 }
 #[derive(Deserialize)]
 pub struct NameBody {
@@ -329,7 +329,7 @@ pub async fn volumes_prune(State(state): St, Authed(s): Authed, body: Option<Jso
 }
 
 pub async fn networks_list(State(state): St, Authed(s): Authed) -> R {
-    query(&state, &s, c::network_list(), |t| parse_list::<NamedResource>(t)).await
+    query(&state, &s, c::network_list(), parse_list::<NamedResource>).await
 }
 pub async fn networks_create(State(state): St, Authed(s): Authed, Json(b): Json<NameBody>) -> R {
     mutate(&state, &s, "network create", &b.name, c::network_create(&b.name)?).await
