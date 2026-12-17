@@ -559,7 +559,7 @@ pub fn session_terminate(name: &str) -> Result<WslcCommand, CommandError> {
     Ok(WslcCommand::new(CommandKind::Mutation, Args::of(&["system", "session", "terminate", name]).0))
 }
 pub fn settings_reset() -> WslcCommand {
-    WslcCommand::new(CommandKind::Mutation, Args::of(&["settings", "reset", "--force"]).0)
+    WslcCommand::new(CommandKind::Mutation, Args::of(&["settings", "reset"]).0)
 }
 
 #[cfg(test)]

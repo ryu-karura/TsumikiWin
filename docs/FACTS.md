@@ -36,3 +36,10 @@
 - **help で確認できたもの：** list（`--all --filter --format --last --latest --no-trunc --quiet --size`）、run/create の全フラグ（`--gpus` は説明が英語）、stop は `--time`、restart は `--timeout`、remove は `--force --volumes`、logs は `--follow --tail --timestamps --since --until`、build は `--progress auto|tty|plain|quiet --secret --output`、volume・network の create/remove/inspect/prune、registry login は `--password-stdin`。
 - **alpine の取得が失敗した：** `Get "https://registry-1.docker.io/v2/": net/http: TLS handshake timeout`（`E_FAIL`）。採取機のネットワーク（プロキシ・VPN など）が原因とみられ、コンテナ・イメージの JSON と stats は未採取のまま。
 - 管理者権限での採取はまだない。
+
+## 3 回目の採取（非管理者、-WithContainer）
+- ファイルは `image pull alpine:latest` の見出しで終わっており、取得が完了しないまま採取が止まった（待機中か中断）。コンテナ・イメージ JSON と stats の実データは未採取。
+- `settings reset` に `--force` はない（`-?` のみ）。確認プロンプトの有無は未確認のため、`--force` を外した。
+- `system session terminate` の help に位置引数の記載がない。セッション名・ID の渡し方は未確認。
+- `container cp <source> <target>`（`-a -L -q`）、`image save -o`、`image load -i`、`image import <file> [<image>]`、`network prune --force --filter`、`network connect <network> <container>` を help で確認。現在の引数は整合。
+- `image pull` が長時間止まる環境では、取得を `-WithContainer` から外し、取得済みイメージで確認する方針にする。
