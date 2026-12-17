@@ -19,7 +19,7 @@ TsuminiWin が起動時に作るファイルの場所と中身。実装は `crat
 - ZIP を展開したフォルダで `tsuminiwin.exe` を起動すると、そのフォルダに設定・データ・ログができる（持ち運べる形）。
 - サービスとして導入した後に `%ProgramFiles%\TsuminiWin\tsuminiwin.exe` を一般ユーザーで起動すると、`Program Files` には書き込めないため、画面アプリ自身のログは `%LOCALAPPDATA%\TsuminiWin` に出る。
 - 実際に使ったルートは、アプリログの起動時の行（`保存先: ...`）に出る。
-- 0.1.0 の先行版はルートを `%ProgramData%\TsuminiWin`（サービス）、`%LOCALAPPDATA%\TsuminiWin`（単体）に固定していた。古いデータは自動では移さない。
+- 0.1.x の先行版はルートを `%ProgramData%\TsuminiWin`（サービス）、`%LOCALAPPDATA%\TsuminiWin`（単体）に固定していた。古いデータは自動では移さない。
 
 ## 2. ルートの下の配置
 
