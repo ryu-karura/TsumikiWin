@@ -138,6 +138,24 @@ impl Config {
 }
 
 /// 既定のデータフォルダ（`%ProgramData%\TsuminiWin`）。
+/// 設定の `wslc.path` が存在しなければ、PATH から `wslc.exe` を探す。見つからなければ元の値のまま。
+pub fn resolve_wslc(configured: &str) -> String {
+    if Path::new(configured).exists() {
+        return configured.to_string();
+    }
+    if let Some(paths) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&paths) {
+            for name in ["wslc.exe", "wslc"] {
+                let c = dir.join(name);
+                if c.is_file() {
+                    return c.to_string_lossy().into_owned();
+                }
+            }
+        }
+    }
+    configured.to_string()
+}
+
 pub fn default_data_dir() -> PathBuf {
     match std::env::var_os("ProgramData") {
         Some(p) => PathBuf::from(p).join("TsuminiWin"),
@@ -148,6 +166,13 @@ pub fn default_data_dir() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resolve_wslc_keeps_existing_and_falls_back() {
+        let exe = std::env::current_exe().unwrap();
+        assert_eq!(resolve_wslc(&exe.to_string_lossy()), exe.to_string_lossy());
+        assert_eq!(resolve_wslc("/nonexistent/zzz-wslc"), "/nonexistent/zzz-wslc");
+    }
 
     #[test]
     fn defaults_are_valid() {

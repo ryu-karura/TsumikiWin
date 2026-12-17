@@ -531,3 +531,69 @@ pub fn Jobs() -> impl IntoView {
         </Show>
     }
 }
+
+/// 設定：動作モードの表示と、サービス登録（単体モードのとき）。
+#[component]
+pub fn Settings() -> impl IntoView {
+    let status = RwSignal::new(Value::Null);
+    let bump = RwSignal::new(0u32);
+    let busy = RwSignal::new(false);
+    let notice = RwSignal::new(None::<Notice>);
+    Effect::new(move |_| {
+        bump.track();
+        spawn_local(async move {
+            let r = call("GET", "/service/status", None).await;
+            if r.status == 200 {
+                status.set(r.body);
+            }
+        });
+    });
+    let _ = set_interval_with_handle(move || bump.update(|b| *b += 1), Duration::from_secs(3));
+    let mode = move || status.get()["mode"].as_str().unwrap_or("").to_string();
+    let flag = move |k: &'static str| status.get()[k].as_bool().unwrap_or(false);
+    let register = move |_| {
+        busy.set(true);
+        notice.set(Some(Notice {
+            ok: true, text: "管理者権限の確認（UAC）が表示されます。許可してください".into()
+        }));
+        spawn_local(async move {
+            let r = call("POST", "/service/register", None).await;
+            busy.set(false);
+            if r.ok() {
+                notice.set(Some(Notice {
+                    ok: true, text: "サービスを登録しました。サービスの画面に切り替わります".into()
+                }));
+            } else {
+                notify(notice, &r);
+            }
+            bump.update(|b| *b += 1);
+        });
+    };
+    view! {
+        <div class="heading"><div><h1>"設定"</h1></div></div>
+        <NoticeBar n=notice />
+        <div class="panel" id="mode-panel">
+            <h3>"動作モード"</h3>
+            <p id="mode-name">
+                {move || match mode().as_str() {
+                    "standalone" => "単体モード：このアプリだけで動作しています（ログイン不要。現在の Windows ユーザーの権限で wslc を実行）",
+                    "service" => "サービス連携モード：Windows サービスと連携して動作しています（ログインが必要）",
+                    _ => "確認中…",
+                }}
+            </p>
+            <p>
+                "サービス："
+                <span class="badge" class:run=move || flag("running")>
+                    {move || if flag("running") { "稼働中" } else if flag("registered") { "停止中" } else { "未登録" }}
+                </span>
+            </p>
+            <Show when=move || mode() == "standalone">
+                <p class="sm">"サービスとして登録すると、ログオン前から常時動作し、ブラウザからもアクセスできます。登録には管理者権限（UAC の確認）が必要です。"</p>
+                <button class="primary" id="register-btn" disabled=move || busy.get() || !flag("can_register") on:click=register>
+                    {move || if busy.get() { "登録中…" } else { "サービスとして登録する" }}
+                </button>
+                <Show when=move || !flag("can_register")><p class="sm">{move || if flag("registered") { "サービスは登録済みです。起動後に自動で切り替わります。" } else { "この環境ではサービス登録を利用できません（Windows のみ）。" }}</p></Show>
+            </Show>
+        </div>
+    }
+}

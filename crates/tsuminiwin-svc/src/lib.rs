@@ -21,6 +21,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use tsuminiwin_api::{router, store::Store, AppState, AuditEvent, AuditSink, TracingAudit};
+#[cfg(any(windows, feature = "dev-auth"))]
 use wslc_runner::Runner;
 
 #[derive(Debug, Clone, Default)]
@@ -103,6 +104,7 @@ pub async fn run(o: Options, shutdown: impl Future<Output = ()> + Send + 'static
     if let Some(w) = &o.wslc {
         cfg.wslc.path = w.clone();
     }
+    cfg.wslc.path = config::resolve_wslc(&cfg.wslc.path);
     let _log = init_logging(&data_dir, &cfg, o.console);
     if let Some(w) = warn {
         tracing::warn!("{w}");

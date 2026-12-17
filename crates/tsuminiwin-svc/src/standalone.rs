@@ -71,7 +71,8 @@ pub async fn start(o: &Options) -> Result<Running> {
     if let Some(w) = &o.wslc {
         cfg.wslc.path = w.clone();
     }
-    let runner = Runner::new(StdSpawner, cfg.wslc.path.clone(), cfg.wslc.max_parallel_per_user);
+    let wslc = config::resolve_wslc(&cfg.wslc.path);
+    let runner = Runner::new(StdSpawner, wslc, cfg.wslc.max_parallel_per_user);
     let store = Arc::new(Store::open(&data_dir.join("tsuminiwin.db")).context("データベースを開けません")?);
 
     let mut api_cfg = cfg.api_config();

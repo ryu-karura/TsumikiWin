@@ -1,21 +1,30 @@
 TsuminiWin（wslc 用 GUI 管理ツール）
 
-【導入】（Windows 11 + WSL。管理者権限が必要）
-1. この ZIP を展開する。
-2. 「管理者として実行」した PowerShell またはコマンドプロンプトで、展開先の tsuminiwin-svc.exe を次のように実行する。
+同梱の EXE は 2 つ。
+  tsuminiwin.exe       画面アプリ。ダブルクリックで起動（引数なし）
+  tsuminiwin-svc.exe   Windows サービス本体と、サービスの導入・撤去
 
-     .\tsuminiwin-svc.exe install
+【すぐ使う（サービス登録なし＝単体モード）】
+  tsuminiwin.exe を起動する。ログイン不要で、今の Windows ユーザーの権限で wslc を操作する。
+  ウィンドウを閉じる・最小化するとタスクトレイに格納される（トレイのアイコンから再表示・終了）。
 
-   サービスの登録・起動、許可グループ TsuminiWinUsers の作成（実行したユーザーを追加）、
-   証明書の信頼登録まで行う。
-3. ブラウザーで https://localhost:47800/ を開き、Windows のアカウントでログインする。
+【サービスとして使う（サービス連携モード）】
+  どちらかの方法で登録する（管理者権限の確認＝UAC が出る）。
+  ・画面アプリの「設定」ページの「サービスとして登録する」、またはトレイメニューの「サービスとして登録…」
+  ・管理者のコマンドプロンプトで   tsuminiwin-svc.exe install
+  登録すると、サービスの登録・起動、許可グループ TsuminiWinUsers の作成（登録したユーザーを追加）、
+  証明書の信頼登録まで行う。サービスが動き始めると、画面アプリは自動でサービスの画面
+  （https://localhost:47800/ 。ブラウザーからも開ける）に切り替わり、Windows アカウントでのログインになる。
+  サービスの起動コマンドは  tsuminiwin-svc.exe service （サービスが自動で使う）。
 
 【撤去】
-   .\tsuminiwin-svc.exe uninstall
-   設定とデータ（%ProgramData%\TsuminiWin）は残す。
+  トレイメニューの「サービスの登録を解除…」、または管理者で  tsuminiwin-svc.exe uninstall
+  設定とデータ（%ProgramData%\TsuminiWin。単体モードは %LocalAppData%\TsuminiWin）は残す。
+  サービスの導入・撤去は、2 つの EXE を同じフォルダに置いたまま行う（サービスは Program Files にコピーされる）。
 
 【メモ】
-- ログインできるのは TsuminiWinUsers のメンバー。追加: net localgroup TsuminiWinUsers ユーザー名 /add
+- サービス連携モードでログインできるのは TsuminiWinUsers のメンバー。追加: net localgroup TsuminiWinUsers ユーザー名 /add
 - 通常権限と「管理者モード」は wslc の別セッションになり、コンテナ・イメージも別々になる。
+- 単体モードとサービス連携モードは、同じユーザーの wslc を操作する（通常権限のセッション）。
 - 0.x は先行版。サービスとしての導入は実機での検証途中。不具合は GitHub の Issue へ。
 - ライセンス: LICENSE（MIT）。同梱ライブラリの表記は THIRD-PARTY-NOTICES.html。

@@ -70,7 +70,7 @@ jobs:
         with:
           toolchain: "1.97"
       - uses: Swatinem/rust-cache@v2
-      - run: cargo check -p tsuminiwin-desktop
+      - run: cargo clippy -p tsuminiwin-desktop -- -D warnings
 
   deny:
     name: cargo-deny（ライセンス・脆弱性・禁止クレート）
@@ -111,9 +111,15 @@ jobs:
           mkdir -p "$RUNNER_TEMP/tsw"
           nohup target/debug/tsuminiwin-svc --console --dev-auth --data-dir "$RUNNER_TEMP/tsw" --wslc target/debug/fake-wslc > "$RUNNER_TEMP/svc.log" 2>&1 &
           for i in $(seq 1 30); do curl -ksf https://localhost:47800/ > /dev/null && break; sleep 1; done
+      - name: 単体モードを偽 wslc で起動
+        run: |
+          mkdir -p "$RUNNER_TEMP/tsw-sa"
+          nohup target/debug/tsuminiwin-svc standalone --data-dir "$RUNNER_TEMP/tsw-sa" --wslc target/debug/fake-wslc > "$RUNNER_TEMP/sa.log" 2>&1 &
+          for i in $(seq 1 30); do [ -s "$RUNNER_TEMP/sa.log" ] && break; sleep 1; done
+          echo "TSW_STANDALONE_URL=$(head -1 "$RUNNER_TEMP/sa.log")" >> "$GITHUB_ENV"
       - name: E2E テスト
         working-directory: tests/e2e
         run: npm test
       - name: サービスのログ
         if: failure()
-        run: cat "$RUNNER_TEMP/svc.log"
+        run: cat "$RUNNER_TEMP/svc.log" "$RUNNER_TEMP/sa.log"

@@ -18,9 +18,9 @@ Windows サービスとして常駐し、Windows アカウントで認証して�
 | `wslc-runner` | wslc 子プロセス実行。終了コード判定、一部失敗の突合、タイムアウト、ストリーム。Windows は `CreateProcessAsUserW` + Job Object |
 | `winauth` | `LogonUserW` 認証、許可グループ、UAC トークン選択、プロファイルのロード |
 | `tsuminiwin-api` | axum の REST / WebSocket。CSRF、Host/Origin 検査、ロックアウト、監査、ジョブ |
-| `tsuminiwin-svc` | サービス本体（SCM、TLS = rustls + ring、設定、Web UI 埋め込み、イベントログ）。`install` / `uninstall` で導入・撤去でき、これ 1 本で配布する |
+| `tsuminiwin-svc` | サービス本体（SCM、TLS = rustls + ring、設定、Web UI 埋め込み、イベントログ）。`service`（SCM 起動）/ `install` / `uninstall` / `standalone`（単体サーバ）。画面アプリからも lib として使う |
 | `tsuminiwin-ui` | Web UI（Leptos CSR / wasm32） |
-| `tsuminiwin-desktop` | デスクトップシェル（Tauri 2。トレイ、自動起動）。配布物には含めない（ブラウザーで利用） |
+| `tsuminiwin-desktop` | 画面アプリ `tsuminiwin.exe`（Tauri 2）。サービス未登録なら単体サーバを内蔵して動作、登録済みならサービスに連携。トレイ格納、サービス登録・解除、自動起動 |
 
 ## 開発
 
@@ -43,15 +43,19 @@ cargo run -p tsuminiwin-svc --features dev-auth -- --console --dev-auth \
 
 ## 配布と導入
 
-配布物は **単一の EXE（`tsuminiwin-svc.exe`、Web UI 埋め込み）を ZIP にしたもの** です（インストーラーはありません）。
-GitHub Releases の `TsuminiWin-v<版>-windows-x64.zip` を展開し、管理者権限で次を実行します。
+配布物は **画面アプリ `tsuminiwin.exe` とサービス `tsuminiwin-svc.exe` の 2 つの EXE を ZIP にしたもの** です（インストーラーはありません）。
+GitHub Releases の `TsuminiWin-v<版>-windows-x64.zip` を展開して使います。
 
-```bash
-.\tsuminiwin-svc.exe install
-```
+| 起動 | 動作 |
+|---|---|
+| `tsuminiwin-svc.exe service` | サービスとして起動（SCM が使う。`install` が登録する） |
+| `tsuminiwin.exe`（サービス未登録） | **単体モード**：プロセス内にサーバを持ち、現在のユーザー権限・ログイン不要で動作 |
+| `tsuminiwin.exe`（サービス登録・稼働中） | **サービス連携モード**：`https://localhost:47800/` を表示（Windows アカウントでログイン） |
 
-サービス登録・許可グループ `TsuminiWinUsers`（実行ユーザーを追加）・データフォルダの権限・イベントログ・証明書の信頼登録まで行います。
-その後 https://localhost:47800/ を開きます。撤去は `.\tsuminiwin-svc.exe uninstall`（設定とデータは残します）。
+- サービス登録は画面の「設定」ページ、またはトレイメニュー（UAC の確認が出る）。管理者の `tsuminiwin-svc.exe install` でも同じ。
+- 単体モード中にサービスが登録・開始されると、自動でサービス連携に切り替わる。
+- 閉じる・最小化でタスクトレイに格納。トレイから再表示・終了・自動起動の切替。
+- 撤去はトレイの「サービスの登録を解除…」、または管理者の `tsuminiwin-svc.exe uninstall`（設定とデータは残す）。
 
 ビルドとリリースは `.github/workflows/release.yml`（main の `Cargo.toml` のバージョンに対応するタグが無ければ、ビルドしてタグと Release を作成）と
 `.github/workflows/build-binaries.yml`（MSVC のランナーで ZIP を成果物として作成）です。

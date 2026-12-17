@@ -13,6 +13,16 @@ name = "tsuminiwin-desktop"
 tauri = { version = "2.13.1", features = ["tray-icon"] }
 tauri-plugin-autostart = "2.7.0"
 tauri-plugin-notification = "2.8.1"
+tauri-plugin-single-instance = "2"
+tsuminiwin-svc = { version = "0.1.0", path = "../tsuminiwin-svc" }
 
 [build-dependencies]
 tauri-build = "2.8.1"
+
+[[bin]]
+name = "tsuminiwin"
+path = "src/main.rs"
+
+[features]
+# リリースビルド用（`cargo build --release --features custom-protocol`）
+custom-protocol = ["tauri/custom-protocol"]

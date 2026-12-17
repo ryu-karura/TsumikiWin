@@ -12,30 +12,11 @@
     }
   },
   "bundle": {
-    "active": true,
-    "targets": [
-      "nsis"
-    ],
+    "active": false,
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
       "icons/icon.ico"
-    ],
-    "license": "../../LICENSE",
-    "shortDescription": "wslc 用 GUI 管理ツール",
-    "windows": {
-      "nsis": {
-        "installMode": "perMachine",
-        "displayLanguageSelector": false,
-        "languages": [
-          "Japanese",
-          "English"
-        ],
-        "installerHooks": "../../installer/hooks.nsh"
-      },
-      "webviewInstallMode": {
-        "type": "embedBootstrapper"
-      }
-    }
+    ]
   }
 }

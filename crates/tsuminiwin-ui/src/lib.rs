@@ -17,6 +17,7 @@ pub enum Page {
     Volumes,
     Networks,
     Jobs,
+    Settings,
 }
 
 #[derive(Clone, Default)]
@@ -128,6 +129,7 @@ fn Shell(user: User, on_logout: impl Fn() + 'static + Copy + Send + Sync) -> imp
         Page::Volumes => "ボリューム",
         Page::Networks => "ネットワーク",
         Page::Jobs => "ジョブ・操作ログ",
+        Page::Settings => "設定",
     };
     let logout = move |_| {
         spawn_local(async move {
@@ -151,6 +153,7 @@ fn Shell(user: User, on_logout: impl Fn() + 'static + Copy + Send + Sync) -> imp
                 {nav(Page::Networks, "⌘", "ネットワーク")}
                 <div class="navlabel">"OPERATIONS"</div>
                 {nav(Page::Jobs, "◷", "ジョブ・操作ログ")}
+                {nav(Page::Settings, "⚙", "設定")}
                 <div class="user">
                     <span class="avatar">{initial}</span>
                     <span>{acct}<br/><small>{format!("{sess}{}", if elevated { "（管理者）" } else { "" })}</small></span>
@@ -172,6 +175,7 @@ fn Shell(user: User, on_logout: impl Fn() + 'static + Copy + Send + Sync) -> imp
                         Page::Volumes => view! { <pages::Resources kind="volumes" title="ボリューム" /> }.into_any(),
                         Page::Networks => view! { <pages::Resources kind="networks" title="ネットワーク" /> }.into_any(),
                         Page::Jobs => view! { <pages::Jobs /> }.into_any(),
+                        Page::Settings => view! { <pages::Settings /> }.into_any(),
                     }}
                 </main>
                 <footer>{move || format!("wslc {} | セッション: {}", version.get(), sess)}</footer>

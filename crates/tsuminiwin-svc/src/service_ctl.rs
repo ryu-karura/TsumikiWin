@@ -58,20 +58,27 @@ pub fn svc_exe() -> Result<PathBuf, String> {
     }
 }
 
-/// 管理者権限の別ウィンドウで `tsuminiwin-svc install --pause` を実行し、終わるまで待つ（UAC の確認が出る）。
-pub fn register_elevated_blocking() -> Result<(), String> {
+/// 管理者権限（UAC）の別ウィンドウで `tsuminiwin-svc <sub> --pause` を実行し、終わるまで待つ。
+fn run_elevated(sub: &str) -> Result<(), String> {
     if !cfg!(windows) {
-        return Err("サービス登録は Windows のみ対応しています".into());
+        return Err("サービスの登録・解除は Windows のみ対応しています".into());
     }
     let exe = svc_exe()?;
     let q = |s: &str| s.replace('\'', "''");
-    let script = format!("Start-Process -FilePath '{}' -ArgumentList 'install','--pause' -Verb RunAs -Wait", q(&exe.to_string_lossy()));
+    let script = format!("Start-Process -FilePath '{}' -ArgumentList '{sub}','--pause' -Verb RunAs -Wait", q(&exe.to_string_lossy()));
     let mut c = Command::new("powershell.exe");
     c.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-Command", &script]);
     let st = no_window(&mut c).status().map_err(|e| format!("起動できません: {e}"))?;
-    if !st.success() {
-        return Err("管理者権限での実行が許可されませんでした（UAC の確認がキャンセルされた可能性があります）".into());
+    if st.success() {
+        Ok(())
+    } else {
+        Err("管理者権限での実行が許可されませんでした（UAC の確認がキャンセルされた可能性があります）".into())
     }
+}
+
+/// サービスを登録して起動する（UAC の確認が出る）。完了後に状態を確認する。
+pub fn register_elevated_blocking() -> Result<(), String> {
+    run_elevated("install")?;
     let s = query();
     if s.registered && s.running {
         Ok(())
@@ -79,6 +86,16 @@ pub fn register_elevated_blocking() -> Result<(), String> {
         Err("サービスは登録されましたが、開始されていません。WSL を更新（wsl --update）して再度お試しください".into())
     } else {
         Err("サービスが登録されていません。表示されたウィンドウのメッセージを確認してください".into())
+    }
+}
+
+/// サービスを停止して登録解除する（UAC の確認が出る）。
+pub fn unregister_elevated_blocking() -> Result<(), String> {
+    run_elevated("uninstall")?;
+    if query().registered {
+        Err("サービスが解除されていません。表示されたウィンドウのメッセージを確認してください".into())
+    } else {
+        Ok(())
     }
 }
 
