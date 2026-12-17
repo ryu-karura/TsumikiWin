@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TsuminiWin モックアップ</title>
+<link rel="stylesheet" href="mock.css">
+</head>
+<body>
+<!-- ログイン（SCR-01） -->
+<div id="login" class="login-wrap" hidden>
+  <form class="login-card" onsubmit="location.hash='#home';return false">
+    <div class="brand"><span class="brandmark">積</span><span>TsuminiWin</span></div>
+    <p class="muted">Windows アカウントでログイン</p>
+    <label>アカウント<input value="CORP\rt" autocomplete="username"></label>
+    <label>パスワード<input type="password" value="dummy" autocomplete="current-password"></label>
+    <label class="check"><input type="checkbox"> 管理者モード（昇格トークンを使用）</label>
+    <button class="btn primary wide">ログイン</button>
+    <p class="fine">許可グループ TsuminiWinUsers のメンバーのみ利用できます。</p>
+  </form>
+</div>
+
+<div id="app" class="app" hidden>
+  <aside class="sidebar">
+    <div class="brand"><span class="brandmark">積</span><span>TsuminiWin</span></div>
+    <div class="navlabel">WORKSPACE</div>
+    <a class="navitem" href="#home" data-page="home"><i>▦</i><span>ホーム</span></a>
+    <a class="navitem" href="#containers" data-page="containers"><i>▣</i><span>コンテナ</span><b class="count">3</b></a>
+    <a class="navitem" href="#images" data-page="images"><i>◈</i><span>イメージ</span></a>
+    <a class="navitem" href="#volumes" data-page="volumes"><i>▤</i><span>ボリューム</span></a>
+    <a class="navitem" href="#networks" data-page="networks"><i>⌘</i><span>ネットワーク</span></a>
+    <div class="navlabel">OPERATIONS</div>
+    <a class="navitem" href="#builds" data-page="builds"><i>⚒</i><span>ビルド</span></a>
+    <a class="navitem" href="#jobs" data-page="jobs"><i>◷</i><span>ジョブ・操作ログ</span><b class="count live">1</b></a>
+    <a class="navitem" href="#registry" data-page="registry"><i>⛁</i><span>レジストリ</span></a>
+    <a class="navitem" href="#settings" data-page="settings"><i>⚙</i><span>設定</span></a>
+    <div class="sidebar-foot">
+      <div class="who"><span class="avatar">rt</span><span>CORP\rt<br><small>wslc-cli-rt</small></span></div>
+    </div>
+  </aside>
+  <main class="main">
+    <header class="topbar">
+      <div class="breadcrumb" id="crumb">Workspace / ホーム</div>
+      <div class="search"><span>⌕</span><input placeholder="コンテナ・イメージ・設定を検索" aria-label="クイック検索"><kbd>Ctrl+K</kbd></div>
+      <div class="topright"><span class="lamp ok"></span><span>wslc 稼働中</span><a href="#login" class="btn ghost">ログアウト</a></div>
+    </header>
+
+    <!-- ホーム -->
+    <section class="page" data-page="home">
+      <div class="heading"><div><h1>ホーム</h1><p>wslc 3.1.0 / セッション wslc-cli-rt の状況</p></div><button class="btn primary">＋ コンテナ実行</button></div>
+      <div class="stats">
+        <div class="stat"><div class="label">実行中コンテナ</div><strong>2</strong><div class="delta ok">全 3 件中</div></div>
+        <div class="stat"><div class="label">停止中</div><strong>1</strong><div class="delta warn">Exited(1) を含む</div></div>
+        <div class="stat"><div class="label">イメージ</div><strong>7</strong><div class="delta">未使用 3 件 / 1.2 GB</div></div>
+        <div class="stat"><div class="label">ボリューム</div><strong>4</strong><div class="delta">未使用 1 件</div></div>
+      </div>
+      <div class="grid2">
+        <div class="panel">
+          <div class="panelhead"><span>リソース使用率（直近 10 分）</span><span class="muted sm">container stats</span></div>
+          <svg class="chart" viewBox="0 0 640 160" role="img" aria-label="CPU とメモリの推移">
+            <g stroke="#edf0f4"><path d="M35 20H625M35 55H625M35 90H625M35 125H625"/></g>
+            <g fill="#8995a5" font-size="9"><text x="6" y="23">100%</text><text x="12" y="58">75</text><text x="12" y="93">50</text><text x="12" y="128">25</text>
+              <text x="38" y="148">-10分</text><text x="210" y="148">-7</text><text x="380" y="148">-4</text><text x="590" y="148">現在</text></g>
+            <g transform="translate(0 0) scale(1.39 1)" vector-effect="non-scaling-stroke">
+              <path d="M40 118 L90 112 L140 120 L190 98 L240 105 L290 80 L340 92 L390 70 L440 76 L440 125 L40 125Z" fill="#4778c7" opacity=".1"/>
+              <path d="M40 118 L90 112 L140 120 L190 98 L240 105 L290 80 L340 92 L390 70 L440 76" fill="none" stroke="#4778c7" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>
+              <path d="M40 100 L90 99 L140 97 L190 96 L240 92 L290 91 L340 88 L390 86 L440 84" fill="none" stroke="#7eb9b0" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>
+            </g>
+          </svg>
+          <div class="legend"><span><i></i>CPU 合計</span><span><i class="t"></i>メモリ（上限比）</span></div>
+        </div>
+        <div class="panel">
+          <div class="panelhead"><span>最近のイベント</span><a class="sm" href="#jobs">すべて表示 →</a></div>
+          <div class="act"><i class="ai">▶</i><div>web が起動<small>system events · 12 分前</small></div><span class="tag ok">start</span></div>
+          <div class="act"><i class="ai">⇣</i><div>nginx:latest を Pull<small>ジョブ · 38 分前</small></div><span class="tag ok">完了</span></div>
+          <div class="act"><i class="ai warn">!</i><div>batch が異常終了（exit 1）<small>system events · 1 時間前</small></div><span class="tag warn">die</span></div>
+          <div class="act"><i class="ai">⚒</i><div>app:1.4 をビルド中<small>ジョブ · 実行中</small></div><span class="tag run">実行中</span></div>
+        </div>
+      </div>
+      <div class="panel mt">
+        <div class="panelhead"><span>実行中のコンテナ</span><a class="sm" href="#containers">一覧を見る →</a></div>
+        <table class="t"><thead><tr><th>名前</th><th>イメージ</th><th>CPU</th><th>メモリ</th><th>ポート</th><th>状態</th></tr></thead><tbody>
+          <tr><td>web</td><td>nginx:latest</td><td>0.3 %</td><td>12 MiB</td><td><a href="#">8080 ↗</a></td><td><span class="tag ok">Running</span></td></tr>
+          <tr><td>api</td><td>myorg/api:2.1</td><td>4.8 %</td><td>148 MiB</td><td><a href="#">3000 ↗</a></td><td><span class="tag ok">Running</span></td></tr>
+        </tbody></table>
+      </div>
+    </section>
+
+    <!-- コンテナ -->
+    <section class="page" data-page="containers">
+      <div class="heading"><div><h1>コンテナ</h1><p>container list --all --format json</p></div><button class="btn primary">＋ コンテナ実行</button></div>
+      <div class="toolbar">
+        <div class="search small"><span>⌕</span><input placeholder="名前・イメージで検索"></div>
+        <label class="check"><input type="checkbox"> 実行中のみ</label>
+        <span class="grow"></span>
+        <span class="muted sm">選択中 2 件</span>
+        <button class="btn">▶ 起動</button><button class="btn">■ 停止</button><button class="btn">⟳ 再起動</button><button class="btn danger">🗑 削除</button>
+        <button class="btn">列 ▾</button>
+      </div>
+      <div class="panel flush">
+      <table class="t"><thead><tr><th class="cb"><input type="checkbox"></th><th>名前</th><th>イメージ</th><th>状態</th><th>CPU %</th><th>メモリ</th><th>ポート</th><th>作成</th><th class="r">操作</th></tr></thead><tbody>
+        <tr class="sel"><td class="cb"><input type="checkbox" checked></td><td>web</td><td>nginx:latest</td><td><span class="tag ok">Running</span></td><td>0.3</td><td>12 MiB</td><td><a href="#">8080 ↗</a></td><td>3 時間前</td><td class="r acts"><button class="ib">■</button><button class="ib">⟳</button><button class="ib">⌨</button><button class="ib">⋮</button></td></tr>
+        <tr class="sel"><td class="cb"><input type="checkbox" checked></td><td>api</td><td>myorg/api:2.1</td><td><span class="tag ok">Running</span></td><td>4.8</td><td>148 MiB</td><td><a href="#">3000 ↗</a></td><td>3 時間前</td><td class="r acts"><button class="ib">■</button><button class="ib">⟳</button><button class="ib">⌨</button><button class="ib">⋮</button></td></tr>
+        <tr><td class="cb"><input type="checkbox"></td><td>batch</td><td>python:3.13</td><td><span class="tag warn">Exited (1)</span></td><td>-</td><td>-</td><td></td><td>1 時間前</td><td class="r acts"><button class="ib">▶</button><button class="ib">⟳</button><button class="ib">⌨</button><button class="ib">⋮</button></td></tr>
+      </tbody></table></div>
+      <div class="panel mt">
+        <div class="panelhead"><span>web ― 詳細</span><div class="tabs"><b class="on">Logs</b><b>Inspect</b><b>Bind mounts</b><b>Exec</b><b>Stats</b></div></div>
+        <pre class="log">2026-12-17T11:20:01Z  start worker processes
+2026-12-17T11:20:09Z  172.17.0.1 "GET / HTTP/1.1" 200 615
+2026-12-17T11:20:10Z  172.17.0.1 "GET /favicon.ico HTTP/1.1" 404 153</pre>
+      </div>
+    </section>
+
+    <!-- イメージ -->
+    <section class="page" data-page="images">
+      <div class="heading"><div><h1>イメージ</h1><p>image list --format json</p></div><div><button class="btn">読み込み</button> <button class="btn primary">⇣ Pull</button></div></div>
+      <div class="toolbar"><div class="search small"><span>⌕</span><input placeholder="検索"></div>
+        <div class="seg"><b class="on">すべて</b><b>使用中</b><b>未使用</b><b>Dangling</b></div><span class="grow"></span><button class="btn">クリーンアップ</button></div>
+      <div class="panel flush"><table class="t"><thead><tr><th>リポジトリ:タグ</th><th>ID</th><th>サイズ</th><th>作成</th><th>状態</th><th class="r">操作</th></tr></thead><tbody>
+        <tr><td>nginx:latest</td><td class="mono">sha256:3b1f…</td><td>192 MB</td><td>2 週間前</td><td><span class="tag ok">使用中</span></td><td class="r acts"><button class="ib">▶</button><button class="ib">⇡</button><button class="ib">🗑</button></td></tr>
+        <tr><td>myorg/api:2.1</td><td class="mono">sha256:9ac0…</td><td>412 MB</td><td>5 日前</td><td><span class="tag ok">使用中</span></td><td class="r acts"><button class="ib">▶</button><button class="ib">⇡</button><button class="ib">🗑</button></td></tr>
+        <tr><td>python:3.13</td><td class="mono">sha256:77de…</td><td>1.0 GB</td><td>1 か月前</td><td><span class="tag">未使用</span></td><td class="r acts"><button class="ib">▶</button><button class="ib">⇡</button><button class="ib">🗑</button></td></tr>
+        <tr><td class="muted">&lt;none&gt;:&lt;none&gt;</td><td class="mono">sha256:0e4b…</td><td>85 MB</td><td>2 か月前</td><td><span class="tag warn">dangling</span></td><td class="r acts"><button class="ib">🗑</button></td></tr>
+      </tbody></table></div>
+    </section>
+
+    <!-- ボリューム -->
+    <section class="page" data-page="volumes">
+      <div class="heading"><div><h1>ボリューム</h1><p>volume list --format json</p></div><button class="btn primary">＋ 作成</button></div>
+      <div class="panel flush"><table class="t"><thead><tr><th>名前</th><th>ドライバ</th><th>状態</th><th>使用中コンテナ</th><th class="r">操作</th></tr></thead><tbody>
+        <tr><td>pgdata</td><td>local</td><td><span class="tag ok">使用中</span></td><td>db</td><td class="r acts"><button class="ib">🗑</button></td></tr>
+        <tr><td>cache</td><td>local</td><td><span class="tag">未使用</span></td><td>-</td><td class="r acts"><button class="ib">🗑</button></td></tr>
+      </tbody></table></div>
+    </section>
+
+    <!-- ネットワーク -->
+    <section class="page" data-page="networks">
+      <div class="heading"><div><h1>ネットワーク</h1><p>network list --format json</p></div><button class="btn primary">＋ 作成</button></div>
+      <div class="panel flush"><table class="t"><thead><tr><th>名前</th><th>ドライバ</th><th>サブネット</th><th>接続コンテナ</th><th class="r">操作</th></tr></thead><tbody>
+        <tr><td>bridge</td><td>bridge</td><td>172.17.0.0/16</td><td>web, api</td><td class="r acts"><button class="ib">⋮</button></td></tr>
+      </tbody></table></div>
+    </section>
+
+    <!-- ビルド -->
+    <section class="page" data-page="builds">
+      <div class="heading"><div><h1>ビルド</h1><p>image build --progress plain</p></div><button class="btn primary">⚒ ビルド開始</button></div>
+      <div class="panel"><div class="panelhead"><span>app:1.4（実行中）</span><span class="tag run">実行中</span></div>
+      <div class="bar"><i style="width:64%"></i></div>
+      <pre class="log">#5 [3/6] RUN cargo build --release
+#5 Compiling serde v1.0.230
+#5 Compiling tokio v1.54.2</pre></div>
+    </section>
+
+    <!-- ジョブ -->
+    <section class="page" data-page="jobs">
+      <div class="heading"><div><h1>ジョブ・操作ログ</h1><p>長時間処理と、状態を変えた操作の履歴（終了コードで成否を判定）</p></div></div>
+      <div class="panel flush"><table class="t"><thead><tr><th>種別</th><th>対象</th><th>結果</th><th>終了コード</th><th>開始</th><th class="r"></th></tr></thead><tbody>
+        <tr><td>build</td><td>app:1.4</td><td><span class="tag run">実行中</span></td><td>-</td><td>11:31</td><td class="r"><button class="btn">取消</button></td></tr>
+        <tr><td>pull</td><td>nginx:latest</td><td><span class="tag ok">成功</span></td><td>0</td><td>10:52</td><td class="r"><button class="btn">ログ</button></td></tr>
+        <tr><td>container remove</td><td>old1, old2, old3</td><td><span class="tag warn">一部失敗</span></td><td>1</td><td>10:40</td><td class="r"><button class="btn">詳細</button></td></tr>
+      </tbody></table></div>
+    </section>
+
+    <section class="page" data-page="registry">
+      <div class="heading"><div><h1>レジストリ</h1><p>registry login / logout（パスワードは標準入力で渡す）</p></div><button class="btn primary">ログイン</button></div>
+      <div class="panel flush"><table class="t"><thead><tr><th>サーバ</th><th>ユーザー</th><th class="r"></th></tr></thead><tbody><tr><td>ghcr.io</td><td>rt</td><td class="r"><button class="btn">ログアウト</button></td></tr></tbody></table></div>
+    </section>
+
+    <section class="page" data-page="settings">
+      <div class="heading"><div><h1>設定</h1><p>表示・通知・サービス</p></div></div>
+      <div class="panel"><div class="panelhead"><span>表示</span></div>
+        <div class="form"><label>テーマ<select><option>システムに合わせる</option><option>ライト</option><option>ダーク</option></select></label>
+        <label>一覧の自動更新<select><option>10 秒</option></select></label></div></div>
+      <div class="panel mt"><div class="panelhead"><span>このソフトについて</span></div><p class="muted sm">TsuminiWin 0.1.0 / MIT ・ <a href="#">第三者ライセンス表記</a></p></div>
+    </section>
+  </main>
+</div>
+<script src="mock.js"></script>
+</body>
+</html>
