@@ -36,3 +36,6 @@ windows-service = "0.8.1"
 dev-auth = ["winauth/dev-auth"]
 
 [build-dependencies]
+
+[dev-dependencies]
+zeroize = "1.9.2"

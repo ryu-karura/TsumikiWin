@@ -5326,6 +5326,7 @@ dependencies = [
  "windows 0.101.0",
  "windows-service",
  "wslc-runner",
+ "zeroize",
 ]
 
 [[package]]

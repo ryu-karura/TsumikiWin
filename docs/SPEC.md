@@ -45,16 +45,40 @@ WSL 標準のコンテナ CLI `wslc.exe` を、Docker Desktop のような GUI �
 
 UI とバックエンドは HTTP(S) で分ける（Tauri IPC は使わない）。サービス連携時は Session 0 のサービスが認証と実行を担うため。理由は `DESIGN_COMPARISON.md`。
 
-## 5. セキュリティの要点
+## 5. 認証と実行権限
+
+### 5.1 実行権限（原則）
+
+- `wslc` は **ログインしている本人のトークン** でだけ実行する。別のアカウント・SYSTEM・NetworkService・ネットワークユーザーのトークンで `wslc` を実行しない（禁止）。
+- サービス本体（`TsuminiWinSvc`、LocalSystem）は接続の受付と認証だけを行い、`wslc` は実行しない。
+- 管理者モードは **同じユーザーの昇格トークン** に限って許す（別ユーザーの権限は使わない）。wslc の別セッション（`wslc-cli-admin-<user>`）で実行し、画面に表示する。
+- LocalSystem・NetworkService はパスワードでログインできないため、ログインの対象にならない。
+
+### 5.2 認証の方式
+
+| 起動 | 認証 | 接続先 | 実行者 |
+|---|---|---|---|
+| サービス（`service`、`install` 後） | Windows アカウント（`LogonUserW`）。許可グループ `TsuminiWinUsers` のメンバーだけ | `https://localhost:47800/`（ループバック既定） | ログインしたユーザー本人（`CreateProcessAsUserW`） |
+| 単体モード（画面アプリ） | なし（起動ごとの起動トークン付き URL） | `127.0.0.1` の任意ポート（HTTP） | 現在のユーザー |
+| 開発用 `--console` | Windows アカウント（サービスと同じ） | 設定どおり | ログインしたユーザー本人 |
+| 開発用 `--console --no-auth` | なし。ログイン画面のアカウントが現在のユーザーと一致するときだけ通す | **ループバックのみ**（違えば起動しない） | 現在のユーザー（`StdSpawner`） |
+| 開発用 `--dev-auth`（Linux・テスト専用） | 任意の `dev` パスワード | 設定どおり | 現在のユーザー |
+
+- `--no-auth` は次の場合に起動を拒否する：サービスとして動くとき、`--dev-auth` と併用したとき、`server.bind` がループバック以外のとき。
+- `--no-auth` では管理者モードを受け付けない（昇格しない）。別のアカウント名は拒否する。
+- `--no-auth` の起動時は警告をアプリログに出す。本番（サービス）では使えないため、利用者の配布物（ZIP の説明）には載せない。
+- `--dev-auth` は Windows の本番ビルドでは使えない（既存の制約）。
+
+## 6. セキュリティの要点
 
 - `wslc` の引数は `Vec<OsString>` で組み立て、シェルを通さない。位置引数が `-` で始まるものは拒否する
 - パスワードは引数に載せず標準入力で渡し、使い終わったら消去する（`zeroize`）
 - 状態を変える API は CSRF トークン必須。Host / Origin を検査する。ログイン失敗はロックアウト
 - サービスはループバックで待ち受ける。LAN 公開は正規の証明書の指定が必須
-- サービス連携でログインできるのは許可グループ `TsuminiWinUsers` のメンバー
+- サービス連携でログインできるのは許可グループ `TsuminiWinUsers` のメンバー（案A。サービスアカウント 1 つに絞る案は採らない）
 - 単体モードは `127.0.0.1` の HTTP。Cookie は `HttpOnly; SameSite=Strict`、管理者モードは使えない
 
-## 6. 配布
+## 7. 配布
 
 GitHub Releases の `TsuminiWin-v<版>-windows-x64.zip`（`tsuminiwin.exe` と `tsuminiwin-svc.exe`、`README.txt` = `dist-readme.txt`、`LICENSE`、`THIRD-PARTY-NOTICES.html`）。インストーラーは無い。
 
@@ -65,9 +89,9 @@ GitHub Releases の `TsuminiWin-v<版>-windows-x64.zip`（`tsuminiwin.exe` と `
 | `tsuminiwin-svc.exe install` | 管理者。`%ProgramFiles%\TsuminiWin` へコピー、`data\` `logs\` の権限設定、許可グループ作成、イベントログのソース登録、サービス登録（遅延自動開始、`WSLService` 依存、失敗時 1 分後に再起動）と開始、自己署名証明書を信頼ストアへ登録 |
 | `tsuminiwin-svc.exe uninstall` | 管理者。サービス削除、証明書削除、イベントログのソース削除。ファイル・設定・データ・ログ・許可グループは残す |
 | `tsuminiwin-svc.exe standalone` | 単体サーバを前面で起動し URL を表示（開発・診断・E2E） |
-| `tsuminiwin-svc.exe --console` | サービス本体を前面で起動（開発・診断） |
+| `tsuminiwin-svc.exe --console` | サービス本体を前面で起動（開発・診断）。`--no-auth` を付けると認証なし（5.2 節） |
 
-## 7. 未実装・未検証
+## 8. 未実装・未検証
 
 - 未実装：Exec タブ（ConPTY の対話端末）、Files タブ、`settings.yaml` 編集、名前付きパイプ SSO、証明書ピン留め、Compose、英語 UI（設計書 13 章のフェーズ 2 を含む）
 - 実機（Windows 11 + wslc 3.0.5.0）で `wslc` の出力形式・終了コード・文字コード・管理者トークンの挙動は確認済み（`FACTS.md`）

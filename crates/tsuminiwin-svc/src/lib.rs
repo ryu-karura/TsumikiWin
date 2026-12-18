@@ -23,7 +23,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use tsuminiwin_api::{router, store::Store, AppState, AuditEvent, AuditSink, TracingAudit};
-#[cfg(any(windows, feature = "dev-auth"))]
 use wslc_runner::Runner;
 
 #[derive(Debug, Clone, Default)]
@@ -38,6 +37,8 @@ pub struct Options {
     pub data_dir: Option<PathBuf>,
     pub wslc: Option<String>,
     pub dev_auth: bool,
+    /// 開発用：認証なし（`--console` のみ・ループバック限定・現在のユーザーで実行）
+    pub no_auth: bool,
     /// `install` / `uninstall` / `standalone`
     pub command: Option<String>,
 }
@@ -51,12 +52,13 @@ pub fn parse_args() -> Result<Options> {
             "service" => o.service = true,
             "--console" => o.console = true,
             "--dev-auth" => o.dev_auth = true,
+            "--no-auth" => o.no_auth = true,
             "--pause" => o.pause = true,
             "--config" => o.config = Some(it.next().context("--config にパスが必要です")?.into()),
             "--data-dir" => o.data_dir = Some(it.next().context("--data-dir にパスが必要です")?.into()),
             "--wslc" => o.wslc = Some(it.next().context("--wslc にパスが必要です")?),
             "-h" | "--help" => {
-                println!("tsuminiwin-svc service                 （サービスとして起動。SCM が使う）\ntsuminiwin-svc install | uninstall   （管理者権限。サービスの導入・撤去）\ntsuminiwin-svc standalone            （単体モード。開発・診断用。画面アプリは tsuminiwin.exe）\ntsuminiwin-svc [--console] [--config <config.toml>] [--data-dir <dir>] [--wslc <wslc.exe>] [--dev-auth]");
+                println!("tsuminiwin-svc service                 （サービスとして起動。SCM が使う）\ntsuminiwin-svc install | uninstall   （管理者権限。サービスの導入・撤去）\ntsuminiwin-svc standalone            （単体モード。開発・診断用。画面アプリは tsuminiwin.exe）\ntsuminiwin-svc [--console] [--config <config.toml>] [--data-dir <dir>] [--wslc <wslc.exe>] [--dev-auth] [--no-auth]");
                 std::process::exit(0);
             }
             other => bail!("不明な引数: {other}"),
@@ -85,6 +87,7 @@ pub async fn run(o: Options, shutdown: impl Future<Output = ()> + Send + 'static
         cfg.wslc.path = w.clone();
     }
     cfg.wslc.path = config::resolve_wslc(&cfg.wslc.path);
+    check_no_auth(&o, &cfg)?;
     let _log = logging::init(&paths, &cfg, "tsuminiwin-svc", o.console);
     if let Some(w) = warn {
         tracing::warn!("{w}");
@@ -152,8 +155,69 @@ pub async fn run(o: Options, shutdown: impl Future<Output = ()> + Send + 'static
     r.context("HTTPS サーバがエラー終了しました")
 }
 
+/// `--no-auth` の条件（開発専用）。サービスとして動くとき、開発用認証と併用するとき、
+/// ループバック以外で待ち受けるときは起動しない。
+fn check_no_auth(o: &Options, cfg: &Config) -> Result<()> {
+    if !o.no_auth {
+        return Ok(());
+    }
+    if o.service {
+        bail!("--no-auth はサービスとしては使えません（開発用の --console で使ってください）");
+    }
+    if o.dev_auth {
+        bail!("--no-auth と --dev-auth は同時に使えません");
+    }
+    let addr: SocketAddr = cfg.server.bind.parse()?;
+    if !addr.ip().is_loopback() {
+        bail!("--no-auth はループバック（127.0.0.1 など）でだけ使えます。server.bind を確認してください");
+    }
+    tracing::warn!("認証なしで起動しています（開発用）。接続は {addr} のみ・実行は現在のユーザー（{}）として行います", standalone_user());
+    Ok(())
+}
+
+/// 認証なし（開発用）。ログイン画面のアカウントが現在のユーザーと一致するときだけ通す。
+/// 実行は現在のプロセスのユーザー（`StdSpawner`）で、別のアカウント・昇格（管理者モード）は使わない。
+struct LocalOnlyAuth;
+impl tsuminiwin_api::DynAuth for LocalOnlyAuth {
+    fn logon(&self, req: winauth::LogonRequest) -> tsuminiwin_api::BoxFuture<'_, Result<winauth::UserContext, winauth::AuthError>> {
+        Box::pin(async move {
+            if req.admin_mode {
+                return Err(winauth::AuthError::NotAllowed);
+            }
+            let (user, _) = winauth::split_account(&req.account);
+            let me = standalone_user();
+            if !user.is_empty() && !user.eq_ignore_ascii_case(&me) {
+                return Err(winauth::AuthError::NotAllowed);
+            }
+            Ok(winauth::UserContext::new(
+                format!("noauth-{me}"),
+                me.clone(),
+                &me,
+                false,
+                false,
+                wslc_runner::Identity { account: me.clone(), token: 0, profile_dir: None },
+                Box::new(()),
+            ))
+        })
+    }
+}
+
+/// 現在のユーザー名（Windows は `USERNAME`）。
+fn standalone_user() -> String {
+    std::env::var("USERNAME").or_else(|_| std::env::var("USER")).unwrap_or_else(|_| "user".into())
+}
+
+/// `--no-auth` のバックエンド。`wslc` は現在のプロセスのユーザーで起動する。
+fn build_no_auth(cfg: &Config) -> (Arc<dyn tsuminiwin_api::DynAuth>, Arc<dyn tsuminiwin_api::Exec>) {
+    let runner = Runner::new(wslc_runner::StdSpawner, cfg.wslc.path.clone(), cfg.wslc.max_parallel_per_user);
+    (Arc::new(LocalOnlyAuth), Arc::new(runner))
+}
+
 #[cfg(windows)]
 fn build_backends(cfg: &Config, o: &Options) -> Result<(Arc<dyn tsuminiwin_api::DynAuth>, Arc<dyn tsuminiwin_api::Exec>)> {
+    if o.no_auth {
+        return Ok(build_no_auth(cfg));
+    }
     if o.dev_auth {
         bail!("--dev-auth は Windows 本番ビルドでは使えません");
     }
@@ -168,6 +232,9 @@ fn build_backends(cfg: &Config, o: &Options) -> Result<(Arc<dyn tsuminiwin_api::
 
 #[cfg(not(windows))]
 fn build_backends(cfg: &Config, o: &Options) -> Result<(Arc<dyn tsuminiwin_api::DynAuth>, Arc<dyn tsuminiwin_api::Exec>)> {
+    if o.no_auth {
+        return Ok(build_no_auth(cfg));
+    }
     #[cfg(feature = "dev-auth")]
     if o.dev_auth {
         tracing::warn!("開発用認証が有効です。本番では使用しないでください");
@@ -180,3 +247,43 @@ fn build_backends(cfg: &Config, o: &Options) -> Result<(Arc<dyn tsuminiwin_api::
 
 #[cfg(windows)]
 pub mod winsvc;
+
+#[cfg(test)]
+mod no_auth_tests {
+    use super::*;
+    use tsuminiwin_api::DynAuth;
+    use zeroize::Zeroizing;
+
+    fn req(account: &str, admin: bool) -> winauth::LogonRequest {
+        winauth::LogonRequest { account: account.into(), password: Zeroizing::new(String::new()), admin_mode: admin }
+    }
+
+    #[tokio::test]
+    async fn only_current_user_is_accepted_and_no_elevation() {
+        let me = standalone_user();
+        let ok = LocalOnlyAuth.logon(req(&me, false)).await.unwrap();
+        assert_eq!(ok.account, me);
+        assert!(!ok.elevated);
+        assert!(LocalOnlyAuth.logon(req("", false)).await.is_ok());
+        assert!(matches!(LocalOnlyAuth.logon(req("someone-else", false)).await, Err(winauth::AuthError::NotAllowed)));
+        assert!(matches!(LocalOnlyAuth.logon(req(&me, true)).await, Err(winauth::AuthError::NotAllowed)));
+    }
+
+    #[test]
+    fn no_auth_refused_for_service_dev_auth_and_non_loopback() {
+        let mut o = Options { no_auth: true, console: true, ..Default::default() };
+        let cfg = Config::default();
+        assert!(check_no_auth(&o, &cfg).is_ok());
+        o.service = true;
+        assert!(check_no_auth(&o, &cfg).is_err());
+        o.service = false;
+        o.dev_auth = true;
+        assert!(check_no_auth(&o, &cfg).is_err());
+        o.dev_auth = false;
+        let mut lan = Config::default();
+        lan.server.bind = "0.0.0.0:47800".into();
+        lan.server.tls_cert = "a".into();
+        lan.server.tls_key = "b".into();
+        assert!(check_no_auth(&o, &lan).is_err());
+    }
+}

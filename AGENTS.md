@@ -50,6 +50,9 @@ cargo clippy -p tsuminiwin-ui --target wasm32-unknown-unknown
 - パスワード・トークンを引数・ログ・エラーメッセージに出さない。秘密は標準入力で渡し `zeroize` する
 - サービス（LocalSystem）のまま `wslc` を実行しない。必ずログインユーザーのトークンで起動する
 - 状態を変える API には CSRF 検査を付ける。Host / Origin 検査を外さない
+- 実行権限は **ログイン中の本人のトークン** だけ。別アカウント・SYSTEM・NetworkService で `wslc` を実行しない。管理者モードは同じユーザーの昇格トークンに限る（`docs/SPEC.md` 5 章）
+- 認証の経路（サービス・単体・`--console`・`--no-auth`）を変えるときは `docs/SPEC.md` 5.2 節の表を同じコミットで直す
+- `--no-auth` は開発専用。サービスやループバック以外で起動できないこと、管理者モードを受け付けないこと、別アカウントを拒否することを外さない
 
 ## 保存先とログ
 

@@ -15,6 +15,13 @@
 - `winsvc.rs`・`eventlog.rs`：SCM とイベントログ（Windows のみ）
 - `tls.rs`：証明書（rustls + ring。aws-lc-rs は入れない）
 
+## 認証（`lib.rs`）
+
+- `build_backends`：Windows は `WindowsAuthenticator`、`--no-auth` は `LocalOnlyAuth`（`--dev-auth` は Linux 限定）
+- `check_no_auth`：`--no-auth` の起動条件（サービス・`--dev-auth` 併用・非ループバックで拒否）。条件を緩めない
+- `LocalOnlyAuth`：管理者モードを拒否し、別アカウントを拒否する。実行は `StdSpawner`（現在のユーザー）。`Identity.token` は 0
+- 仕様は `docs/SPEC.md` 5 章
+
 ## 保存先
 
 - ルートは `paths::resolve(--data-dir, 退避先)`：指定 > EXE と同じフォルダ（書き込めるとき）> 退避先（サービス `%ProgramData%`、単体 `%LOCALAPPDATA%`）
