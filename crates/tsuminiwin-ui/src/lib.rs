@@ -17,6 +17,7 @@ pub enum Page {
     Volumes,
     Networks,
     Jobs,
+    Service,
     Settings,
 }
 
@@ -129,6 +130,7 @@ fn Shell(user: User, on_logout: impl Fn() + 'static + Copy + Send + Sync) -> imp
         Page::Volumes => "ボリューム",
         Page::Networks => "ネットワーク",
         Page::Jobs => "ジョブ・操作ログ",
+        Page::Service => "サービス",
         Page::Settings => "設定",
     };
     let logout = move |_| {
@@ -154,6 +156,7 @@ fn Shell(user: User, on_logout: impl Fn() + 'static + Copy + Send + Sync) -> imp
                 {nav(Page::Networks, "⌘", "ネットワーク")}
                 <div class="navlabel">"OPERATIONS"</div>
                 {nav(Page::Jobs, "◷", "ジョブ・操作ログ")}
+                {nav(Page::Service, "⏻", "サービス")}
                 {nav(Page::Settings, "⚙", "設定")}
                 <div class="user">
                     <span class="avatar">{initial}</span>
@@ -176,7 +179,8 @@ fn Shell(user: User, on_logout: impl Fn() + 'static + Copy + Send + Sync) -> imp
                         Page::Volumes => view! { <pages::Resources kind="volumes" title="ボリューム" /> }.into_any(),
                         Page::Networks => view! { <pages::Resources kind="networks" title="ネットワーク" /> }.into_any(),
                         Page::Jobs => view! { <pages::Jobs /> }.into_any(),
-                        Page::Settings => view! { <pages::Settings account=set_acct.clone() session=set_sess.clone() elevated=elevated /> }.into_any(),
+                        Page::Service => view! { <pages::Service elevated=elevated /> }.into_any(),
+                        Page::Settings => view! { <pages::Settings account=set_acct.clone() session=set_sess.clone() elevated=elevated on_open_service=move || page.set(Page::Service) /> }.into_any(),
                     }}
                 </main>
                 <footer>{move || format!("wslc {} | セッション: {}", version.get(), sess)}</footer>

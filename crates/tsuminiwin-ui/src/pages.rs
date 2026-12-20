@@ -638,10 +638,14 @@ fn StartModeSwitch(name: String, auto: Autostart, notice: RwSignal<Option<Notice
 
 /// 設定：コンテナの起動方法（自動 / 手動）、動作モード、このセッション。
 #[component]
-pub fn Settings(account: String, session: String, elevated: bool) -> impl IntoView {
+pub fn Settings(
+    account: String,
+    session: String,
+    elevated: bool,
+    on_open_service: impl Fn() + 'static + Copy + Send + Sync,
+) -> impl IntoView {
     let status = RwSignal::new(Value::Null);
     let bump = RwSignal::new(0u32);
-    let busy = RwSignal::new(false);
     let running_now = RwSignal::new(false);
     let notice = RwSignal::new(None::<Notice>);
     let (containers, list_error, _) = use_list("/containers?all=true");
@@ -666,24 +670,6 @@ pub fn Settings(account: String, session: String, elevated: bool) -> impl IntoVi
     );
     let mode = move || status.get()["mode"].as_str().unwrap_or("").to_string();
     let flag = move |k: &'static str| status.get()[k].as_bool().unwrap_or(false);
-    let register = move |_| {
-        busy.set(true);
-        notice.set(Some(Notice {
-            ok: true, text: "管理者権限の確認（UAC）が表示されます。許可してください".into()
-        }));
-        spawn_local(async move {
-            let r = call("POST", "/service/register", None).await;
-            busy.set(false);
-            if r.ok() {
-                notice.set(Some(Notice {
-                    ok: true, text: "サービスを登録しました。サービスの画面に切り替わります".into()
-                }));
-            } else {
-                notify(notice, &r);
-            }
-            bump.update(|b| *b += 1);
-        });
-    };
     let run_now = move |_| {
         running_now.set(true);
         spawn_local(async move {
@@ -834,14 +820,12 @@ pub fn Settings(account: String, session: String, elevated: bool) -> impl IntoVi
                         <dd><span class="badge" class:run=move || flag("running")>
                             {move || if flag("running") { "稼働中" } else if flag("registered") { "停止中" } else { "未登録" }}
                         </span></dd>
+                        <Show when=move || flag("registered")>
+                            <dt>"起動方法"</dt><dd>{move || start_type_label(status.get()["start_type"].as_str().unwrap_or(""))}</dd>
+                        </Show>
                     </dl>
-                    <Show when=move || mode() == "standalone">
-                        <p class="sm muted">"サービスとして登録すると、ログオン前から常時動作し、Windows へのサインイン時にコンテナを自動起動できます。登録には管理者権限（UAC の確認）が必要です。"</p>
-                        <button class="primary" id="register-btn" disabled=move || busy.get() || !flag("can_register") on:click=register>
-                            {move || if busy.get() { "登録中…" } else { "サービスとして登録する" }}
-                        </button>
-                        <Show when=move || !flag("can_register")><p class="sm muted">{move || if flag("registered") { "サービスは登録済みです。起動後に自動で切り替わります。" } else { "この環境ではサービス登録を利用できません（Windows のみ）。" }}</p></Show>
-                    </Show>
+                    <p class="sm muted">"サービスとして登録すると、ログオン前から常時動作し、Windows へのサインイン時にコンテナを自動起動できます。"</p>
+                    <button id="open-service" on:click=move |_| on_open_service()>"サービス管理を開く →"</button>
                 </section>
                 <section class="panel" id="session-panel">
                     <h3>"このセッション"</h3>
@@ -854,5 +838,176 @@ pub fn Settings(account: String, session: String, elevated: bool) -> impl IntoVi
                 </section>
             </div>
         </div>
+    }
+}
+
+fn start_type_label(v: &str) -> &'static str {
+    match v {
+        "delayed-auto" => "自動（遅延開始）",
+        "auto" => "自動",
+        "manual" => "手動",
+        "disabled" => "無効",
+        _ => "—",
+    }
+}
+
+/// 起動方法の選択肢（値、名前、説明）。
+const START_TYPES: [(&str, &str, &str); 4] = [
+    ("delayed-auto", "自動（遅延開始）", "Windows の起動後、少し遅れて開始します。WSL の準備を待つため推奨"),
+    ("auto", "自動", "Windows の起動と同時に開始します"),
+    ("manual", "手動", "この画面などから開始したときだけ動きます"),
+    ("disabled", "無効", "開始できません。一時的に止めておくとき"),
+];
+
+/// サービス管理：登録・解除・開始・停止・起動方法。
+#[component]
+pub fn Service(elevated: bool) -> impl IntoView {
+    let status = RwSignal::new(Value::Null);
+    let bump = RwSignal::new(0u32);
+    let busy = RwSignal::new(None::<&'static str>);
+    let notice = RwSignal::new(None::<Notice>);
+    let confirm_unregister = RwSignal::new(false);
+    Effect::new(move |_| {
+        bump.track();
+        spawn_local(async move {
+            let r = call("GET", "/service/status", None).await;
+            if r.status == 200 {
+                status.set(r.body);
+            }
+        });
+    });
+    let _ = set_interval_with_handle(move || bump.update(|b| *b += 1), Duration::from_secs(3));
+    let text = move |k: &'static str| status.with(|s| s[k].as_str().unwrap_or("").to_string());
+    let flag = move |k: &'static str| status.with(|s| s[k].as_bool().unwrap_or(false));
+    let mode = move || text("mode");
+    let st = move || text("state");
+    // 操作できるか：Windows で、単体モード（UAC）か、サービス連携モードの管理者セッション
+    let can_operate = move || flag("supported") && (mode() == "standalone" || elevated);
+    let blocked = move || busy.get().is_some() || !can_operate();
+
+    let run = move |label: &'static str, method: &'static str, path: &'static str, body: Option<Value>| {
+        busy.set(Some(label));
+        notice.set(Some(Notice {
+            ok: true,
+            text: if mode() == "standalone" {
+                format!("{label}しています。管理者権限の確認（UAC）が表示されたら許可してください")
+            } else {
+                format!("{label}しています…")
+            },
+        }));
+        spawn_local(async move {
+            let r = call(method, path, body).await;
+            busy.set(None);
+            if r.ok() {
+                notice.set(Some(Notice { ok: true, text: r.body["message"].as_str().unwrap_or("完了しました").to_string() }));
+                if r.body["status"].is_object() {
+                    status.set(r.body["status"].clone());
+                }
+            } else {
+                notify(notice, &r);
+            }
+            bump.update(|b| *b += 1);
+        });
+    };
+    let state_label = move || match st().as_str() {
+        "running" => "稼働中",
+        "stopped" => "停止中",
+        "start-pending" => "開始中…",
+        "stop-pending" => "停止中…",
+        "not-registered" => "未登録",
+        "" => "確認中",
+        _ => "不明",
+    };
+    let state_desc = move || match st().as_str() {
+        "running" => "サービスが動いています。https://localhost:47800/ で Windows アカウントでログインして使えます。",
+        "stopped" => "サービスは登録されていますが、止まっています。画面アプリは単体モードで動きます。",
+        "start-pending" | "stop-pending" => "状態が変わるまでお待ちください。",
+        "not-registered" => "サービスとして登録されていません。画面アプリは単体モード（このアプリだけ）で動いています。",
+        _ => "",
+    };
+
+    view! {
+        <div class="heading"><div><h1>"サービス"</h1><p>"Windows サービス TsuminiWinSvc の登録・開始・停止と起動方法"</p></div></div>
+        <NoticeBar n=notice />
+        <Show when=move || !status.get().is_null() && !flag("supported")>
+            <div class="msg">"この環境ではサービスを操作できません（Windows のみ）。"</div>
+        </Show>
+        <Show when=move || mode() == "service" && !elevated && flag("supported")>
+            <div class="msg">"サービスの操作は、管理者モードでログインしたときだけできます（ログイン画面で「管理者モード」を選ぶ）。"</div>
+        </Show>
+        <section class="panel svc-hero" id="service-panel" data-state=st>
+            <div class="svc-icon" class:run=move || st() == "running" class:off=move || st() == "not-registered">"⚙"</div>
+            <div class="svc-main">
+                <div class="svc-title"><b>"TsuminiWinSvc"</b>
+                    <span class="badge" id="service-state" class:run=move || st() == "running" class:warn=move || st().ends_with("pending")>{state_label}</span>
+                </div>
+                <p class="muted sm">{state_desc}</p>
+                <dl class="kv inline">
+                    <dt>"起動方法"</dt><dd>{move || start_type_label(&text("start_type"))}</dd>
+                    <dt>"この画面"</dt><dd>{move || if mode() == "service" { "サービス連携モード" } else { "単体モード" }}</dd>
+                </dl>
+            </div>
+            <div class="svc-actions">
+                <Show when=move || !flag("registered")>
+                    <button class="primary" id="register-btn" disabled=move || blocked() || !flag("can_register")
+                        on:click=move |_| run("サービスを登録", "POST", "/service/register", None)>
+                        {move || if busy.get() == Some("サービスを登録") { "登録中…" } else { "サービスとして登録" }}
+                    </button>
+                </Show>
+                <Show when=move || flag("registered")>
+                    <Show when=move || !flag("running")>
+                        <button class="primary" id="start-btn" disabled=move || blocked() || st() != "stopped" || text("start_type") == "disabled"
+                            title=move || if text("start_type") == "disabled" { "起動方法が「無効」のため開始できません" } else { "" }
+                            on:click=move |_| run("サービスを開始", "POST", "/service/start", None)>"▶ 開始"</button>
+                    </Show>
+                    <Show when=move || flag("running")>
+                        <button id="stop-btn" disabled=blocked on:click=move |_| run("サービスを停止", "POST", "/service/stop", None)>"■ 停止"</button>
+                    </Show>
+                    <button class="danger" id="unregister-btn" disabled=blocked on:click=move |_| confirm_unregister.set(true)>"登録を解除"</button>
+                </Show>
+            </div>
+        </section>
+        <div class="grid2 even svc-grid">
+            <section class="panel" id="start-type-panel">
+                <div class="panelhead"><span>"起動方法"</span><span class="muted sm">"Windows の起動時にサービスをどう開始するか"</span></div>
+                <div class="choices" role="radiogroup" aria-label="起動方法">
+                    {START_TYPES.iter().map(|&(v, name, desc)| view! {
+                        <button class="choice" role="radio" data-value=v
+                            class:on=move || text("start_type") == v aria-checked=move || (text("start_type") == v).to_string()
+                            disabled=move || blocked() || !flag("registered")
+                            on:click=move |_| if text("start_type") != v { run("起動方法を変更", "PUT", "/service/start-type", Some(json!({ "start_type": v }))) }>
+                            <span class="dot"></span>
+                            <span><b>{name}</b>{if v == "delayed-auto" { view! { <em>"推奨"</em> }.into_any() } else { ().into_any() }}<small>{desc}</small></span>
+                        </button>
+                    }).collect_view()}
+                </div>
+                <Show when=move || !flag("registered")><p class="muted sm">"登録すると選べます（登録時は「自動（遅延開始）」）。"</p></Show>
+            </section>
+            <section class="panel">
+                <div class="panelhead"><span>"サービスについて"</span></div>
+                <ul class="facts">
+                    <li><b>"常時動作"</b><span>"ログオン前から動き、ブラウザー（https://localhost:47800/）からも使えます。ログインできるのは TsuminiWinUsers のメンバーです。"</span></li>
+                    <li><b>"コンテナの自動起動"</b><span>"サービスの起動時と Windows へのサインイン時に、各ユーザーが「自動」にしたコンテナを本人の権限で起動します。"</span></li>
+                    <li><b>"必要な権限"</b><span>{move || if mode() == "service" { "サービスの画面からは、管理者モードのログインで操作できます。" } else { "登録・解除・開始・停止・起動方法の変更には、管理者権限の確認（UAC）が出ます。" }}</span></li>
+                    <li><b>"登録を解除しても残るもの"</b><span>"%ProgramFiles%\\TsuminiWin の設定・データ・ログと、許可グループ TsuminiWinUsers。"</span></li>
+                </ul>
+            </section>
+        </div>
+        <Show when=move || confirm_unregister.get()>
+            <div class="dialog-bg"><div class="dialog" role="dialog" aria-labelledby="unreg-title">
+                <h2 id="unreg-title">"サービスの登録を解除しますか？"</h2>
+                <p class="sm">"次のことを行います。"</p>
+                <ul class="sm">
+                    <li>"サービス TsuminiWinSvc を停止して削除"</li>
+                    <li>"信頼ストアから TsuminiWin の証明書を削除"</li>
+                    <li>"イベントログのソースを削除"</li>
+                </ul>
+                <p class="sm muted">"設定・データ・ログと許可グループは残ります。サービスで動いているコンテナの自動起動は行われなくなります。"</p>
+                <div class="bar"><span class="spacer"></span>
+                    <button on:click=move |_| confirm_unregister.set(false)>"キャンセル"</button>
+                    <button class="danger" id="unregister-confirm" on:click=move |_| { confirm_unregister.set(false); run("サービスの登録を解除", "POST", "/service/unregister", None) }>"登録を解除"</button>
+                </div>
+            </div></div>
+        </Show>
     }
 }

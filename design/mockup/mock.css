@@ -86,3 +86,11 @@ table.t{border-collapse:collapse;width:100%;font-size:13px}
 .cinfo{display:flex;flex-direction:column;min-width:0}.rowact{display:flex;align-items:center;gap:4px}
 .kv{display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px 12px;margin:0;font-size:13px}.kv dt{color:var(--muted);font-size:12px}.kv dd{margin:0}.kv code{font-size:12px;background:var(--canvas);padding:1px 6px;border-radius:5px}
 @media (max-width:1100px){.settings{grid-template-columns:1fr}}
+/* サービス管理 */
+.svc-hero{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:18px;align-items:center;padding:20px}
+.svc-icon{width:56px;height:56px;border-radius:14px;display:grid;place-items:center;font-size:26px;background:var(--amber2);color:var(--amber)}.svc-icon.run{background:#e9f5ef;color:var(--green)}
+.svc-title{display:flex;align-items:center;gap:10px;font-size:17px}.svc-hero p{margin:4px 0}.svc-actions{display:flex;gap:8px}
+.choices{display:grid;gap:8px}.choice{display:flex;gap:12px;align-items:flex-start;padding:10px 14px;border:1px solid #dfe5ed;border-radius:10px;background:#fff}
+.choice.on{border-color:var(--blue);background:var(--blue2);box-shadow:0 0 0 1px var(--blue) inset}.choice b{font-size:13px}.choice small{display:block;color:var(--muted);font-size:12px}
+.choice em{font-style:normal;font-size:10px;font-weight:700;color:var(--green);background:#e9f5ef;border-radius:99px;padding:1px 7px;margin-left:8px}
+.choice .dot{width:16px;height:16px;flex:none;border-radius:50%;border:2px solid #c3ccd8;margin-top:2px}.choice.on .dot{border-color:var(--blue);box-shadow:inset 0 0 0 3px #fff;background:var(--blue)}

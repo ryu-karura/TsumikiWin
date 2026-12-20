@@ -39,8 +39,10 @@ pub struct Options {
     pub dev_auth: bool,
     /// 開発用：認証なし（`--console` のみ・ループバック限定・現在のユーザーで実行）
     pub no_auth: bool,
-    /// `install` / `uninstall` / `standalone`
+    /// `install` / `uninstall` / `standalone` / `service-start` / `service-stop` / `service-start-type`
     pub command: Option<String>,
+    /// `service-start-type` の値（`delayed-auto` / `auto` / `manual` / `disabled`）
+    pub value: Option<String>,
 }
 
 pub fn parse_args() -> Result<Options> {
@@ -48,7 +50,11 @@ pub fn parse_args() -> Result<Options> {
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
         match a.as_str() {
-            "install" | "uninstall" | "standalone" => o.command = Some(a),
+            "install" | "uninstall" | "standalone" | "service-start" | "service-stop" => o.command = Some(a),
+            "service-start-type" => {
+                o.value = Some(it.next().context("service-start-type に値が必要です（delayed-auto / auto / manual / disabled）")?);
+                o.command = Some(a);
+            }
             "service" => o.service = true,
             "--console" => o.console = true,
             "--dev-auth" => o.dev_auth = true,
@@ -58,7 +64,7 @@ pub fn parse_args() -> Result<Options> {
             "--data-dir" => o.data_dir = Some(it.next().context("--data-dir にパスが必要です")?.into()),
             "--wslc" => o.wslc = Some(it.next().context("--wslc にパスが必要です")?),
             "-h" | "--help" => {
-                println!("tsuminiwin-svc service                 （サービスとして起動。SCM が使う）\ntsuminiwin-svc install | uninstall   （管理者権限。サービスの導入・撤去）\ntsuminiwin-svc standalone            （単体モード。開発・診断用。画面アプリは tsuminiwin.exe）\ntsuminiwin-svc [--console] [--config <config.toml>] [--data-dir <dir>] [--wslc <wslc.exe>] [--dev-auth] [--no-auth]");
+                println!("tsuminiwin-svc service                 （サービスとして起動。SCM が使う）\ntsuminiwin-svc install | uninstall   （管理者権限。サービスの導入・撤去）\ntsuminiwin-svc service-start | service-stop | service-start-type <delayed-auto|auto|manual|disabled>   （管理者権限。開始・停止・起動方法）\ntsuminiwin-svc standalone            （単体モード。開発・診断用。画面アプリは tsuminiwin.exe）\ntsuminiwin-svc [--console] [--config <config.toml>] [--data-dir <dir>] [--wslc <wslc.exe>] [--dev-auth] [--no-auth]");
                 std::process::exit(0);
             }
             other => bail!("不明な引数: {other}"),

@@ -26,6 +26,7 @@ WSL 標準のコンテナ CLI `wslc.exe` を、Docker Desktop のような GUI �
 
 - コンテナ・イメージ・ボリューム・ネットワークの一覧と操作（起動・停止・再起動・削除・実行・ログ）
 - pull / push / build をジョブとして実行し、進捗の表示と取消
+- サービス管理画面：サービスの登録・登録解除・開始・停止、起動方法（自動（遅延開始）・自動・手動・無効）の変更。単体モードは UAC で `tsuminiwin-svc` を昇格実行する。サービスの画面からは管理者モード（昇格）のセッションだけが操作でき、サービス自身（LocalSystem）が `sc` を実行する（停止・解除は応答の後に別プロセスで行う）。`wslc` は実行しない
 - コンテナごとの起動方法（自動 / 手動）。「自動」のコンテナを設定ページで決めた順に起動する（5.3 節）。設定はユーザー（SID）ごとに DB に保存し、管理者モード（昇格）のコンテナは対象外
 - ホームでコンテナのリソース使用量（CPU・メモリ・ネットワーク）を 10 秒ごとに収集してグラフ表示（直近 1 時間、メモリ上のみ。再起動で消える。ログイン中のみ収集）
 - 通常権限と管理者権限（昇格トークン）は wslc の別セッション・別ストレージになるため、画面に現在のセッション名を表示
@@ -105,6 +106,8 @@ GitHub Releases の `TsuminiWin-v<版>-windows-x64.zip`（`tsuminiwin.exe` と `
 | `tsuminiwin-svc.exe service` | サービスとして起動（SCM が使う） |
 | `tsuminiwin-svc.exe install` | 管理者。`%ProgramFiles%\TsuminiWin` へコピー、`data\` `logs\` の権限設定、許可グループ作成、イベントログのソース登録、サービス登録（遅延自動開始、`WSLService` 依存、失敗時 1 分後に再起動）と開始、自己署名証明書を信頼ストアへ登録 |
 | `tsuminiwin-svc.exe uninstall` | 管理者。サービス削除、証明書削除、イベントログのソース削除。ファイル・設定・データ・ログ・許可グループは残す |
+| `tsuminiwin-svc.exe service-start` / `service-stop` | 管理者。サービスの開始・停止（画面のサービス管理が UAC で呼ぶ） |
+| `tsuminiwin-svc.exe service-start-type <delayed-auto\|auto\|manual\|disabled>` | 管理者。起動方法の変更（`sc config start=`） |
 | `tsuminiwin-svc.exe standalone` | 単体サーバを前面で起動し URL を表示（開発・診断・E2E） |
 | `tsuminiwin-svc.exe --console` | サービス本体を前面で起動（開発・診断）。`--no-auth` を付けると認証なし（5.2 節） |
 
@@ -112,4 +115,4 @@ GitHub Releases の `TsuminiWin-v<版>-windows-x64.zip`（`tsuminiwin.exe` と `
 
 - 未実装：Exec タブ（ConPTY の対話端末）、Files タブ、`settings.yaml` 編集、名前付きパイプ SSO、証明書ピン留め、Compose、英語 UI（設計書 13 章のフェーズ 2 を含む）
 - 実機（Windows 11 + wslc 3.0.5.0）で `wslc` の出力形式・終了コード・文字コード・管理者トークンの挙動は確認済み（`FACTS.md`）
-- **サービスとしての導入（`LogonUserW` 認証、`CreateProcessAsUserW` での起動、`install`）は実機で未検証**（設計書 V-02・V-08・V-09）。サービスからのコンテナの自動起動（`WTSQueryUserToken`・サインイン通知）も実機で未検証。そのためリリースは先行版（pre-release）
+- **サービスとしての導入（`LogonUserW` 認証、`CreateProcessAsUserW` での起動、`install`）は実機で未検証**（設計書 V-02・V-08・V-09）。サービスからのコンテナの自動起動（`WTSQueryUserToken`・サインイン通知）と、画面からのサービス管理（UAC 経由の開始・停止・起動方法の変更、サービス自身による停止・解除）も実機で未検証。そのためリリースは先行版（pre-release）

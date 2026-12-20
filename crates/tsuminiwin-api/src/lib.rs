@@ -114,20 +114,101 @@ impl Default for ApiConfig {
     }
 }
 
-/// Windows サービスとしての登録・状態の確認（単体モードの画面から登録できるようにする）。
+/// サービスの起動方法（`sc config start=`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum StartType {
+    /// 自動（遅延開始）。`install` の既定
+    DelayedAuto,
+    /// 自動
+    Auto,
+    /// 手動
+    Manual,
+    /// 無効
+    Disabled,
+}
+
+impl StartType {
+    /// `sc config <name> start= <値>` の値
+    pub fn sc_value(self) -> &'static str {
+        match self {
+            StartType::DelayedAuto => "delayed-auto",
+            StartType::Auto => "auto",
+            StartType::Manual => "demand",
+            StartType::Disabled => "disabled",
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            StartType::DelayedAuto => "自動（遅延開始）",
+            StartType::Auto => "自動",
+            StartType::Manual => "手動",
+            StartType::Disabled => "無効",
+        }
+    }
+    /// コマンドライン引数（`delayed-auto` / `auto` / `manual` / `disabled`）から。
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "delayed-auto" => Some(StartType::DelayedAuto),
+            "auto" => Some(StartType::Auto),
+            "manual" => Some(StartType::Manual),
+            "disabled" => Some(StartType::Disabled),
+            _ => None,
+        }
+    }
+    pub fn arg(self) -> &'static str {
+        match self {
+            StartType::DelayedAuto => "delayed-auto",
+            StartType::Auto => "auto",
+            StartType::Manual => "manual",
+            StartType::Disabled => "disabled",
+        }
+    }
+}
+
+/// サービス管理の操作。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServiceOp {
+    Register,
+    Unregister,
+    Start,
+    Stop,
+    SetStartType(StartType),
+}
+
+impl ServiceOp {
+    pub fn name(self) -> &'static str {
+        match self {
+            ServiceOp::Register => "service register",
+            ServiceOp::Unregister => "service unregister",
+            ServiceOp::Start => "service start",
+            ServiceOp::Stop => "service stop",
+            ServiceOp::SetStartType(_) => "service start-type",
+        }
+    }
+}
+
+/// Windows サービスとしての登録・状態（サービス管理画面）。
 #[derive(Debug, Clone, serde::Serialize, PartialEq, Eq)]
 pub struct ServiceStatus {
     /// `"service"`（サービスが提供している）または `"standalone"`（画面アプリの単体モード）
     pub mode: &'static str,
+    pub name: &'static str,
     pub registered: bool,
     pub running: bool,
-    /// この画面から登録できるか（単体モードのみ true）
+    /// `running` / `stopped` / `start-pending` / `stop-pending` / `not-registered` / `unknown`
+    pub state: &'static str,
+    pub start_type: Option<StartType>,
+    /// この環境でサービスを操作できるか（Windows のみ）
+    pub supported: bool,
+    /// この画面から登録できるか（単体モードで未登録のとき）
     pub can_register: bool,
 }
+
 pub trait ServiceControl: Send + Sync {
     fn status(&self) -> ServiceStatus;
-    /// 管理者権限（UAC）で登録して起動する。完了まで待つ
-    fn register(&self) -> BoxFuture<'_, Result<(), String>>;
+    /// 操作する。単体モードは管理者権限（UAC）で実行し、完了まで待つ。成功時は画面に出す説明を返す
+    fn control(&self, op: ServiceOp) -> BoxFuture<'_, Result<String, String>>;
 }
 
 pub struct AppState {
@@ -229,7 +310,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/settings/user", get(h::settings_get).put(h::settings_put))
         .route("/settings/wslc", get(h::settings_wslc_unsupported).put(h::settings_wslc_unsupported))
         .route("/service/status", get(h::service_status))
-        .route("/service/register", post(h::service_register))
+        .route("/service/start-type", axum::routing::put(h::service_start_type))
+        .route("/service/{op}", post(h::service_op))
         .route("/admin/sessions", get(h::admin_sessions).delete(h::admin_session_terminate));
     Router::new()
         .nest("/api", api)

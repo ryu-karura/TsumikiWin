@@ -220,11 +220,52 @@ fn uninstall_inner() -> Result<()> {
     Ok(())
 }
 
-/// `install` / `uninstall` なら実行して true。
-pub fn dispatch(cmd: &str, pause: bool) -> Result<bool> {
+/// 起動方法を変える（`sc config`）。管理者または LocalSystem で実行する。
+pub fn set_start_type(t: tsuminiwin_api::StartType) -> Result<()> {
+    if !cfg!(windows) {
+        bail!("サービスの操作は Windows 専用です");
+    }
+    // 遅延開始は start= auto と delayed-auto の組み合わせで決まるため、値をそのまま渡す
+    if !run("sc.exe", &["config", SERVICE, "start=", t.sc_value()], true) {
+        bail!("起動方法を変更できませんでした（sc config {SERVICE} start= {}）", t.sc_value());
+    }
+    Ok(())
+}
+
+fn service_start() -> Result<()> {
+    require_windows_admin()?;
+    step("サービスを開始");
+    if !run("sc.exe", &["start", SERVICE], true) {
+        bail!("サービスを開始できません。起動方法が「無効」でないか、`wsl --update` で WSL が最新かを確認してください");
+    }
+    Ok(())
+}
+
+fn service_stop() -> Result<()> {
+    require_windows_admin()?;
+    step("サービスを停止");
+    if !run("sc.exe", &["stop", SERVICE], true) {
+        bail!("サービスを停止できません。状態を確認してください（sc query {SERVICE}）");
+    }
+    Ok(())
+}
+
+/// `install` / `uninstall` / `service-start` / `service-stop` / `service-start-type <値>` なら実行して true。
+pub fn dispatch(o: &crate::Options) -> Result<bool> {
+    let Some(cmd) = o.command.as_deref() else { return Ok(false) };
     match cmd {
-        "install" => install(pause).map(|_| true),
-        "uninstall" => uninstall(pause).map(|_| true),
+        "install" => install(o.pause).map(|_| true),
+        "uninstall" => uninstall(o.pause).map(|_| true),
+        "service-start" => service_start().map(|_| true),
+        "service-stop" => service_stop().map(|_| true),
+        "service-start-type" => {
+            require_windows_admin()?;
+            let v = o.value.as_deref().unwrap_or("");
+            let t = tsuminiwin_api::StartType::parse(v)
+                .with_context(|| format!("起動方法が不正です: {v}（delayed-auto / auto / manual / disabled）"))?;
+            step(&format!("起動方法を「{}」に変更", t.label()));
+            set_start_type(t).map(|_| true)
+        }
         _ => Ok(false),
     }
 }

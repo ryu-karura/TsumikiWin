@@ -10,8 +10,8 @@
 - `paths.rs`：保存先（ルートの決め方、`config.toml` / `data\` / `logs\app\` / `logs\wslc\`）
 - `logging.rs`：アプリログと wslc コマンドログの初期化
 - `config.rs`：`config.toml` の型・既定値・検査
-- `setup.rs`：`install` / `uninstall`
-- `service_ctl.rs`：サービスの状態確認と UAC 昇格での登録・解除
+- `setup.rs`：`install` / `uninstall` / `service-start` / `service-stop` / `service-start-type`
+- `service_ctl.rs`：サービスの状態・起動方法の確認（`sc query` / `sc qc`）と操作（単体モードは UAC 昇格で `tsuminiwin-svc <サブコマンド>`、サービス自身は `sc` を直接・停止と解除は別プロセス）
 - `winsvc.rs`・`eventlog.rs`：SCM とイベントログ（Windows のみ）
 - `tls.rs`：証明書（rustls + ring。aws-lc-rs は入れない）
 

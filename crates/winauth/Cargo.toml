@@ -13,7 +13,7 @@ name = "winauth"
 thiserror = "2.0.21"
 tokio = { version = "1.54.2", features = ["rt"] }
 tracing = "0.1.45"
-wslc-runner = { version = "0.2.0", path = "../wslc-runner" }
+wslc-runner = { version = "0.3.0", path = "../wslc-runner" }
 zeroize = "1.9.2"
 
 [target."cfg(windows)".dependencies]

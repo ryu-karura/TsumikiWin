@@ -565,31 +565,91 @@ pub async fn launch(State(state): St, axum::extract::Query(q): axum::extract::Qu
 pub async fn service_status(State(state): St, Authed(_s): Authed) -> R {
     let st = match &state.service {
         Some(c) => c.status(),
-        None => crate::ServiceStatus { mode: "service", registered: true, running: true, can_register: false },
+        None => crate::ServiceStatus {
+            mode: "service",
+            name: "TsuminiWinSvc",
+            registered: true,
+            running: true,
+            state: "running",
+            start_type: None,
+            supported: false,
+            can_register: false,
+        },
     };
     Ok(Json(st).into_response())
 }
 
-pub async fn service_register(State(state): St, Authed(s): Authed) -> R {
+/// サービス管理の操作。サービス連携モードでは、管理者モード（昇格）でログインしたセッションだけが操作できる。
+async fn service_control(state: &AppState, s: &Session, op: crate::ServiceOp) -> R {
+    use crate::ServiceOp as Op;
     let Some(c) = state.service.clone() else {
-        return Err(ApiError::new(StatusCode::CONFLICT, "このモードではサービス登録できません"));
+        return Err(ApiError::new(StatusCode::CONFLICT, "このモードではサービスを操作できません"));
     };
-    if !c.status().can_register {
-        return Err(ApiError::new(StatusCode::CONFLICT, "既にサービスとして動作しています"));
+    let st = c.status();
+    if !st.supported {
+        return Err(ApiError::new(StatusCode::CONFLICT, "この環境ではサービスを操作できません（Windows のみ）"));
     }
-    let r = c.register().await;
+    if st.mode == "service" {
+        if !s.user.elevated {
+            return Err(ApiError::new(StatusCode::FORBIDDEN, "サービスの操作は、管理者モードでログインしたときだけできます"));
+        }
+        if matches!(op, Op::Register | Op::Start) {
+            return Err(ApiError::new(StatusCode::CONFLICT, "サービスは既に登録・稼働しています"));
+        }
+    }
+    let conflict = match op {
+        Op::Register if st.registered => Some("サービスは既に登録されています"),
+        Op::Unregister | Op::Start | Op::Stop | Op::SetStartType(_) if !st.registered => {
+            Some("サービスが登録されていません。先に登録してください")
+        }
+        Op::Start if st.running => Some("サービスは既に稼働中です"),
+        Op::Start if st.start_type == Some(crate::StartType::Disabled) => {
+            Some("起動方法が「無効」のため開始できません。起動方法を変えてください")
+        }
+        Op::Stop if !st.running => Some("サービスは停止しています"),
+        Op::SetStartType(t) if st.start_type == Some(t) => Some("既にその起動方法です"),
+        _ => None,
+    };
+    if let Some(m) = conflict {
+        return Err(ApiError::new(StatusCode::CONFLICT, m));
+    }
+    let target = match op {
+        Op::SetStartType(t) => format!("TsuminiWinSvc={}", t.arg()),
+        _ => "TsuminiWinSvc".into(),
+    };
+    let r = c.control(op).await;
     audit(
-        &state,
-        &s,
-        "service-register",
-        "TsuminiWinSvc",
+        state,
+        s,
+        op.name(),
+        &target,
         &match &r {
-            Ok(()) => "success".to_string(),
+            Ok(_) => "success".to_string(),
             Err(e) => e.clone(),
         },
     );
     match r {
-        Ok(()) => Ok(Json(json!({ "ok": true, "status": c.status() })).into_response()),
+        Ok(message) => Ok(Json(json!({ "ok": true, "message": message, "status": c.status() })).into_response()),
         Err(e) => Err(ApiError::new(StatusCode::BAD_GATEWAY, e)),
     }
+}
+
+pub async fn service_op(State(state): St, Authed(s): Authed, axum::extract::Path(op): axum::extract::Path<String>) -> R {
+    let op = match op.as_str() {
+        "register" => crate::ServiceOp::Register,
+        "unregister" => crate::ServiceOp::Unregister,
+        "start" => crate::ServiceOp::Start,
+        "stop" => crate::ServiceOp::Stop,
+        _ => return Err(ApiError::new(StatusCode::NOT_FOUND, "未対応のサービス操作です")),
+    };
+    service_control(&state, &s, op).await
+}
+
+#[derive(Deserialize)]
+pub struct StartTypeBody {
+    start_type: crate::StartType,
+}
+
+pub async fn service_start_type(State(state): St, Authed(s): Authed, Json(b): Json<StartTypeBody>) -> R {
+    service_control(&state, &s, crate::ServiceOp::SetStartType(b.start_type)).await
 }

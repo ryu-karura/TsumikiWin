@@ -2,6 +2,7 @@
 //!
 //! - `service`：サービスとして起動（SCM が `binPath` の引数で呼ぶ）
 //! - `install` / `uninstall`：サービスの導入・撤去（管理者権限）
+//! - `service-start` / `service-stop` / `service-start-type <値>`：開始・停止・起動方法の変更（管理者権限。画面のサービス管理から UAC で呼ぶ）
 //! - `--console`：フォアグラウンド実行（開発・診断用。Ctrl+C で停止）
 //! - `standalone`：単体モード（現在のユーザーで動く。開発・診断用）
 
@@ -12,8 +13,8 @@ fn main() -> Result<()> {
     let o = parse_args()?;
     match o.command.as_deref() {
         Some("standalone") => return standalone::run_foreground(o),
-        Some(cmd) => {
-            setup::dispatch(cmd, o.pause)?;
+        Some(_) => {
+            setup::dispatch(&o)?;
             return Ok(());
         }
         None => {}

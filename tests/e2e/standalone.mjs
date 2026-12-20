@@ -41,8 +41,19 @@ await step("設定ページが単体モードを表示する", async () => {
   assert.match(await page.locator("#mode-panel").innerText(), /未登録/);
 });
 
-await step("登録ボタンは Windows 以外では押せない", async () => {
+await step("設定からサービス管理を開ける。未登録で、Windows 以外では登録できない", async () => {
+  await page.click("#open-service");
+  await page.waitForFunction(() => document.querySelector("#service-state")?.textContent === "未登録");
   assert.equal(await page.locator("#register-btn").isDisabled(), true);
+  assert.equal(await page.locator("#unregister-btn").count(), 0);
+  assert.equal(await page.locator(".choice[data-value='manual']").isDisabled(), true);
+  assert.match(await page.locator(".msg").first().innerText(), /Windows のみ/);
+  // API でも拒否される
+  const csrf = await page.evaluate(async () => (await (await fetch("/api/auth/me")).json()).csrf_token);
+  const r = await ctx.request.post(`${origin}/api/service/register`, { headers: { "x-csrf-token": csrf } });
+  assert.equal(r.status(), 409);
+  await page.click("a.navitem:has-text('設定')");
+  await page.waitForSelector("#autostart-list li");
 });
 
 await step("設定でコンテナを自動起動にでき、起動順を変えられる", async () => {

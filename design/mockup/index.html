@@ -33,6 +33,7 @@
     <a class="navitem" href="#builds" data-page="builds"><i>⚒</i><span>ビルド</span></a>
     <a class="navitem" href="#jobs" data-page="jobs"><i>◷</i><span>ジョブ・操作ログ</span><b class="count live">1</b></a>
     <a class="navitem" href="#registry" data-page="registry"><i>⛁</i><span>レジストリ</span></a>
+    <a class="navitem" href="#service" data-page="service"><i>⏻</i><span>サービス</span></a>
     <a class="navitem" href="#settings" data-page="settings"><i>⚙</i><span>設定</span></a>
     <div class="sidebar-foot">
       <div class="who"><span class="avatar">rt</span><span>CORP\rt<br><small>wslc-cli-rt</small></span></div>
@@ -166,6 +167,20 @@
       <div class="panel flush"><table class="t"><thead><tr><th>サーバ</th><th>ユーザー</th><th class="r"></th></tr></thead><tbody><tr><td>ghcr.io</td><td>rt</td><td class="r"><button class="btn">ログアウト</button></td></tr></tbody></table></div>
     </section>
 
+    <section class="page" data-page="service">
+      <div class="heading"><div><h1>サービス</h1><p>Windows サービス TsuminiWinSvc の登録・開始・停止と起動方法</p></div></div>
+      <div class="panel svc-hero"><div class="svc-icon run">⚙</div>
+        <div><div class="svc-title"><b>TsuminiWinSvc</b><span class="tag ok">稼働中</span></div><p class="muted sm">サービスが動いています。https://localhost:47800/ で Windows アカウントでログインして使えます。</p>
+          <p class="sm">起動方法 <b>自動（遅延開始）</b>　この画面 <b>単体モード</b></p></div>
+        <div class="svc-actions"><button class="btn">■ 停止</button><button class="btn danger">登録を解除</button></div></div>
+      <div class="grid2 mt"><div class="panel"><div class="panelhead"><span>起動方法</span><span class="muted sm">Windows の起動時にサービスをどう開始するか</span></div>
+        <div class="choices"><div class="choice on"><span class="dot"></span><span><b>自動（遅延開始）</b><em>推奨</em><small>Windows の起動後、少し遅れて開始します。WSL の準備を待つため推奨</small></span></div>
+        <div class="choice"><span class="dot"></span><span><b>自動</b><small>Windows の起動と同時に開始します</small></span></div>
+        <div class="choice"><span class="dot"></span><span><b>手動</b><small>この画面などから開始したときだけ動きます</small></span></div>
+        <div class="choice"><span class="dot"></span><span><b>無効</b><small>開始できません。一時的に止めておくとき</small></span></div></div></div>
+        <div class="panel"><div class="panelhead"><span>サービスについて</span></div><p class="muted sm">登録・解除・開始・停止・起動方法の変更には、管理者権限の確認（UAC）が出ます。サービスの画面からは管理者モードのログインで操作できます。</p></div></div>
+    </section>
+
     <section class="page" data-page="settings">
       <div class="heading"><div><h1>設定</h1><p>コンテナの起動方法・動作モード・このセッション</p></div></div>
       <div class="settings">
@@ -182,7 +197,7 @@
         <div class="sidecol">
           <div class="panel"><div class="panelhead"><span>動作モード</span></div><p class="sm">サービス連携モード：Windows サービスと連携して動作しています（ログインが必要）</p><dl class="kv"><dt>サービス</dt><dd><span class="tag ok">稼働中</span></dd></dl></div>
           <div class="panel"><div class="panelhead"><span>このセッション</span></div><dl class="kv"><dt>アカウント</dt><dd>DESKTOP\rt</dd><dt>wslc セッション</dt><dd><code>wslc-cli-rt</code></dd><dt>権限</dt><dd><span class="tag">通常</span></dd></dl></div>
-          <div class="panel"><div class="panelhead"><span>このソフトについて</span></div><p class="muted sm">TsuminiWin 0.2.0 / MIT ・ <a href="#">第三者ライセンス表記</a></p></div>
+          <div class="panel"><div class="panelhead"><span>このソフトについて</span></div><p class="muted sm">TsuminiWin 0.3.0 / MIT ・ <a href="#">第三者ライセンス表記</a></p></div>
         </div>
       </div>
     </section>
