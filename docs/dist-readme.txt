@@ -34,6 +34,10 @@ TsuminiWin（wslc 用 GUI 管理ツール）
     tsuminiwin-svc.exe service-start / service-stop
     tsuminiwin-svc.exe service-start-type delayed-auto|auto|manual|disabled
 
+【コンソール】
+  画面右上の「⌨ コンソール」で、画面の下に実行した wslc コマンドと結果を表示する（もう一度押すと消える）。
+  記録はメモリ上だけで、自分の操作だけが見える。
+
 【撤去】
   トレイメニューの「サービスの登録を解除…」、または管理者で  tsuminiwin-svc.exe uninstall
   設定・データ・ログ（%ProgramFiles%\TsuminiWin の config.toml・data・logs）は残す。

@@ -83,6 +83,30 @@ await step("コンテナ一覧に起動方法が出て、手動に戻せる", as
   assert.deepEqual((await r.json()).containers, ["web"]);
 });
 
+await step("コンソールを開くと、操作で実行した wslc コマンドと結果が出る", async () => {
+  await page.click("#console-toggle");
+  await page.waitForSelector("#console");
+  await page.click("a.navitem:has-text('コンテナ')");
+  await page.locator("tbody tr", { hasText: "db" }).locator("td.act button").first().click();
+  await page.waitForFunction(() => [...document.querySelectorAll("#console .cl-cmd")].some((e) => e.textContent.includes("wslc container start")), null, { timeout: 10000 });
+  assert.match(await page.locator("#console .cl-entry.ok").last().innerText(), /成功/);
+  // 既定では一覧取得は出さない。チェックで出す
+  const queries = page.locator("#console .cl-entry", { has: page.locator(".cl-kind", { hasText: /^取得$/ }) });
+  assert.equal(await queries.count(), 0);
+  await page.check("#console-all");
+  await queries.first().waitFor();
+});
+
+await step("コンソールの表示は再読み込み後も保たれ、閉じられる", async () => {
+  await page.reload();
+  await page.waitForSelector("#console");
+  await page.click("#console-close");
+  assert.equal(await page.locator("#console").count(), 0);
+  assert.equal(await page.locator("#console-toggle").getAttribute("aria-pressed"), "false");
+  await page.click("#console-toggle");
+  await page.waitForSelector("#console");
+});
+
 await step("狭い画面でも設定ページが横にはみ出さない", async () => {
   await page.setViewportSize({ width: 820, height: 900 });
   await page.click("a.navitem:has-text('設定')");

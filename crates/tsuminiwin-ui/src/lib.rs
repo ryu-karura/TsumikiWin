@@ -2,6 +2,7 @@
 
 mod api;
 mod charts;
+mod console;
 mod pages;
 
 use api::call;
@@ -102,6 +103,7 @@ fn Login(on_ok: impl Fn(User) + 'static + Copy + Send + Sync) -> impl IntoView {
 #[component]
 fn Shell(user: User, on_logout: impl Fn() + 'static + Copy + Send + Sync) -> impl IntoView {
     let page = RwSignal::new(Page::Home);
+    let console_open = console::open_signal();
     let healthy = RwSignal::new(None::<bool>);
     let version = RwSignal::new(String::new());
     // 状態ランプ：`system info` の成否（6.2 節）
@@ -169,6 +171,9 @@ fn Shell(user: User, on_logout: impl Fn() + 'static + Copy + Send + Sync) -> imp
                     <span class="spacer"></span>
                     <span class="lamp" class:ok=move || healthy.get() == Some(true) class:ng=move || healthy.get() == Some(false)></span>
                     <span>{move || match healthy.get() { Some(true) => "wslc 稼働中", Some(false) => "wslc 異常", None => "確認中" }}</span>
+                    <button class="ghost console-toggle" id="console-toggle" class:on=move || console_open.get()
+                        aria-pressed=move || console_open.get().to_string() title="実行した wslc コマンドを画面の下に表示します"
+                        on:click=move |_| console_open.update(|o| *o = !*o)>"⌨ コンソール"</button>
                     <button class="ghost" on:click=logout>"ログアウト"</button>
                 </header>
                 <main>
@@ -183,6 +188,7 @@ fn Shell(user: User, on_logout: impl Fn() + 'static + Copy + Send + Sync) -> imp
                         Page::Settings => view! { <pages::Settings account=set_acct.clone() session=set_sess.clone() elevated=elevated on_open_service=move || page.set(Page::Service) /> }.into_any(),
                     }}
                 </main>
+                <console::Console open=console_open />
                 <footer>{move || format!("wslc {} | セッション: {}", version.get(), sess)}</footer>
             </div>
         </div>

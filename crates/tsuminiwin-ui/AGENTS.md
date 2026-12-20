@@ -8,6 +8,7 @@ Web UI。Leptos 0.8 の CSR を wasm32 にビルドし（`trunk build`）、`tsu
 - `src/lib.rs`：ログイン、レイアウト（サイドバー・トップバー）、ページ切替
 - `src/pages.rs`：各画面（ホーム、コンテナ、イメージ、ボリューム、ネットワーク、ジョブ、サービス、設定）
 - `src/charts.rs`：インライン SVG のグラフ
+- `src/console.rs`：画面下のコンソール（実行した wslc コマンドと結果。トップバーで表示・非表示、ブラウザーに保存）
 - `src/api.rs`：API クライアント（同一オリジン、状態を変える操作は CSRF ヘッダー付き）
 - `style/app.css`：唯一のスタイルシート
 - 見本：`design/mockup/`（ブラウザで開くだけで表示）、`design/screenshots/`
@@ -56,7 +57,7 @@ Web UI。Leptos 0.8 の CSR を wasm32 にビルドし（`trunk build`）、`tsu
 
 - 外部資産（CDN・Web フォント・アイコンフォント）を使わない。アイコンは文字記号、グラフはインライン SVG
 - CSP（`script-src 'self' 'wasm-unsafe-eval'`）に従う。インラインスクリプトを足さない
-- 一覧の更新は 10 秒ごとのポーリング。ログ・イベントは WebSocket
+- 一覧の更新は 10 秒ごとのポーリング。ログ・イベントは WebSocket。画面下のコンソールは表示中だけ 2 秒ごとに差分（`after`）を取る
 
 ## 確認
 

@@ -485,3 +485,29 @@ async fn service_mode_requires_admin_session_for_control() {
     assert_eq!(call(&a, "POST", "/api/service/register", Some(&asid), Some(&acsrf), None).await.status, StatusCode::CONFLICT);
     assert_eq!(call(&a, "POST", "/api/service/stop", Some(&asid), Some(&acsrf), None).await.status, StatusCode::OK);
 }
+
+#[tokio::test]
+async fn console_records_own_commands_only() {
+    let a = app();
+    let (sid, csrf) = login(&a, "rt", false).await;
+    assert_eq!(call(&a, "GET", "/api/console", Some(&sid), None, None).await.body["entries"], json!([]));
+    call(&a, "GET", "/api/containers?all=true", Some(&sid), None, None).await;
+    call(&a, "POST", "/api/containers/actions", Some(&sid), Some(&csrf), Some(json!({"action": "start", "ids": ["bad1"]}))).await;
+    let c = call(&a, "GET", "/api/console", Some(&sid), None, None).await;
+    let e = c.body["entries"].as_array().unwrap();
+    assert_eq!(e.len(), 2, "{e:?}");
+    assert_eq!((e[0]["kind"].as_str(), e[0]["outcome"].as_str()), (Some("query"), Some("success")));
+    assert!(e[0]["command"].as_str().unwrap().starts_with("wslc container list"));
+    assert_eq!((e[1]["kind"].as_str(), e[1]["outcome"].as_str()), (Some("action"), Some("failure")));
+    assert!(e[1]["output"].as_str().unwrap().contains("bad1"));
+    // 差分取得
+    let last = e[1]["seq"].as_u64().unwrap();
+    assert_eq!(call(&a, "GET", &format!("/api/console?after={last}"), Some(&sid), None, None).await.body["entries"], json!([]));
+    // 他のユーザーには見えない
+    let (sid2, _) = login(&a, "other", false).await;
+    assert_eq!(call(&a, "GET", "/api/console", Some(&sid2), None, None).await.body["entries"], json!([]));
+    // 消去（CSRF 必須）
+    assert_eq!(call(&a, "DELETE", "/api/console", Some(&sid), None, None).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(call(&a, "DELETE", "/api/console", Some(&sid), Some(&csrf), None).await.status, StatusCode::OK);
+    assert_eq!(call(&a, "GET", "/api/console", Some(&sid), None, None).await.body["entries"], json!([]));
+}

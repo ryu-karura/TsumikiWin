@@ -1,6 +1,7 @@
 //! TsuminiWin の REST / WebSocket API（設計書 8・10 章）。
 
 pub mod autostart;
+pub mod console;
 mod handlers;
 mod http;
 mod jobs;
@@ -223,6 +224,7 @@ pub struct AppState {
     pub jobs: JobStore,
     pub metrics: metrics::MetricsStore,
     pub autostart: autostart::AutostartState,
+    pub console: console::ConsoleStore,
     pub assets: Option<Arc<dyn StaticAssets>>,
     pub service: Option<Arc<dyn ServiceControl>>,
     /// 単体モードの起動トークン。`/launch?k=<token>` でログイン不要の画面セッションを作る（ローカルの他ユーザーには推測できない値）
@@ -259,6 +261,7 @@ impl AppState {
             jobs: JobStore::default(),
             metrics: Default::default(),
             autostart: Default::default(),
+            console: Default::default(),
             cfg,
             auth,
             exec,
@@ -305,6 +308,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/jobs/{id}", delete(h::job_cancel))
         .route("/jobs/{id}/stream", get(ws::job_stream))
         .route("/events", get(ws::events))
+        .route("/console", get(h::console_get).delete(h::console_clear))
         .route("/autostart", get(h::autostart_get).put(h::autostart_put))
         .route("/autostart/run", post(h::autostart_run))
         .route("/settings/user", get(h::settings_get).put(h::settings_put))

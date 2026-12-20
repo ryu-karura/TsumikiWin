@@ -88,6 +88,15 @@ fn first_line(s: &str) -> String {
     l.chars().take(300).collect()
 }
 
+/// 実行して、そのユーザーの画面下のコンソールにも記録する（自動起動は通常の権限だけ）。
+async fn run_logged(state: &AppState, sid: &str, identity: &Identity, cmd: wslc_runner::WslcCommand) -> wslc_runner::CommandResult {
+    let key = crate::console::key(sid, false);
+    let seq = state.console.begin(&key, "autostart", &cmd);
+    let r = state.exec.run(identity, cmd, CancelToken::new()).await;
+    state.console.finish_result(&key, seq, &r);
+    r
+}
+
 /// `sid` のユーザーの自動起動コンテナを、本人の `identity` で順に起動する。
 /// 対象が無いとき・同じユーザーで実行中のときは何もしないで `None`。
 pub async fn run_for(state: &Arc<AppState>, sid: &str, account: &str, identity: &Identity, trigger: Trigger) -> Option<Report> {
@@ -103,7 +112,7 @@ pub async fn run_for(state: &Arc<AppState>, sid: &str, account: &str, identity: 
 
     // 現在の状態（取れなければ全件 start を試す）
     let known: Option<Vec<ContainerSummary>> = {
-        let r = state.exec.run(identity, c::container_list(true), CancelToken::new()).await;
+        let r = run_logged(state, sid, identity, c::container_list(true)).await;
         if r.outcome.is_ok() {
             parse_list(&r.stdout).ok()
         } else {
@@ -146,7 +155,7 @@ pub async fn run_for(state: &Arc<AppState>, sid: &str, account: &str, identity: 
                     break;
                 }
             };
-            let r = state.exec.run(identity, cmd, CancelToken::new()).await;
+            let r = run_logged(state, sid, identity, cmd).await;
             if r.outcome.is_ok() {
                 ok = true;
                 message = "起動しました".into();

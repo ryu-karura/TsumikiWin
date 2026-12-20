@@ -128,3 +128,23 @@ code.cmd { display:block; background:var(--bg); padding:6px 8px; border-radius:6
 .facts { list-style:none; margin:0; padding:0; display:grid; gap:10px; font-size:12px; }
 .facts li { display:flex; flex-direction:column; padding-left:12px; border-left:3px solid var(--line); } .facts b { font-size:12px; color:#344258; } .facts span { color:var(--muted); }
 @media (max-width:700px) { .svc-hero { grid-template-columns:auto minmax(0,1fr); } .svc-actions { grid-column:1 / -1; justify-content:flex-start; } }
+/* 画面下のコンソール（wslc の実行ログ） */
+:root { --con:#0f1a2b; --con2:#16243a; --conink:#d8e4f4; --conmuted:#7f93ad; }
+.console-toggle.on { background:var(--accent2); color:#315f9f; }
+.console { position:sticky; bottom:0; z-index:3; margin-top:16px; background:var(--con); color:var(--conink); border-radius:12px 12px 0 0; box-shadow:0 -8px 24px #0f1a2b33; display:flex; flex-direction:column; height:min(280px,40vh); min-width:0; }
+.console-head { display:flex; align-items:center; gap:10px; padding:7px 12px; border-bottom:1px solid #ffffff14; font-size:12px; flex-wrap:wrap; }
+.console-head b { color:#fff; } .console-head .muted { color:var(--conmuted); }
+.console-head button.ghost { color:#b9c7d9; padding:3px 8px; } .console-head button.ghost:hover { background:#ffffff14; }
+.console-opt { display:flex; align-items:center; gap:4px; color:#b9c7d9; cursor:pointer; }
+.console-body { flex:1; overflow:auto; padding:6px 0; font:12px/1.6 Consolas,"Cascadia Mono",monospace; }
+.cl-empty, .cl-err { padding:12px 14px; color:var(--conmuted); font-family:"Segoe UI","Noto Sans JP",Meiryo,sans-serif; } .cl-err { color:#f0a3aa; }
+.cl-entry { padding:3px 14px; border-left:3px solid transparent; } .cl-entry:hover { background:var(--con2); }
+.cl-entry.ng { border-left-color:var(--ng); } .cl-entry.warn { border-left-color:var(--warn); } .cl-entry.run { border-left-color:var(--accent); }
+.cl-line { display:flex; gap:10px; align-items:baseline; min-width:0; }
+.cl-time { color:var(--conmuted); flex:none; }
+.cl-kind { flex:none; font-size:10px; padding:0 6px; border-radius:4px; background:#ffffff12; color:#a9bdd8; font-family:"Segoe UI","Noto Sans JP",Meiryo,sans-serif; }
+.cl-cmd { flex:1; min-width:0; overflow-wrap:anywhere; color:#fff; } .cl-prompt { color:#79a6ed; }
+.cl-status { flex:none; color:#7fd3a8; font-family:"Segoe UI","Noto Sans JP",Meiryo,sans-serif; font-size:11px; }
+.cl-entry.ng .cl-status { color:#f0a3aa; } .cl-entry.warn .cl-status { color:#f2c47c; } .cl-entry.run .cl-status { color:#9cc0f3; }
+.cl-out { margin:2px 0 4px 72px; padding:0; color:#aebcd0; white-space:pre-wrap; overflow-wrap:anywhere; max-height:9.6em; overflow:auto; font:inherit; }
+@media (max-width:900px) { .cl-out { margin-left:0; } .cl-time { display:none; } .console-head .muted { display:none; } }

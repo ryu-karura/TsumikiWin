@@ -35,7 +35,12 @@ fn audit(state: &AppState, s: &Session, action: &str, target: &str, result: &str
 /// wslc を実行（並行数制限つき）。
 async fn exec(state: &AppState, s: &Session, cmd: WslcCommand) -> R<CommandResult> {
     let _p = s.limiter.acquire().await.map_err(|_| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "停止中です"))?;
-    Ok(state.exec.run(&s.user.identity, cmd, CancelToken::new()).await)
+    // 画面下のコンソールに記録する
+    let key = crate::console::key_of(s);
+    let seq = state.console.begin(&key, crate::console::kind_name(cmd.kind), &cmd);
+    let r = state.exec.run(&s.user.identity, cmd, CancelToken::new()).await;
+    state.console.finish_result(&key, seq, &r);
+    Ok(r)
 }
 
 fn status_for(o: &Outcome) -> StatusCode {
@@ -451,6 +456,25 @@ pub async fn settings_put(State(state): St, Authed(s): Authed, headers: HeaderMa
     state.store.put_settings(&s.user.sid, &text).map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     Ok(Json(json!({ "ok": true })).into_response())
 }
+// ---------- コンソール（画面下の wslc 実行ログ） ----------
+
+#[derive(Deserialize)]
+pub struct ConsoleQuery {
+    #[serde(default)]
+    after: u64,
+}
+
+/// `after` より後に追加・更新された記録。画面は最後に受け取った `seq` を次の `after` に渡す。
+pub async fn console_get(State(state): St, Authed(s): Authed, Query(q): Query<ConsoleQuery>) -> Json<Value> {
+    let entries = state.console.since(&crate::console::key_of(&s), q.after);
+    Json(json!({ "entries": entries }))
+}
+
+pub async fn console_clear(State(state): St, Authed(s): Authed) -> Json<Value> {
+    state.console.clear(&crate::console::key_of(&s));
+    Json(json!({ "ok": true }))
+}
+
 // ---------- コンテナの自動起動 ----------
 
 /// 管理者モード（昇格トークン・別の wslc セッション）は自動起動の対象外。昇格を伴う処理を無人で行わないため。
