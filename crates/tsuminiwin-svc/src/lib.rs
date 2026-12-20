@@ -77,8 +77,17 @@ impl AuditSink for Fanout {
     }
 }
 
+/// Windows へのサインイン（端末セッション ID）の通知。サービスのときだけ SCM から届く。
+pub type LogonEvents = tokio::sync::mpsc::UnboundedReceiver<u32>;
+
 /// サービス本体。`shutdown` が完了したら新規受付を止めて終了する。
-pub async fn run(o: Options, shutdown: impl Future<Output = ()> + Send + 'static, on_ready: impl FnOnce()) -> Result<()> {
+/// `logons` はサービスのとき、Windows へのサインインを受け取ってコンテナの自動起動に使う。
+pub async fn run(
+    o: Options,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+    on_ready: impl FnOnce(),
+    logons: Option<LogonEvents>,
+) -> Result<()> {
     let paths = paths::resolve(o.data_dir.as_deref(), paths::service_fallback);
     paths.create_dirs()?;
     let cfg_path = o.config.clone().unwrap_or_else(|| paths.config());
@@ -110,6 +119,7 @@ pub async fn run(o: Options, shutdown: impl Future<Output = ()> + Send + 'static
     let store = Arc::new(Store::open(&paths.db()).context("データベースを開けません")?);
     let mut api_cfg = cfg.api_config();
     api_cfg.secure_cookie = true;
+    api_cfg.autostart_when = autostart_when(&cfg, &o).map(String::from);
     let state = AppState::new_with(
         api_cfg,
         auth,
@@ -139,6 +149,8 @@ pub async fn run(o: Options, shutdown: impl Future<Output = ()> + Send + 'static
         }
     });
 
+    spawn_autostart(&state, &cfg, &o, logons);
+
     let handle = axum_server::Handle::new();
     let h2 = handle.clone();
     tokio::spawn(async move {
@@ -153,6 +165,81 @@ pub async fn run(o: Options, shutdown: impl Future<Output = ()> + Send + 'static
     state.sessions.clear();
     tracing::info!("停止しました");
     r.context("HTTPS サーバがエラー終了しました")
+}
+
+/// この起動方法で、コンテナの自動起動がいつ行われるか（設定画面の説明）。
+fn autostart_when(cfg: &Config, o: &Options) -> Option<&'static str> {
+    if !cfg.autostart.enabled {
+        return None;
+    }
+    if o.service {
+        Some("サービスの起動時と、Windows へのサインイン時（サインインしたユーザー本人の権限で実行）")
+    } else if o.no_auth {
+        Some("起動時（開発用 --no-auth。現在のユーザーで実行）")
+    } else {
+        None
+    }
+}
+
+/// コンテナの自動起動を始める。実行は必ずそのユーザー本人のトークンで行う（`docs/SPEC.md` 5 章）。
+/// - サービス：起動時にサインイン済みのユーザー、以後は Windows へのサインインごと（`WTSQueryUserToken`）
+/// - `--no-auth`：現在のユーザー
+/// - それ以外（`--console` の Windows 認証・`--dev-auth`）：自動では行わない
+fn spawn_autostart(state: &Arc<AppState>, cfg: &Config, o: &Options, logons: Option<LogonEvents>) {
+    use tsuminiwin_api::autostart::{run_for, Trigger};
+    if !cfg.autostart.enabled {
+        tracing::info!("コンテナの自動起動は設定で無効です（[autostart] enabled = false）");
+        return;
+    }
+    if o.no_auth {
+        let state = state.clone();
+        let me = standalone_user();
+        tokio::spawn(async move {
+            let id = wslc_runner::Identity { account: me.clone(), token: 0, profile_dir: None };
+            run_for(&state, &format!("noauth-{me}"), &me, &id, Trigger::AppStart).await;
+        });
+        return;
+    }
+    #[cfg(windows)]
+    if o.service {
+        let state = state.clone();
+        let group = cfg.auth.allowed_group.clone();
+        tokio::spawn(async move {
+            for id in tokio::task::spawn_blocking(winauth::windows::signed_in_sessions).await.unwrap_or_default() {
+                autostart_session(&state, &group, id, Trigger::ServiceStart).await;
+            }
+            let Some(mut rx) = logons else { return };
+            while let Some(id) = rx.recv().await {
+                let (state, group) = (state.clone(), group.clone());
+                tokio::spawn(async move { autostart_session(&state, &group, id, Trigger::Logon).await });
+            }
+        });
+        return;
+    }
+    let _ = (state, logons);
+}
+
+/// 端末セッションにサインインしているユーザー本人のトークンで自動起動する（サービスのみ）。
+#[cfg(windows)]
+async fn autostart_session(state: &Arc<AppState>, group: &str, session_id: u32, trigger: tsuminiwin_api::autostart::Trigger) {
+    let g = group.to_string();
+    let ctx = match tokio::task::spawn_blocking(move || winauth::windows::session_user(session_id, &g)).await {
+        Ok(Ok(ctx)) => ctx,
+        Ok(Err(winauth::AuthError::NotAllowed)) => {
+            tracing::debug!("端末セッション {session_id} のユーザーは許可グループ外のため、自動起動しません");
+            return;
+        }
+        Ok(Err(e)) => {
+            tracing::warn!("端末セッション {session_id} のユーザーを確認できません: {e}");
+            return;
+        }
+        Err(e) => {
+            tracing::warn!("端末セッション {session_id} の確認に失敗しました: {e}");
+            return;
+        }
+    };
+    // ctx（トークン）は実行が終わるまで保持し、終わったら解放する
+    tsuminiwin_api::autostart::run_for(state, &ctx.sid, &ctx.account, &ctx.identity, trigger).await;
 }
 
 /// `--no-auth` の条件（開発専用）。サービスとして動くとき、開発用認証と併用するとき、

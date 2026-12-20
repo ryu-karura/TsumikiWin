@@ -33,5 +33,6 @@ fn main() -> Result<()> {
             let _ = tokio::signal::ctrl_c().await;
         },
         || {},
+        None,
     ))
 }

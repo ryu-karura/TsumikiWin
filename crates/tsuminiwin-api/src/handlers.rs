@@ -451,6 +451,59 @@ pub async fn settings_put(State(state): St, Authed(s): Authed, headers: HeaderMa
     state.store.put_settings(&s.user.sid, &text).map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     Ok(Json(json!({ "ok": true })).into_response())
 }
+// ---------- コンテナの自動起動 ----------
+
+/// 管理者モード（昇格トークン・別の wslc セッション）は自動起動の対象外。昇格を伴う処理を無人で行わないため。
+fn require_normal(s: &Session) -> R<()> {
+    if s.user.elevated {
+        Err(ApiError::new(StatusCode::CONFLICT, "自動起動は通常モードのコンテナだけが対象です。通常モードでログインし直してください"))
+    } else {
+        Ok(())
+    }
+}
+
+pub async fn autostart_get(State(state): St, Authed(s): Authed) -> Json<Value> {
+    Json(json!({
+        "containers": state.store.autostart(&s.user.sid),
+        "when": state.cfg.autostart_when,
+        "available": !s.user.elevated,
+        "running": state.autostart.is_running(&s.user.sid),
+        "last": state.autostart.last(&s.user.sid),
+    }))
+}
+
+#[derive(Deserialize)]
+pub struct AutostartBody {
+    containers: Vec<String>,
+}
+
+pub async fn autostart_put(State(state): St, Authed(s): Authed, Json(b): Json<AutostartBody>) -> R {
+    require_normal(&s)?;
+    if b.containers.len() > 500 {
+        return Err(ApiError::bad("自動起動に指定できるコンテナは 500 件までです"));
+    }
+    let names: Vec<String> = b.containers.iter().map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).collect();
+    // 引数インジェクション（`-` 始まり）・不正な文字はここで拒否する
+    if !names.is_empty() {
+        c::container_action(ContainerAction::Start, &names, false, false, 0)?;
+    }
+    state.store.set_autostart(&s.user.sid, &names).map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    audit(&state, &s, "autostart set", &names.join(","), "success");
+    Ok(Json(json!({ "ok": true, "containers": state.store.autostart(&s.user.sid) })).into_response())
+}
+
+/// 自動起動を今すぐ実行する（設定の確認用）。完了まで待って結果を返す。
+pub async fn autostart_run(State(state): St, Authed(s): Authed) -> R {
+    require_normal(&s)?;
+    if state.store.autostart(&s.user.sid).is_empty() {
+        return Err(ApiError::bad("自動起動するコンテナがありません。一覧で「自動」に切り替えてください"));
+    }
+    match crate::autostart::run_for(&state, &s.user.sid, &s.user.account, &s.user.identity, crate::autostart::Trigger::Manual).await {
+        Some(r) => Ok(Json(json!({ "ok": r.failed() == 0, "report": r })).into_response()),
+        None => Err(ApiError::new(StatusCode::CONFLICT, "自動起動を実行中です。終わってから再度お試しください")),
+    }
+}
+
 /// `settings.yaml` の編集は設定キー（V-06）が未確定のため未対応。
 pub async fn settings_wslc_unsupported(Authed(_s): Authed) -> ApiError {
     ApiError::new(StatusCode::NOT_IMPLEMENTED, "wslc の settings.yaml 編集は未実装です（検証項目 V-06）")

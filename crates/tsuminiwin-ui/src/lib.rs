@@ -139,6 +139,7 @@ fn Shell(user: User, on_logout: impl Fn() + 'static + Copy + Send + Sync) -> imp
     };
     let (acct, sess) = (user.account.clone(), user.session.clone());
     let footer_sess = sess.clone();
+    let (set_acct, set_sess) = (acct.clone(), sess.clone());
     let initial: String = acct.rsplit('\\').next().unwrap_or("?").chars().take(2).collect::<String>().to_lowercase();
     let elevated = user.elevated;
     view! {
@@ -175,7 +176,7 @@ fn Shell(user: User, on_logout: impl Fn() + 'static + Copy + Send + Sync) -> imp
                         Page::Volumes => view! { <pages::Resources kind="volumes" title="ボリューム" /> }.into_any(),
                         Page::Networks => view! { <pages::Resources kind="networks" title="ネットワーク" /> }.into_any(),
                         Page::Jobs => view! { <pages::Jobs /> }.into_any(),
-                        Page::Settings => view! { <pages::Settings /> }.into_any(),
+                        Page::Settings => view! { <pages::Settings account=set_acct.clone() session=set_sess.clone() elevated=elevated /> }.into_any(),
                     }}
                 </main>
                 <footer>{move || format!("wslc {} | セッション: {}", version.get(), sess)}</footer>

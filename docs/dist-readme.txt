@@ -17,6 +17,14 @@ TsuminiWin（wslc 用 GUI 管理ツール）
   （https://localhost:47800/ 。ブラウザーからも開ける）に切り替わり、Windows アカウントでのログインになる。
   サービスの起動コマンドは  tsuminiwin-svc.exe service （サービスが自動で使う）。
 
+【コンテナの自動起動】
+  「設定」ページ（またはコンテナ一覧の「起動」列）で、コンテナごとに「自動」か「手動」を選ぶ。
+  「自動」のコンテナは、設定ページで並べた順に次の時点で起動する（「手動」は起動しない）。
+  ・単体モード：画面アプリの起動時
+  ・サービス連携モード：サービスの起動時（その時点で Windows にサインインしている人）と、Windows へのサインイン時
+  起動はそのユーザー本人の権限で行う。設定はアカウントごとに保存される（単体モードとサービスでは別々）。
+  管理者モードのコンテナは対象外。止めたいときは config.toml に [autostart] enabled = false。
+
 【撤去】
   トレイメニューの「サービスの登録を解除…」、または管理者で  tsuminiwin-svc.exe uninstall
   設定・データ・ログ（%ProgramFiles%\TsuminiWin の config.toml・data・logs）は残す。
@@ -35,5 +43,5 @@ TsuminiWin（wslc 用 GUI 管理ツール）
 - サービス連携モードでログインできるのは TsuminiWinUsers のメンバー。追加: net localgroup TsuminiWinUsers ユーザー名 /add
 - 通常権限と「管理者モード」は wslc の別セッションになり、コンテナ・イメージも別々になる。
 - 単体モードとサービス連携モードは、同じユーザーの wslc を操作する（通常権限のセッション）。
-- 0.x は先行版。サービスとしての導入は実機での検証途中。不具合は GitHub の Issue へ。
+- 0.x は先行版。サービスとしての導入と、サービスからのコンテナの自動起動は実機での検証途中。不具合は GitHub の Issue へ。
 - ライセンス: LICENSE（MIT）。同梱ライブラリの表記は THIRD-PARTY-NOTICES.html。

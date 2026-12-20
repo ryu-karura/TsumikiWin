@@ -45,6 +45,42 @@ await step("登録ボタンは Windows 以外では押せない", async () => {
   assert.equal(await page.locator("#register-btn").isDisabled(), true);
 });
 
+await step("設定でコンテナを自動起動にでき、起動順を変えられる", async () => {
+  await page.waitForSelector("#autostart-list li[data-name='db']");
+  assert.match(await page.locator("#autostart-when").innerText(), /単体モード/);
+  await page.click("li[data-name='db'] .seg button:has-text('自動')");
+  await page.click("li[data-name='web'] .seg button:has-text('自動')");
+  await page.waitForFunction(() => document.querySelector("#auto-count")?.textContent === "2");
+  await page.click("li[data-name='web'] button[aria-label='先に起動']");
+  await page.waitForFunction(() => document.querySelector("#autostart-list li")?.dataset.name === "web");
+  const r = await ctx.request.get(`${origin}/api/autostart`);
+  assert.deepEqual((await r.json()).containers, ["web", "db"]);
+});
+
+await step("自動起動を今すぐ実行すると結果が出る", async () => {
+  await page.click("#autostart-run");
+  await page.waitForSelector("#autostart-last");
+  assert.match(await page.locator(".msg.ok").innerText(), /2 件すべて成功/);
+});
+
+await step("コンテナ一覧に起動方法が出て、手動に戻せる", async () => {
+  await page.click("a.navitem:has-text('コンテナ')");
+  await page.waitForSelector("tr:has-text('db') button.pill.on");
+  await page.click("tr:has-text('db') button.pill");
+  await page.waitForSelector("tr:has-text('db') button.pill:not(.on)");
+  const r = await ctx.request.get(`${origin}/api/autostart`);
+  assert.deepEqual((await r.json()).containers, ["web"]);
+});
+
+await step("狭い画面でも設定ページが横にはみ出さない", async () => {
+  await page.setViewportSize({ width: 820, height: 900 });
+  await page.click("a.navitem:has-text('設定')");
+  await page.waitForSelector("#autostart-list li");
+  const over = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  assert.equal(over, 0);
+  await page.setViewportSize({ width: 1440, height: 900 });
+});
+
 await step("ページ内の JavaScript エラーがない", async () => {
   assert.deepEqual(pageErrors, []);
 });

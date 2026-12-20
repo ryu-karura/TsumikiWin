@@ -373,3 +373,43 @@ async fn service_status_and_register() {
     // 認証なしでは見えない
     assert_eq!(call(&a, "GET", "/api/service/status", None, None, None).await.status, StatusCode::UNAUTHORIZED);
 }
+
+#[tokio::test]
+async fn autostart_settings_and_run() {
+    let a = app_with(ApiConfig { secure_cookie: false, autostart_retry: vec![], ..Default::default() });
+    let (sid, csrf) = login(&a, "rt", false).await;
+    let g = call(&a, "GET", "/api/autostart", Some(&sid), None, None).await;
+    assert_eq!(g.body["containers"], json!([]));
+    assert_eq!(g.body["available"], true);
+    // 対象が無ければ実行できない
+    assert_eq!(call(&a, "POST", "/api/autostart/run", Some(&sid), Some(&csrf), None).await.status, StatusCode::BAD_REQUEST);
+    // CSRF なしは拒否、`-` 始まりは拒否
+    let body = json!({"containers": ["db", "web", "gone"]});
+    assert_eq!(call(&a, "PUT", "/api/autostart", Some(&sid), None, Some(body.clone())).await.status, StatusCode::FORBIDDEN);
+    let bad = call(&a, "PUT", "/api/autostart", Some(&sid), Some(&csrf), Some(json!({"containers": ["--rm"]}))).await;
+    assert_eq!(bad.status, StatusCode::BAD_REQUEST);
+    let p = call(&a, "PUT", "/api/autostart", Some(&sid), Some(&csrf), Some(body)).await;
+    assert_eq!(p.status, StatusCode::OK, "{:?}", p.body);
+    assert_eq!(p.body["containers"], json!(["db", "web", "gone"]));
+
+    let r = call(&a, "POST", "/api/autostart/run", Some(&sid), Some(&csrf), None).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    let items = r.body["report"]["items"].as_array().unwrap();
+    assert_eq!(items.len(), 3);
+    assert_eq!((items[0]["name"].as_str(), items[0]["ok"].as_bool(), items[0]["attempts"].as_u64()), (Some("db"), Some(true), Some(1)));
+    assert_eq!((items[1]["ok"].as_bool(), items[1]["message"].as_str()), (Some(true), Some("起動済み")));
+    assert_eq!(items[2]["ok"], false);
+    assert_eq!(r.body["ok"], false);
+    assert_eq!(r.body["report"]["trigger"], "manual");
+    let g = call(&a, "GET", "/api/autostart", Some(&sid), None, None).await;
+    assert_eq!(g.body["last"]["items"].as_array().unwrap().len(), 3);
+
+    // 設定はユーザーごと
+    let (sid2, _) = login(&a, "other", false).await;
+    assert_eq!(call(&a, "GET", "/api/autostart", Some(&sid2), None, None).await.body["containers"], json!([]));
+    // 管理者モードは対象外
+    let (asid, acsrf) = login(&a, "root-admin", true).await;
+    assert_eq!(call(&a, "GET", "/api/autostart", Some(&asid), None, None).await.body["available"], false);
+    let x = call(&a, "PUT", "/api/autostart", Some(&asid), Some(&acsrf), Some(json!({"containers": ["web"]}))).await;
+    assert_eq!(x.status, StatusCode::CONFLICT);
+}

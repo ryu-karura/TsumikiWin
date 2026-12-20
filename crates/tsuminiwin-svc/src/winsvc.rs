@@ -5,7 +5,9 @@ use anyhow::Result;
 use std::ffi::OsString;
 use std::sync::mpsc;
 use std::time::Duration;
-use windows_service::service::{ServiceControl, ServiceControlAccept, ServiceExitCode, ServiceState, ServiceStatus, ServiceType};
+use windows_service::service::{
+    ServiceControl, ServiceControlAccept, ServiceExitCode, ServiceState, ServiceStatus, ServiceType, SessionChangeReason,
+};
 use windows_service::service_control_handler::{self, ServiceControlHandlerResult};
 use windows_service::{define_windows_service, service_dispatcher};
 
@@ -39,9 +41,17 @@ fn service_main(_args: Vec<OsString>) {
 
 fn run_service() -> Result<()> {
     let (stop_tx, stop_rx) = mpsc::channel::<()>();
+    // Windows へのサインインをコンテナの自動起動に渡す
+    let (logon_tx, logon_rx) = tokio::sync::mpsc::unbounded_channel::<u32>();
     let handle = service_control_handler::register(NAME, move |c| match c {
         ServiceControl::Stop | ServiceControl::Shutdown => {
             let _ = stop_tx.send(());
+            ServiceControlHandlerResult::NoError
+        }
+        ServiceControl::SessionChange(p) => {
+            if p.reason == SessionChangeReason::SessionLogon {
+                let _ = logon_tx.send(p.notification.session_id);
+            }
             ServiceControlHandlerResult::NoError
         }
         ServiceControl::Interrogate => ServiceControlHandlerResult::NoError,
@@ -65,11 +75,12 @@ fn run_service() -> Result<()> {
             move || {
                 let _ = handle.set_service_status(status(
                     ServiceState::Running,
-                    ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN,
+                    ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN | ServiceControlAccept::SESSION_CHANGE,
                     0,
                     Duration::ZERO,
                 ));
             },
+            Some(logon_rx),
         ))
     })();
     if let Err(e) = &result {

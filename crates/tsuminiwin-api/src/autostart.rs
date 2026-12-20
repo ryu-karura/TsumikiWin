@@ -1,0 +1,186 @@
+//! コンテナの自動起動。
+//!
+//! - ユーザー（SID）ごとに「自動起動するコンテナ名と起動順」を DB に保存する。載っていないコンテナは手動起動。
+//! - 実行は必ずそのユーザー本人のトークン（`Identity`）で行う。呼び出し側（サービス・単体モード）が渡す。
+//! - 1 つずつ順番に `container start` し、失敗したものは間隔を空けて再試行する（起動直後は WSL の準備が遅れることがある）。
+//! - 最後の実行結果はメモリ上に残し、設定画面に出す（再起動で消える）。
+
+use crate::{AppState, AuditEvent};
+use serde::Serialize;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+use wslc_commands as c;
+use wslc_model::{parse_list, ContainerSummary};
+use wslc_runner::{CancelToken, Identity, Outcome};
+
+/// 何をきっかけに自動起動したか。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Trigger {
+    /// サービスの起動時（既にサインインしているユーザー）
+    ServiceStart,
+    /// Windows へのサインイン時（サービス稼働中）
+    Logon,
+    /// 画面アプリ（単体モード）・開発用コンソールの起動時
+    AppStart,
+    /// 設定画面の「今すぐ実行」
+    Manual,
+}
+
+impl Trigger {
+    pub fn label(self) -> &'static str {
+        match self {
+            Trigger::ServiceStart => "サービス起動時",
+            Trigger::Logon => "Windows サインイン時",
+            Trigger::AppStart => "アプリ起動時",
+            Trigger::Manual => "手動実行",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Item {
+    pub name: String,
+    pub ok: bool,
+    pub attempts: u32,
+    /// 結果の説明（失敗時は wslc の標準エラーの先頭）
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Report {
+    pub trigger: Trigger,
+    pub trigger_label: &'static str,
+    /// UNIX 秒
+    pub started_at: u64,
+    pub finished_at: u64,
+    pub items: Vec<Item>,
+}
+
+impl Report {
+    pub fn failed(&self) -> usize {
+        self.items.iter().filter(|i| !i.ok).count()
+    }
+}
+
+#[derive(Default)]
+pub struct AutostartState {
+    last: Mutex<HashMap<String, Report>>,
+    running: Mutex<HashSet<String>>,
+}
+
+impl AutostartState {
+    pub fn last(&self, sid: &str) -> Option<Report> {
+        self.last.lock().unwrap().get(sid).cloned()
+    }
+    pub fn is_running(&self, sid: &str) -> bool {
+        self.running.lock().unwrap().contains(sid)
+    }
+}
+
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+fn first_line(s: &str) -> String {
+    let l = s.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+    l.chars().take(300).collect()
+}
+
+/// `sid` のユーザーの自動起動コンテナを、本人の `identity` で順に起動する。
+/// 対象が無いとき・同じユーザーで実行中のときは何もしないで `None`。
+pub async fn run_for(state: &Arc<AppState>, sid: &str, account: &str, identity: &Identity, trigger: Trigger) -> Option<Report> {
+    let names = state.store.autostart(sid);
+    if names.is_empty() {
+        return None;
+    }
+    if !state.autostart.running.lock().unwrap().insert(sid.to_string()) {
+        return None;
+    }
+    tracing::info!("コンテナの自動起動を始めます（{}、{account}、{} 件）", trigger.label(), names.len());
+    let started_at = now();
+
+    // 現在の状態（取れなければ全件 start を試す）
+    let known: Option<Vec<ContainerSummary>> = {
+        let r = state.exec.run(identity, c::container_list(true), CancelToken::new()).await;
+        if r.outcome.is_ok() {
+            parse_list(&r.stdout).ok()
+        } else {
+            None
+        }
+    };
+
+    let mut items = Vec::with_capacity(names.len());
+    for name in names {
+        if let Some(list) = &known {
+            match list.iter().find(|x| x.names.split(',').any(|n| n.trim() == name)) {
+                None => {
+                    items.push(Item {
+                        name,
+                        ok: false,
+                        attempts: 0,
+                        message: "コンテナが見つかりません。削除されたか名前が変わっています".into(),
+                    });
+                    continue;
+                }
+                Some(x) if x.is_running() => {
+                    items.push(Item { name, ok: true, attempts: 0, message: "起動済み".into() });
+                    continue;
+                }
+                Some(_) => {}
+            }
+        }
+        let mut attempts = 0;
+        let mut message = String::new();
+        let mut ok = false;
+        for delay in std::iter::once(None).chain(state.cfg.autostart_retry.iter().copied().map(Some)) {
+            if let Some(d) = delay {
+                tokio::time::sleep(d).await;
+            }
+            attempts += 1;
+            let cmd = match c::container_action(c::ContainerAction::Start, std::slice::from_ref(&name), false, false, 0) {
+                Ok(cmd) => cmd,
+                Err(e) => {
+                    message = e.to_string();
+                    break;
+                }
+            };
+            let r = state.exec.run(identity, cmd, CancelToken::new()).await;
+            if r.outcome.is_ok() {
+                ok = true;
+                message = "起動しました".into();
+                break;
+            }
+            message = match &r.outcome {
+                Outcome::Failure(_) | Outcome::PartialFailure => first_line(&r.stderr),
+                o => o.as_str().to_string(),
+            };
+            if message.is_empty() {
+                message = format!("失敗しました（終了コード {:?}）", r.exit_code);
+            }
+            // 引数の誤りなど、再試行しても変わらないもの
+            if matches!(&r.outcome, Outcome::Failure(wslc_runner::ErrorClass::NotFound)) {
+                break;
+            }
+        }
+        state.audit.record(AuditEvent {
+            event_id: 1100,
+            user: account.to_string(),
+            action: "container autostart".into(),
+            target: name.clone(),
+            result: if ok { "success".into() } else { format!("failure: {message}") },
+        });
+        items.push(Item { name, ok, attempts, message });
+    }
+
+    let report = Report { trigger, trigger_label: trigger.label(), started_at, finished_at: now(), items };
+    if report.failed() > 0 {
+        tracing::warn!("コンテナの自動起動で {} 件失敗しました（{account}）", report.failed());
+    } else {
+        tracing::info!("コンテナの自動起動が終わりました（{account}）");
+    }
+    state.autostart.last.lock().unwrap().insert(sid.to_string(), report.clone());
+    state.autostart.running.lock().unwrap().remove(sid);
+    Some(report)
+}

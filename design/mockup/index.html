@@ -167,11 +167,24 @@
     </section>
 
     <section class="page" data-page="settings">
-      <div class="heading"><div><h1>設定</h1><p>表示・通知・サービス</p></div></div>
-      <div class="panel"><div class="panelhead"><span>表示</span></div>
-        <div class="form"><label>テーマ<select><option>システムに合わせる</option><option>ライト</option><option>ダーク</option></select></label>
-        <label>一覧の自動更新<select><option>10 秒</option></select></label></div></div>
-      <div class="panel mt"><div class="panelhead"><span>このソフトについて</span></div><p class="muted sm">TsuminiWin 0.1.0 / MIT ・ <a href="#">第三者ライセンス表記</a></p></div>
+      <div class="heading"><div><h1>設定</h1><p>コンテナの起動方法・動作モード・このセッション</p></div></div>
+      <div class="settings">
+        <div class="panel">
+          <div class="sechead"><div><h2>コンテナの起動方法</h2><p class="muted sm">「自動」にしたコンテナは、下の時点で上から順に起動します。「手動」のコンテナは起動しません。</p></div><button class="btn">▶ 今すぐ実行</button></div>
+          <div class="when"><span class="whenicon">⏻</span><div><b>自動起動のタイミング</b>サービスの起動時と、Windows へのサインイン時（サインインしたユーザー本人の権限で実行）</div></div>
+          <div class="minis"><div class="mini"><span>自動</span><strong>2</strong></div><div class="mini"><span>手動</span><strong>1</strong></div><div class="mini"><span>前回の実行</span><strong class="sm">12/20 08:41（Windows サインイン時）・2 件成功</strong></div></div>
+          <ul class="startlist">
+            <li class="startrow auto"><span class="order">1</span><div class="cinfo"><b>db</b><span class="muted sm">postgres:17</span></div><span class="tag ok">Running</span><div class="rowact"><button class="ib">↑</button><button class="ib">↓</button><div class="seg"><b class="on">自動</b><b>手動</b></div></div></li>
+            <li class="startrow auto"><span class="order">2</span><div class="cinfo"><b>api</b><span class="muted sm">myorg/api:2.1</span></div><span class="tag ok">Running</span><div class="rowact"><button class="ib">↑</button><button class="ib">↓</button><div class="seg"><b class="on">自動</b><b>手動</b></div></div></li>
+            <li class="startrow"><span class="order">—</span><div class="cinfo"><b>batch</b><span class="muted sm">python:3.13</span></div><span class="tag warn">Exited (1)</span><div class="rowact"><div class="seg"><b>自動</b><b class="on">手動</b></div></div></li>
+          </ul>
+        </div>
+        <div class="sidecol">
+          <div class="panel"><div class="panelhead"><span>動作モード</span></div><p class="sm">サービス連携モード：Windows サービスと連携して動作しています（ログインが必要）</p><dl class="kv"><dt>サービス</dt><dd><span class="tag ok">稼働中</span></dd></dl></div>
+          <div class="panel"><div class="panelhead"><span>このセッション</span></div><dl class="kv"><dt>アカウント</dt><dd>DESKTOP\rt</dd><dt>wslc セッション</dt><dd><code>wslc-cli-rt</code></dd><dt>権限</dt><dd><span class="tag">通常</span></dd></dl></div>
+          <div class="panel"><div class="panelhead"><span>このソフトについて</span></div><p class="muted sm">TsuminiWin 0.2.0 / MIT ・ <a href="#">第三者ライセンス表記</a></p></div>
+        </div>
+      </div>
     </section>
   </main>
 </div>

@@ -1,5 +1,6 @@
 //! TsuminiWin の REST / WebSocket API（設計書 8・10 章）。
 
+pub mod autostart;
 mod handlers;
 mod http;
 mod jobs;
@@ -88,6 +89,10 @@ pub struct ApiConfig {
     /// リソース使用量の収集間隔と保持点数（既定 10 秒 × 360 点 = 1 時間）
     pub metrics_interval: Duration,
     pub metrics_capacity: usize,
+    /// コンテナの自動起動に失敗したときの再試行の間隔（回数 = 要素数）
+    pub autostart_retry: Vec<Duration>,
+    /// 自動起動がいつ行われるか（設定画面の説明）。`None` はこの起動方法では自動では行わない
+    pub autostart_when: Option<String>,
 }
 impl Default for ApiConfig {
     fn default() -> Self {
@@ -103,6 +108,8 @@ impl Default for ApiConfig {
             stop_timeout_sec: 10,
             metrics_interval: Duration::from_secs(10),
             metrics_capacity: 360,
+            autostart_retry: vec![Duration::from_secs(10), Duration::from_secs(30)],
+            autostart_when: None,
         }
     }
 }
@@ -134,6 +141,7 @@ pub struct AppState {
     pub ip_lockout: session::Lockout,
     pub jobs: JobStore,
     pub metrics: metrics::MetricsStore,
+    pub autostart: autostart::AutostartState,
     pub assets: Option<Arc<dyn StaticAssets>>,
     pub service: Option<Arc<dyn ServiceControl>>,
     /// 単体モードの起動トークン。`/launch?k=<token>` でログイン不要の画面セッションを作る（ローカルの他ユーザーには推測できない値）
@@ -169,6 +177,7 @@ impl AppState {
             ip_lockout: session::Lockout::new(cfg.lockout_threshold * 4, cfg.lockout_duration),
             jobs: JobStore::default(),
             metrics: Default::default(),
+            autostart: Default::default(),
             cfg,
             auth,
             exec,
@@ -215,6 +224,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/jobs/{id}", delete(h::job_cancel))
         .route("/jobs/{id}/stream", get(ws::job_stream))
         .route("/events", get(ws::events))
+        .route("/autostart", get(h::autostart_get).put(h::autostart_put))
+        .route("/autostart/run", post(h::autostart_run))
         .route("/settings/user", get(h::settings_get).put(h::settings_put))
         .route("/settings/wslc", get(h::settings_wslc_unsupported).put(h::settings_wslc_unsupported))
         .route("/service/status", get(h::service_status))

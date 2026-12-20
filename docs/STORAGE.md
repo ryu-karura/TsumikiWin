@@ -27,7 +27,7 @@ TsuminiWin が起動時に作るファイルの場所と中身。実装は `crat
 <ルート>\
   config.toml                         設定（無ければ既定値で動く。自動では作らない）
   data\
-    tsuminiwin.db                     データベース
+    tsuminiwin.db                     データベース（ユーザー別設定、コンテナの自動起動の対象と順番、ジョブ履歴）
     tls\cert.pem, key.pem             自己署名証明書（サービスのみ。config で別の証明書を指定しなければ初回に生成）
   logs\
     app\<名前>.YYYY-MM-DD.log         アプリログ
@@ -118,6 +118,10 @@ allow_admin_mode = true
 [log]
 level = "info"
 retain_days = 14
+
+[autostart]                    # コンテナの自動起動（対象は画面の「設定」でユーザーごとに選ぶ）
+enabled = true                 # false で、サービス起動時・サインイン時・アプリ起動時の自動起動をしない
+retry_sec = [10, 30]           # 失敗したときの再試行の間隔（秒）。回数は要素数（10 個まで、各 600 秒以下）
 ```
 
 `[wslc] list_timeout_sec` と `long_job_timeout_min` は読み込むが、現在は使っていない（コマンドごとの既定のタイムアウトを使う）。
