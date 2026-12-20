@@ -491,13 +491,14 @@ async fn console_records_own_commands_only() {
     let a = app();
     let (sid, csrf) = login(&a, "rt", false).await;
     assert_eq!(call(&a, "GET", "/api/console", Some(&sid), None, None).await.body["entries"], json!([]));
-    call(&a, "GET", "/api/containers?all=true", Some(&sid), None, None).await;
+    call(&a, "GET", "/api/containers?all=true&screen=containers", Some(&sid), None, None).await;
     call(&a, "POST", "/api/containers/actions", Some(&sid), Some(&csrf), Some(json!({"action": "start", "ids": ["bad1"]}))).await;
     let c = call(&a, "GET", "/api/console", Some(&sid), None, None).await;
     let e = c.body["entries"].as_array().unwrap();
     assert_eq!(e.len(), 2, "{e:?}");
     assert_eq!((e[0]["kind"].as_str(), e[0]["outcome"].as_str()), (Some("query"), Some("success")));
     assert!(e[0]["command"].as_str().unwrap().starts_with("wslc container list"));
+    assert_eq!((e[0]["screen"].as_str(), e[1]["screen"].as_str()), (Some("containers"), Some("")));
     assert_eq!((e[1]["kind"].as_str(), e[1]["outcome"].as_str()), (Some("action"), Some("failure")));
     assert!(e[1]["output"].as_str().unwrap().contains("bad1"));
     // 差分取得

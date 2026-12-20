@@ -22,6 +22,22 @@ pub enum Page {
     Settings,
 }
 
+impl Page {
+    /// 画面名（API の `X-TSW-Screen`。コンソールの表示名は `console::screen_label`）
+    pub fn screen(self) -> &'static str {
+        match self {
+            Page::Home => "home",
+            Page::Containers => "containers",
+            Page::Images => "images",
+            Page::Volumes => "volumes",
+            Page::Networks => "networks",
+            Page::Jobs => "jobs",
+            Page::Service => "service",
+            Page::Settings => "settings",
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct User {
     pub account: String,
@@ -103,6 +119,7 @@ fn Login(on_ok: impl Fn(User) + 'static + Copy + Send + Sync) -> impl IntoView {
 #[component]
 fn Shell(user: User, on_logout: impl Fn() + 'static + Copy + Send + Sync) -> impl IntoView {
     let page = RwSignal::new(Page::Home);
+    api::set_screen(Page::Home.screen());
     let console_open = console::open_signal();
     let healthy = RwSignal::new(None::<bool>);
     let version = RwSignal::new(String::new());
@@ -121,9 +138,14 @@ fn Shell(user: User, on_logout: impl Fn() + 'static + Copy + Send + Sync) -> imp
         });
     };
     check();
-    let _ = set_interval_with_handle(check, std::time::Duration::from_secs(30));
+    pages::every(std::time::Duration::from_secs(30), check);
+    // 画面を切り替える。先に画面名を設定し、その画面が出す要求に付ける（コンソールのタブを画面ごとに分ける）
+    let go = move |p: Page| {
+        api::set_screen(p.screen());
+        page.set(p);
+    };
     let nav = move |p: Page, icon: &'static str, label: &'static str| {
-        view! { <a class="navitem" class:on=move || page.get() == p on:click=move |_| page.set(p)><i>{icon}</i><span>{label}</span></a> }
+        view! { <a class="navitem" class:on=move || page.get() == p on:click=move |_| go(p)><i>{icon}</i><span>{label}</span></a> }
     };
     let title = move || match page.get() {
         Page::Home => "ホーム",
@@ -185,7 +207,7 @@ fn Shell(user: User, on_logout: impl Fn() + 'static + Copy + Send + Sync) -> imp
                         Page::Networks => view! { <pages::Resources kind="networks" title="ネットワーク" /> }.into_any(),
                         Page::Jobs => view! { <pages::Jobs /> }.into_any(),
                         Page::Service => view! { <pages::Service elevated=elevated /> }.into_any(),
-                        Page::Settings => view! { <pages::Settings account=set_acct.clone() session=set_sess.clone() elevated=elevated on_open_service=move || page.set(Page::Service) /> }.into_any(),
+                        Page::Settings => view! { <pages::Settings account=set_acct.clone() session=set_sess.clone() elevated=elevated on_open_service=move || go(Page::Service) /> }.into_any(),
                     }}
                 </main>
                 <console::Console open=console_open />

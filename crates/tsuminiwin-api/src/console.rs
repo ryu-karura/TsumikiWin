@@ -13,6 +13,24 @@ use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 use wslc_runner::{CommandKind, CommandResult, WslcCommand};
 
+tokio::task_local! {
+    /// 要求を出した画面（`X-TSW-Screen` ヘッダー、WebSocket は `?screen=`）。`http::guard` が要求ごとに設定する
+    pub static SCREEN: String;
+}
+
+/// 画面名として受け付ける形（英小文字・数字・`-`、20 文字まで）。それ以外は空にする。
+pub fn sanitize_screen(s: &str) -> String {
+    if !s.is_empty() && s.len() <= 20 && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') {
+        s.to_string()
+    } else {
+        String::new()
+    }
+}
+
+fn current_screen() -> String {
+    SCREEN.try_with(|s| s.clone()).unwrap_or_default()
+}
+
 /// 1 ユーザーあたりの保持件数
 pub const CAPACITY: usize = 300;
 /// 1 件あたりの出力の保持文字数
@@ -36,6 +54,10 @@ pub struct Entry {
     /// 標準出力と標準エラー（先頭だけ）
     pub output: String,
     pub truncated: bool,
+    /// 要求を出した画面（`containers` など）。画面は同じ画面のタブだけを再利用する。自動起動は `autostart`
+    pub screen: String,
+    /// ジョブ（pull・build など）の ID。画面は実行中の出力を `/api/jobs/<id>/stream` で受け取る
+    pub job_id: Option<String>,
 }
 
 #[derive(Default)]
@@ -85,6 +107,11 @@ fn join_output(stdout: &str, stderr: &str) -> String {
 impl ConsoleStore {
     /// 実行開始を記録して番号を返す（終わったら `finish` で結果を入れる）。
     pub fn begin(&self, key: &str, kind: &'static str, cmd: &WslcCommand) -> u64 {
+        self.begin_job(key, kind, cmd, None)
+    }
+
+    /// `begin` と同じ。ジョブの ID を添える。
+    pub fn begin_job(&self, key: &str, kind: &'static str, cmd: &WslcCommand, job_id: Option<String>) -> u64 {
         let seq = self.next.fetch_add(1, Ordering::Relaxed) + 1;
         let e = Entry {
             id: seq,
@@ -97,6 +124,8 @@ impl ConsoleStore {
             ms: 0,
             output: String::new(),
             truncated: false,
+            screen: if kind == "autostart" { "autostart".into() } else { current_screen() },
+            job_id,
         };
         let mut m = self.map.lock().unwrap();
         let q = m.entry(key.to_string()).or_default();
@@ -177,6 +206,19 @@ mod tests {
         assert_eq!(c.since("u", 0).len(), CAPACITY);
         c.clear("u");
         assert!(c.since("u", 0).is_empty());
+    }
+
+    #[tokio::test]
+    async fn screen_comes_from_request_scope() {
+        let c = ConsoleStore::default();
+        let cmd = wslc_commands::container_list(true);
+        SCREEN.scope("containers".into(), async { c.begin("u", "query", &cmd) }).await;
+        c.begin("u", "query", &cmd);
+        c.begin("u", "autostart", &cmd);
+        let v = c.since("u", 0);
+        assert_eq!(v.iter().map(|e| e.screen.as_str()).collect::<Vec<_>>(), ["containers", "", "autostart"]);
+        assert_eq!(sanitize_screen("images"), "images");
+        assert_eq!(sanitize_screen("Bad<script>"), "");
     }
 
     #[test]

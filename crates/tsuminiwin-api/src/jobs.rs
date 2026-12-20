@@ -123,7 +123,7 @@ pub fn start(state: &Arc<AppState>, s: &Arc<Session>, kind: &str, title: &str, c
         },
     );
     let ckey = crate::console::key_of(s);
-    let cseq = state.console.begin(&ckey, "job", &cmd);
+    let cseq = state.console.begin_job(&ckey, "job", &cmd, Some(id.clone()));
     let t0 = std::time::Instant::now();
     let (state2, s2, id2, kind2, title2) = (state.clone(), s.clone(), id.clone(), kind.to_string(), title.to_string());
     tokio::spawn(async move {

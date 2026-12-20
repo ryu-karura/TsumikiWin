@@ -7,6 +7,13 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::time::Duration;
 
+/// 一定間隔で `f` を呼ぶ。呼び出したコンポーネントが破棄されたら止める（破棄済みのシグナルに触れないため）。
+pub fn every(interval: Duration, f: impl Fn() + 'static) {
+    if let Ok(h) = set_interval_with_handle(f, interval) {
+        on_cleanup(move || h.clear());
+    }
+}
+
 /// 結果メッセージ表示用。
 #[derive(Clone, Default, PartialEq)]
 struct Notice {
@@ -42,7 +49,7 @@ fn use_list(path: &'static str) -> (RwSignal<Vec<Value>>, RwSignal<String>, RwSi
             }
         });
     });
-    let _ = set_interval_with_handle(move || bump.update(|b| *b += 1), Duration::from_secs(10));
+    every(Duration::from_secs(10), move || bump.update(|b| *b += 1));
     (rows, error, bump)
 }
 
@@ -62,7 +69,7 @@ fn use_metrics() -> RwSignal<Vec<Value>> {
             }
         });
     });
-    let _ = set_interval_with_handle(move || bump.update(|b| *b += 1), Duration::from_secs(10));
+    every(Duration::from_secs(10), move || bump.update(|b| *b += 1));
     samples
 }
 
@@ -505,7 +512,7 @@ pub fn Jobs() -> impl IntoView {
             }
         });
     });
-    let _ = set_interval_with_handle(move || bump.update(|b| *b += 1), Duration::from_secs(3));
+    every(Duration::from_secs(3), move || bump.update(|b| *b += 1));
     let list = move |key: &'static str| data.get()[key].as_array().cloned().unwrap_or_default();
     view! {
         <div class="heading"><div><h1>"ジョブ・操作ログ"</h1></div></div>
@@ -659,15 +666,12 @@ pub fn Settings(
             }
         });
     });
-    let _ = set_interval_with_handle(
-        move || {
-            bump.update(|b| *b += 1);
-            if auto.data.with(|d| d["running"] == true) {
-                auto.bump.update(|b| *b += 1);
-            }
-        },
-        Duration::from_secs(3),
-    );
+    every(Duration::from_secs(3), move || {
+        bump.update(|b| *b += 1);
+        if auto.data.with(|d| d["running"] == true) {
+            auto.bump.update(|b| *b += 1);
+        }
+    });
     let mode = move || status.get()["mode"].as_str().unwrap_or("").to_string();
     let flag = move |k: &'static str| status.get()[k].as_bool().unwrap_or(false);
     let run_now = move |_| {
@@ -876,7 +880,7 @@ pub fn Service(elevated: bool) -> impl IntoView {
             }
         });
     });
-    let _ = set_interval_with_handle(move || bump.update(|b| *b += 1), Duration::from_secs(3));
+    every(Duration::from_secs(3), move || bump.update(|b| *b += 1));
     let text = move |k: &'static str| status.with(|s| s[k].as_str().unwrap_or("").to_string());
     let flag = move |k: &'static str| status.with(|s| s[k].as_bool().unwrap_or(false));
     let mode = move || text("mode");

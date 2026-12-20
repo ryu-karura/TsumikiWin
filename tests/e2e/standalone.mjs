@@ -83,18 +83,40 @@ await step("コンテナ一覧に起動方法が出て、手動に戻せる", as
   assert.deepEqual((await r.json()).containers, ["web"]);
 });
 
-await step("コンソールを開くと、操作で実行した wslc コマンドと結果が出る", async () => {
+await step("コンソールを開くと、実行ごとのタブにコマンドと結果が出る", async () => {
   await page.click("#console-toggle");
   await page.waitForSelector("#console");
   await page.click("a.navitem:has-text('コンテナ')");
   await page.locator("tbody tr", { hasText: "db" }).locator("td.act button").first().click();
-  await page.waitForFunction(() => [...document.querySelectorAll("#console .cl-cmd")].some((e) => e.textContent.includes("wslc container start")), null, { timeout: 10000 });
-  assert.match(await page.locator("#console .cl-entry.ok").last().innerText(), /成功/);
-  // 既定では一覧取得は出さない。チェックで出す
-  const queries = page.locator("#console .cl-entry", { has: page.locator(".cl-kind", { hasText: /^取得$/ }) });
-  assert.equal(await queries.count(), 0);
-  await page.check("#console-all");
-  await queries.first().waitFor();
+  await page.waitForSelector("#console .cl-tab[data-id] .cl-tab-main:has-text('コンテナ · container start')", { timeout: 10000 });
+  await page.waitForFunction(() => document.querySelector("#console-detail .cl-status")?.textContent.includes("成功"));
+  assert.match(await page.locator("#console-detail .cl-cmd").innerText(), /wslc container start bbbb2222/);
+});
+
+await step("並行実行は別のタブ、同じ画面の終わったタブは再利用する", async () => {
+  // 偽 wslc は引数に hang を含むと終わらない＝実行中のまま
+  const csrf = await page.evaluate(async () => (await (await fetch("/api/auth/me")).json()).csrf_token);
+  page.evaluate((t) => fetch("/api/containers/actions", { method: "POST", headers: { "content-type": "application/json", "x-csrf-token": t, "x-tsw-screen": "containers" }, body: JSON.stringify({ action: "start", ids: ["hang"] }) }).then(() => {}, () => {}), csrf).catch(() => {});
+  await page.waitForSelector("#console .cl-tab.run", { timeout: 10000 });
+  const tabs = () => page.locator("#console .cl-tab[data-id]").count();
+  // 実行中の hang のタブ＋前の db のタブ（終わっていたので hang に再利用された）
+  assert.equal(await tabs(), 1);
+  await page.locator("tbody tr", { hasText: "web" }).locator("td.act button").nth(1).click(); // 再起動
+  await page.waitForSelector("#console .cl-tab-main:has-text('container restart')", { timeout: 10000 });
+  assert.equal(await tabs(), 2, "実行中のタブには混ぜない");
+  assert.equal(await page.locator("#console .cl-tab.run").count(), 1);
+  // 同じ画面の次の実行は、終わった restart のタブを再利用する
+  await page.locator("tbody tr", { hasText: "db" }).locator("td.act button").first().click();
+  await page.waitForSelector("#console .cl-tab-main:has-text('container start bbbb2222')", { timeout: 10000 });
+  assert.equal(await tabs(), 2);
+  // 別の画面の実行は新しいタブ
+  await page.click("a.navitem:has-text('ボリューム')");
+  await page.evaluate((t) => fetch("/api/volumes/prune", { method: "POST", headers: { "content-type": "application/json", "x-csrf-token": t, "x-tsw-screen": "volumes" }, body: "{}" }), csrf);
+  await page.waitForSelector("#console .cl-tab-main:has-text('ボリューム · volume prune')", { timeout: 10000 });
+  assert.equal(await tabs(), 3);
+  // 一覧タブには全部が 1 行ずつ
+  await page.click("#console-tab-list");
+  assert.ok((await page.locator("#console .cl-row").count()) >= 4);
 });
 
 await step("コンソールの表示は再読み込み後も保たれ、閉じられる", async () => {
@@ -117,7 +139,7 @@ await step("狭い画面でも設定ページが横にはみ出さない", async
 });
 
 await step("ページ内の JavaScript エラーがない", async () => {
-  assert.deepEqual(pageErrors, []);
+  assert.deepEqual(pageErrors, [], pageErrors.join("\n"));
 });
 
 await browser.close();
