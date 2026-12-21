@@ -11,6 +11,7 @@ pub struct ExportRecord {
     pub path: String,
     /// 書き出した対象（イメージ参照・ボリューム名）
     pub target: String,
+    /// UNIX ミリ秒。同じパスの記録の新旧も、これで見分ける
     pub created_at: i64,
 }
 
@@ -109,9 +110,13 @@ impl Store {
             .map(|it| it.flatten().collect())
             .unwrap_or_default()
     }
-    pub fn remove_export(&self, sid: &str, kind: &str, path: &str) -> rusqlite::Result<()> {
+    /// 読み取ったときの記録のままなら消す。その後に同じパスへ再エクスポートされた記録は残す。
+    pub fn remove_export(&self, sid: &str, kind: &str, r: &ExportRecord) -> rusqlite::Result<()> {
         let c = self.db.lock().unwrap();
-        c.execute("DELETE FROM export_history WHERE sid = ?1 AND kind = ?2 AND path = ?3", params![sid, kind, path])?;
+        c.execute(
+            "DELETE FROM export_history WHERE sid = ?1 AND kind = ?2 AND path = ?3 AND created_at = ?4",
+            params![sid, kind, r.path, r.created_at],
+        )?;
         Ok(())
     }
 
@@ -191,5 +196,18 @@ mod tests {
         s.add_job("a", &r).unwrap();
         assert_eq!(s.jobs("a", 10).len(), 1);
         assert!(s.jobs("b", 10).is_empty());
+    }
+
+    #[test]
+    fn stale_export_record_does_not_delete_newer_one() {
+        let s = Store::memory().unwrap();
+        let old = ExportRecord { path: "/a.tar".into(), target: "data".into(), created_at: 1 };
+        s.add_export("a", "volume", &old).unwrap();
+        s.add_export("a", "volume", &ExportRecord { created_at: 2, ..old.clone() }).unwrap();
+        s.remove_export("a", "volume", &old).unwrap();
+        let now = s.exports("a", "volume");
+        assert_eq!(now.len(), 1);
+        s.remove_export("a", "volume", &now[0]).unwrap();
+        assert!(s.exports("a", "volume").is_empty());
     }
 }

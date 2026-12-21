@@ -523,7 +523,7 @@ pub async fn exports_list(State(state): St, Authed(s): Authed, Query(q): Query<E
     let mut list = Vec::new();
     for r in state.store.exports(&s.user.sid, kind) {
         if is_gone(r.path.clone()).await {
-            forget_export(&state, &s, kind, &r.path);
+            forget_export(&state, &s, kind, &r);
         } else {
             list.push(r);
         }
@@ -531,8 +531,8 @@ pub async fn exports_list(State(state): St, Authed(s): Authed, Query(q): Query<E
     Ok(Json(list).into_response())
 }
 
-fn forget_export(state: &AppState, s: &Session, kind: &str, path: &str) {
-    if let Err(e) = state.store.remove_export(&s.user.sid, kind, path) {
+fn forget_export(state: &AppState, s: &Session, kind: &str, record: &ExportRecord) {
+    if let Err(e) = state.store.remove_export(&s.user.sid, kind, record) {
         tracing::warn!("エクスポート履歴の削除に失敗: {e}");
     }
 }
@@ -540,9 +540,11 @@ fn forget_export(state: &AppState, s: &Session, kind: &str, path: &str) {
 /// 覚えているファイルが無ければ、履歴から消してエラーにする（覚えていないパスは調べず wslc に任せる）。
 async fn require_present(state: &AppState, s: &Session, kind: ExportKind, path: &str) -> R<()> {
     let kind = kind.as_str();
-    if state.store.exports(&s.user.sid, kind).iter().any(|r| r.path == path) && is_gone(path.to_string()).await {
-        forget_export(state, s, kind, path);
-        return Err(ApiError::new(StatusCode::NOT_FOUND, "ファイルがありません。履歴から削除しました。別のファイルを選んでください"));
+    if let Some(r) = state.store.exports(&s.user.sid, kind).into_iter().find(|r| r.path == path) {
+        if is_gone(r.path.clone()).await {
+            forget_export(state, s, kind, &r);
+            return Err(ApiError::new(StatusCode::NOT_FOUND, "ファイルがありません。履歴から削除しました。別のファイルを選んでください"));
+        }
     }
     Ok(())
 }
@@ -554,7 +556,7 @@ fn export_job(state: &Arc<AppState>, s: &Arc<Session>, kind: ExportKind, target:
     let (st, sid) = (state.clone(), s.user.sid.clone());
     let mut record = ExportRecord { path: path.into(), target: target.into(), created_at: 0 };
     job_response(jobs::start_then(state, s, &action, target, cmd, move || {
-        record.created_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+        record.created_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
         if let Err(e) = st.store.add_export(&sid, kind.as_str(), &record) {
             tracing::warn!("エクスポート履歴の保存に失敗: {e}");
         }

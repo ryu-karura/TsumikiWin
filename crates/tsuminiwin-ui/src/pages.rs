@@ -491,7 +491,7 @@ fn ImportDialog(kind: &'static str, on_close: impl Fn() + 'static + Copy + Send 
                     <option value="">{move || if history.get().is_empty() { "履歴はありません" } else { "選んでください" }}</option>
                     {move || history.get().into_iter().map(|h| {
                         let p = h["path"].as_str().unwrap_or("").to_string();
-                        let label = format!("{}（{}・{}）", p, h["target"].as_str().unwrap_or(""), fmt_unix(h["created_at"].as_u64().unwrap_or(0)));
+                        let label = format!("{}（{}・{}）", p, h["target"].as_str().unwrap_or(""), fmt_unix(h["created_at"].as_u64().unwrap_or(0) / 1000));
                         view! { <option value=p>{label}</option> }
                     }).collect_view()}
                 </select></label>
