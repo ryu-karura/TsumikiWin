@@ -3,6 +3,7 @@
 use crate::http::{cookie_value, set_cookie, set_named_cookie, ApiError, Authed, LAUNCH_COOKIE};
 use crate::jobs;
 use crate::session::Session;
+use crate::store::ExportRecord;
 use crate::{AppState, AuditEvent};
 use axum::extract::{ConnectInfo, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
@@ -477,6 +478,147 @@ fn yes() -> bool {
 }
 pub async fn networks_connect(State(state): St, Authed(s): Authed, Json(b): Json<ConnectBody>) -> R {
     mutate(&state, &s, "network connect", &b.network, c::network_connect(&b.network, &b.container, b.connect)?).await
+}
+
+// ---------- エクスポート・インポート ----------
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ExportKind {
+    Image,
+    Volume,
+}
+
+impl ExportKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            ExportKind::Image => "image",
+            ExportKind::Volume => "volume",
+        }
+    }
+}
+
+/// ファイルが「無い」と言い切れるとき true。ドライブや共有そのものが見えないとき（USB を外した、
+/// サービスから見えないネットワークドライブなど）は false にして、履歴を残す。
+async fn is_gone(path: String) -> bool {
+    tokio::task::spawn_blocking(move || {
+        let p = std::path::Path::new(&path);
+        match std::fs::metadata(p) {
+            Ok(m) => !m.is_file(),
+            Err(e) => e.kind() == std::io::ErrorKind::NotFound && p.ancestors().last().is_some_and(|root| root.exists()),
+        }
+    })
+    .await
+    .unwrap_or(false)
+}
+
+#[derive(Deserialize)]
+pub struct ExportsQuery {
+    kind: ExportKind,
+}
+
+/// 覚えているエクスポート先。ファイルが無くなったものは、ここで履歴から削除する。
+pub async fn exports_list(State(state): St, Authed(s): Authed, Query(q): Query<ExportsQuery>) -> R {
+    let kind = q.kind.as_str();
+    let mut list = Vec::new();
+    for r in state.store.exports(&s.user.sid, kind) {
+        if is_gone(r.path.clone()).await {
+            forget_export(&state, &s, kind, &r.path);
+        } else {
+            list.push(r);
+        }
+    }
+    Ok(Json(list).into_response())
+}
+
+fn forget_export(state: &AppState, s: &Session, kind: &str, path: &str) {
+    if let Err(e) = state.store.remove_export(&s.user.sid, kind, path) {
+        tracing::warn!("エクスポート履歴の削除に失敗: {e}");
+    }
+}
+
+/// 覚えているファイルが無ければ、履歴から消してエラーにする（覚えていないパスは調べず wslc に任せる）。
+async fn require_present(state: &AppState, s: &Session, kind: ExportKind, path: &str) -> R<()> {
+    let kind = kind.as_str();
+    if state.store.exports(&s.user.sid, kind).iter().any(|r| r.path == path) && is_gone(path.to_string()).await {
+        forget_export(state, s, kind, path);
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "ファイルがありません。履歴から削除しました。別のファイルを選んでください"));
+    }
+    Ok(())
+}
+
+/// エクスポートのジョブ。成功したら保存先を覚える。
+fn export_job(state: &Arc<AppState>, s: &Arc<Session>, kind: ExportKind, target: &str, path: &str, cmd: WslcCommand) -> Response {
+    let action = format!("{} export", kind.as_str());
+    audit(state, s, &action, target, "accepted");
+    let (st, sid) = (state.clone(), s.user.sid.clone());
+    let mut record = ExportRecord { path: path.into(), target: target.into(), created_at: 0 };
+    job_response(jobs::start_then(state, s, &action, target, cmd, move || {
+        record.created_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+        if let Err(e) = st.store.add_export(&sid, kind.as_str(), &record) {
+            tracing::warn!("エクスポート履歴の保存に失敗: {e}");
+        }
+    }))
+}
+
+#[derive(Deserialize)]
+pub struct ImageExportBody {
+    #[serde(rename = "ref")]
+    reference: String,
+    path: String,
+}
+pub async fn images_export(State(state): St, Authed(s): Authed, Json(b): Json<ImageExportBody>) -> R {
+    c::check_file_path("出力先", &b.path)?;
+    let cmd = c::image_save(std::slice::from_ref(&b.reference), &b.path)?;
+    Ok(export_job(&state, &s, ExportKind::Image, &b.reference, &b.path, cmd))
+}
+
+#[derive(Deserialize)]
+pub struct ImageImportBody {
+    path: String,
+}
+pub async fn images_import(State(state): St, Authed(s): Authed, Json(b): Json<ImageImportBody>) -> R {
+    c::check_file_path("入力元", &b.path)?;
+    let cmd = c::image_load(&b.path)?;
+    require_present(&state, &s, ExportKind::Image, &b.path).await?;
+    audit(&state, &s, "image import", &b.path, "accepted");
+    Ok(job_response(jobs::start(&state, &s, "image import", &b.path, cmd)))
+}
+
+#[derive(Deserialize)]
+pub struct VolumeFileBody {
+    name: String,
+    path: String,
+    /// 補助コンテナのイメージ（空なら既定）
+    #[serde(default)]
+    image: String,
+}
+impl VolumeFileBody {
+    fn helper(&self) -> &str {
+        match self.image.trim() {
+            "" => c::HELPER_IMAGE,
+            i => i,
+        }
+    }
+}
+pub async fn volumes_export(State(state): St, Authed(s): Authed, Json(b): Json<VolumeFileBody>) -> R {
+    let cmd = c::volume_export(&b.name, &b.path, b.helper())?;
+    Ok(export_job(&state, &s, ExportKind::Volume, &b.name, &b.path, cmd))
+}
+pub async fn volumes_import(State(state): St, Authed(s): Authed, Json(b): Json<VolumeFileBody>) -> R {
+    let cmd = c::volume_import(&b.name, &b.path, b.helper())?;
+    require_present(&state, &s, ExportKind::Volume, &b.path).await?;
+    // 取り込み先を用意する。同名があって失敗した場合は、そのボリュームに展開する
+    let created = exec(&state, &s, c::volume_create(&b.name)?).await?;
+    if !created.outcome.is_ok() {
+        let list = exec(&state, &s, c::volume_list()).await?;
+        let exists = parse_list::<NamedResource>(&list.stdout).is_ok_and(|v| v.iter().any(|x| x.name == b.name));
+        if !exists {
+            return Ok(op_response(&created, None));
+        }
+    }
+    audit(&state, &s, "volume import", &b.name, "accepted");
+    Ok(job_response(jobs::start(&state, &s, "volume import", &b.name, cmd)))
 }
 
 // ---------- レジストリ ----------

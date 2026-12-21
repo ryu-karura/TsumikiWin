@@ -27,7 +27,7 @@ TsuminiWin が起動時に作るファイルの場所と中身。実装は `crat
 <ルート>\
   config.toml                         設定（無ければ既定値で動く。自動では作らない）
   data\
-    tsuminiwin.db                     データベース（ユーザー別設定、コンテナの自動起動の対象と順番、ジョブ履歴）
+    tsuminiwin.db                     データベース（ユーザー別設定、コンテナの自動起動の対象と順番、ジョブ履歴、エクスポート先の履歴）
     tls\cert.pem, key.pem             自己署名証明書（サービスのみ。config で別の証明書を指定しなければ初回に生成）
   logs\
     app\<名前>.YYYY-MM-DD.log         アプリログ

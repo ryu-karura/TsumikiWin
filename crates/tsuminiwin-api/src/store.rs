@@ -5,6 +5,15 @@ use serde::Serialize;
 use std::path::Path;
 use std::sync::Mutex;
 
+/// エクスポートしたファイル 1 件。
+#[derive(Debug, Clone, Serialize)]
+pub struct ExportRecord {
+    pub path: String,
+    /// 書き出した対象（イメージ参照・ボリューム名）
+    pub target: String,
+    pub created_at: i64,
+}
+
 pub struct Store {
     db: Mutex<Connection>,
 }
@@ -30,6 +39,9 @@ CREATE TABLE IF NOT EXISTS job_history (
 CREATE INDEX IF NOT EXISTS job_history_sid ON job_history (sid, finished_at DESC);
 CREATE TABLE IF NOT EXISTS container_autostart (
   sid TEXT NOT NULL, name TEXT NOT NULL, position INTEGER NOT NULL, PRIMARY KEY (sid, name));
+CREATE TABLE IF NOT EXISTS export_history (
+  sid TEXT NOT NULL, kind TEXT NOT NULL, path TEXT NOT NULL, target TEXT NOT NULL, created_at INTEGER NOT NULL,
+  PRIMARY KEY (sid, kind, path));
 ";
 
 impl Store {
@@ -74,6 +86,33 @@ impl Store {
             tx.execute("INSERT OR IGNORE INTO container_autostart (sid, name, position) VALUES (?1, ?2, ?3)", params![sid, n, i as i64])?;
         }
         tx.commit()
+    }
+
+    /// 同じパスへの再エクスポートは上書き。
+    pub fn add_export(&self, sid: &str, kind: &str, r: &ExportRecord) -> rusqlite::Result<()> {
+        let c = self.db.lock().unwrap();
+        c.execute(
+            "INSERT OR REPLACE INTO export_history (sid, kind, path, target, created_at) VALUES (?1,?2,?3,?4,?5)",
+            params![sid, kind, r.path, r.target, r.created_at],
+        )?;
+        Ok(())
+    }
+    /// 新しい順。
+    pub fn exports(&self, sid: &str, kind: &str) -> Vec<ExportRecord> {
+        let c = self.db.lock().unwrap();
+        let Ok(mut st) =
+            c.prepare("SELECT path, target, created_at FROM export_history WHERE sid = ?1 AND kind = ?2 ORDER BY created_at DESC, path")
+        else {
+            return vec![];
+        };
+        st.query_map(params![sid, kind], |r| Ok(ExportRecord { path: r.get(0)?, target: r.get(1)?, created_at: r.get(2)? }))
+            .map(|it| it.flatten().collect())
+            .unwrap_or_default()
+    }
+    pub fn remove_export(&self, sid: &str, kind: &str, path: &str) -> rusqlite::Result<()> {
+        let c = self.db.lock().unwrap();
+        c.execute("DELETE FROM export_history WHERE sid = ?1 AND kind = ?2 AND path = ?3", params![sid, kind, path])?;
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]

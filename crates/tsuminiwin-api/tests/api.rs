@@ -549,3 +549,55 @@ async fn console_records_own_commands_only() {
     assert_eq!(call(&a, "DELETE", "/api/console", Some(&sid), Some(&csrf), None).await.status, StatusCode::OK);
     assert_eq!(call(&a, "GET", "/api/console", Some(&sid), None, None).await.body["entries"], json!([]));
 }
+
+/// ジョブが終わるまで待つ。
+async fn wait_job(a: &axum::Router, sid: &str, id: &str) {
+    for _ in 0..200 {
+        let r = call(a, "GET", "/api/jobs", Some(sid), None, None).await;
+        if r.body["running"].as_array().unwrap().iter().any(|j| j["id"] == id && j["state"] != "running") {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("ジョブが終わりません");
+}
+
+#[tokio::test]
+async fn export_is_remembered_and_forgotten_when_file_is_gone() {
+    let a = app();
+    let (sid, csrf) = login(&a, "rt", false).await;
+    let dir = std::env::temp_dir().join(format!("tsw-export-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (kind, url, key, target) in [("image", "/api/images", "ref", "nginx:latest"), ("volume", "/api/volumes", "name", "data")] {
+        let file = dir.join(format!("{kind}.tar"));
+        std::fs::write(&file, b"x").unwrap();
+        let path = file.to_str().unwrap();
+        let body = json!({ key: target, "path": path });
+        let r = call(&a, "POST", &format!("{url}/export"), Some(&sid), Some(&csrf), Some(body.clone())).await;
+        assert_eq!(r.status, StatusCode::ACCEPTED, "{:?}", r.body);
+        wait_job(&a, &sid, r.body["job_id"].as_str().unwrap()).await;
+
+        let list = format!("/api/exports?kind={kind}");
+        let h = call(&a, "GET", &list, Some(&sid), None, None).await;
+        assert_eq!(h.body[0]["path"], path);
+        assert_eq!(h.body[0]["target"], target);
+        let r = call(&a, "POST", &format!("{url}/import"), Some(&sid), Some(&csrf), Some(body.clone())).await;
+        assert_eq!(r.status, StatusCode::ACCEPTED, "{:?}", r.body);
+
+        std::fs::remove_file(&file).unwrap();
+        let r = call(&a, "POST", &format!("{url}/import"), Some(&sid), Some(&csrf), Some(body)).await;
+        assert_eq!(r.status, StatusCode::NOT_FOUND, "{:?}", r.body);
+        assert_eq!(call(&a, "GET", &list, Some(&sid), None, None).await.body, json!([]));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn failed_export_is_not_remembered() {
+    let a = app();
+    let (sid, csrf) = login(&a, "rt", false).await;
+    let body = json!({ "ref": "bad", "path": "/tmp/bad.tar" });
+    let r = call(&a, "POST", "/api/images/export", Some(&sid), Some(&csrf), Some(body)).await;
+    wait_job(&a, &sid, r.body["job_id"].as_str().unwrap()).await;
+    assert_eq!(call(&a, "GET", "/api/exports?kind=image", Some(&sid), None, None).await.body, json!([]));
+}

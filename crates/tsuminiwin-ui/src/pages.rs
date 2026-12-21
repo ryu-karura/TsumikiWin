@@ -378,11 +378,146 @@ fn LogsDialog(id: String, on_close: impl Fn() + 'static + Copy + Send + Sync) ->
     }
 }
 
+/// エクスポート先の入力。
+#[component]
+fn ExportDialog(
+    kind: &'static str,
+    target: String,
+    on_close: impl Fn() + 'static + Copy + Send + Sync,
+    notice: RwSignal<Option<Notice>>,
+) -> impl IntoView {
+    let volume = kind == "volume";
+    let path = RwSignal::new(String::new());
+    let image = RwSignal::new(String::new());
+    let err = RwSignal::new(String::new());
+    let title = format!("{target} をエクスポート");
+    let run = move |_| {
+        let p = path.get_untracked().trim().to_string();
+        let (url, body) = if volume {
+            ("/volumes/export", json!({ "name": target, "path": p, "image": image.get_untracked() }))
+        } else {
+            ("/images/export", json!({ "ref": target, "path": p }))
+        };
+        spawn_local(async move {
+            let r = call("POST", url, Some(body)).await;
+            if r.status == 202 {
+                notice
+                    .set(Some(Notice {
+                        ok: true, text: "エクスポートを開始しました。結果は「ジョブ・操作ログ」で確認できます。".into()
+                    }));
+                on_close();
+            } else {
+                err.set(r.message());
+            }
+        });
+    };
+    view! {
+        <div class="dialog-bg"><div class="dialog">
+            <h2>{title}</h2>
+            <label>"保存先のファイル（このPCの絶対パス。同名のファイルは上書き）"
+                <input id="export-path" placeholder="C:\\Users\\you\\Documents\\backup.tar" on:input=move |e| path.set(event_target_value(&e)) /></label>
+            {volume.then(|| view! {
+                <label>"補助コンテナのイメージ（tar が入っているもの。空なら alpine:latest）"
+                    <input on:input=move |e| image.set(event_target_value(&e)) /></label>
+            })}
+            <Show when=move || !err.get().is_empty()><div class="msg ng">{move || err.get()}</div></Show>
+            <div class="bar"><span class="spacer"></span>
+                <button on:click=move |_| on_close()>"キャンセル"</button>
+                <button class="primary" disabled=move || path.get().trim().is_empty() on:click=run>"エクスポート"</button></div>
+        </div></div>
+    }
+}
+
+/// インポート。エクスポート履歴から選ぶか、パスを入力する。
+#[component]
+fn ImportDialog(kind: &'static str, on_close: impl Fn() + 'static + Copy + Send + Sync, notice: RwSignal<Option<Notice>>) -> impl IntoView {
+    let volume = kind == "volume";
+    let history = RwSignal::new(Vec::<Value>::new());
+    let path = RwSignal::new(String::new());
+    let name = RwSignal::new(String::new());
+    let image = RwSignal::new(String::new());
+    let err = RwSignal::new(String::new());
+    let load = move || {
+        spawn_local(async move {
+            let r = call("GET", &format!("/exports?kind={kind}"), None).await;
+            if r.status == 200 {
+                history.set(r.body.as_array().cloned().unwrap_or_default());
+            } else {
+                err.set(r.message());
+            }
+        });
+    };
+    load();
+    let pick = move |e| {
+        let p = event_target_value(&e);
+        if let Some(h) = history.get_untracked().iter().find(|h| h["path"].as_str() == Some(p.as_str())) {
+            name.set(h["target"].as_str().unwrap_or("").to_string());
+        }
+        path.set(p);
+    };
+    let run = move |_| {
+        let p = path.get_untracked().trim().to_string();
+        let (url, body) = if volume {
+            let n = name.get_untracked().trim().to_string();
+            if !confirm(&format!("ボリューム {n} に展開します。同名のボリュームがあれば、同名のファイルは上書きされます。よろしいですか？"))
+            {
+                return;
+            }
+            ("/volumes/import", json!({ "name": n, "path": p, "image": image.get_untracked() }))
+        } else {
+            ("/images/import", json!({ "path": p }))
+        };
+        spawn_local(async move {
+            let r = call("POST", url, Some(body)).await;
+            if r.status == 202 {
+                notice.set(Some(Notice {
+                    ok: true, text: "インポートを開始しました。結果は「ジョブ・操作ログ」で確認できます。".into()
+                }));
+                on_close();
+            } else {
+                err.set(r.message());
+                if r.status == 404 {
+                    path.set(String::new());
+                    load();
+                }
+            }
+        });
+    };
+    view! {
+        <div class="dialog-bg"><div class="dialog">
+            <h2>{if volume { "ボリュームをインポート" } else { "イメージをインポート" }}</h2>
+            <label>"エクスポート履歴から選ぶ"
+                <select id="import-history" prop:value=move || path.get() on:change=pick>
+                    <option value="">{move || if history.get().is_empty() { "履歴はありません" } else { "選んでください" }}</option>
+                    {move || history.get().into_iter().map(|h| {
+                        let p = h["path"].as_str().unwrap_or("").to_string();
+                        let label = format!("{}（{}・{}）", p, h["target"].as_str().unwrap_or(""), fmt_unix(h["created_at"].as_u64().unwrap_or(0)));
+                        view! { <option value=p>{label}</option> }
+                    }).collect_view()}
+                </select></label>
+            <label>"ファイル（このPCの絶対パス）"
+                <input id="import-path" prop:value=move || path.get() on:input=move |e| path.set(event_target_value(&e)) /></label>
+            {volume.then(|| view! {
+                <label>"取り込み先のボリューム名（無ければ作成）"
+                    <input id="import-name" prop:value=move || name.get() on:input=move |e| name.set(event_target_value(&e)) /></label>
+                <label>"補助コンテナのイメージ（tar が入っているもの。空なら alpine:latest）"
+                    <input on:input=move |e| image.set(event_target_value(&e)) /></label>
+            })}
+            <Show when=move || !err.get().is_empty()><div class="msg ng">{move || err.get()}</div></Show>
+            <div class="bar"><span class="spacer"></span>
+                <button on:click=move |_| on_close()>"キャンセル"</button>
+                <button class="primary" disabled=move || path.get().trim().is_empty() || (volume && name.get().trim().is_empty()) on:click=run>"インポート"</button></div>
+        </div></div>
+    }
+}
+
 #[component]
 pub fn Images() -> impl IntoView {
     let (rows, error, bump) = use_list("/images");
     let notice = RwSignal::new(None::<Notice>);
     let pull_ref = RwSignal::new(String::new());
+    let export_of = RwSignal::new(None::<String>);
+    let importing = RwSignal::new(false);
     let delete = move |reference: String| {
         if !confirm(&format!("イメージ {reference} を削除します。よろしいですか？")) {
             return;
@@ -424,6 +559,7 @@ pub fn Images() -> impl IntoView {
             <input placeholder="Pull するイメージ（例: nginx:latest）" size="34" on:input=move |e| pull_ref.set(event_target_value(&e)) />
             <button class="primary" disabled=move || pull_ref.get().is_empty() on:click=pull>"Pull"</button>
             <span class="spacer"></span>
+            <button on:click=move |_| importing.set(true)>"インポート"</button>
             <button on:click=prune>"クリーンアップ"</button>
         </div>
         <table>
@@ -433,19 +569,25 @@ pub fn Images() -> impl IntoView {
                     {
                         let reference = r["reference"].as_str().unwrap_or("").to_string();
                         let state = if r["dangling"] == true { "dangling" } else if r["in_use"] == true { "使用中" } else { "未使用" };
-                        let rf = reference.clone();
+                        let (rf, rf2) = (reference.clone(), reference.clone());
+                        let dangling = r["dangling"] == true;
                         view! { <tr>
                             <td>{reference}</td>
                             <td class="muted">{r["summary"]["ID"].as_str().unwrap_or("").chars().take(19).collect::<String>()}</td>
                             <td>{r["summary"]["Size"].as_str().unwrap_or("").to_string()}</td>
                             <td>{r["summary"]["CreatedSince"].as_str().unwrap_or("").to_string()}</td>
                             <td><span class="badge">{state}</span></td>
-                            <td class="act"><button class="danger" on:click=move |_| delete(rf.clone())>"削除"</button></td>
+                            <td class="act">
+                                <button disabled=dangling on:click=move |_| export_of.set(Some(rf2.clone()))>"エクスポート"</button>
+                                <button class="danger" on:click=move |_| delete(rf.clone())>"削除"</button>
+                            </td>
                         </tr> }
                     }
                 </For>
             </tbody>
         </table>
+        {move || export_of.get().map(|t| view! { <ExportDialog kind="image" target=t on_close=move || export_of.set(None) notice=notice /> })}
+        <Show when=move || importing.get()><ImportDialog kind="image" on_close=move || importing.set(false) notice=notice /></Show>
     }
 }
 
@@ -456,6 +598,9 @@ pub fn Resources(kind: &'static str, title: &'static str) -> impl IntoView {
     let (rows, error, bump) = use_list(path);
     let notice = RwSignal::new(None::<Notice>);
     let new_name = RwSignal::new(String::new());
+    let volume = kind == "volumes";
+    let export_of = RwSignal::new(None::<String>);
+    let importing = RwSignal::new(false);
     let create = move |_| {
         let n = new_name.get_untracked();
         spawn_local(async move {
@@ -481,6 +626,7 @@ pub fn Resources(kind: &'static str, title: &'static str) -> impl IntoView {
         <div class="bar">
             <input placeholder="新しい名前（英数字と _.-）" on:input=move |e| new_name.set(event_target_value(&e)) />
             <button class="primary" disabled=move || new_name.get().is_empty() on:click=create>"作成"</button>
+            {volume.then(|| view! { <span class="spacer"></span><button on:click=move |_| importing.set(true)>"インポート"</button> })}
         </div>
         <table>
             <thead><tr><th>"名前"</th><th>"ドライバ"</th><th></th></tr></thead>
@@ -488,13 +634,18 @@ pub fn Resources(kind: &'static str, title: &'static str) -> impl IntoView {
                 <For each=move || rows.get() key=|r| r["Name"].as_str().unwrap_or("").to_string() let(r)>
                     {
                         let n = r["Name"].as_str().unwrap_or("").to_string();
-                        let n2 = n.clone();
+                        let (n2, n3) = (n.clone(), n.clone());
                         view! { <tr><td>{n}</td><td>{r["Driver"].as_str().unwrap_or("").to_string()}</td>
-                            <td class="act"><button class="danger" on:click=move |_| delete(n2.clone())>"削除"</button></td></tr> }
+                            <td class="act">
+                                {volume.then(|| view! { <button on:click=move |_| export_of.set(Some(n3.clone()))>"エクスポート"</button>" " })}
+                                <button class="danger" on:click=move |_| delete(n2.clone())>"削除"</button>
+                            </td></tr> }
                     }
                 </For>
             </tbody>
         </table>
+        {move || export_of.get().map(|t| view! { <ExportDialog kind="volume" target=t on_close=move || export_of.set(None) notice=notice /> })}
+        <Show when=move || importing.get()><ImportDialog kind="volume" on_close=move || importing.set(false) notice=notice /></Show>
     }
 }
 
