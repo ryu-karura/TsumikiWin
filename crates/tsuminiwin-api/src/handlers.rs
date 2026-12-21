@@ -1,6 +1,6 @@
 //! REST ハンドラ。操作系は終了コードで成否を判定し、共通レスポンス（設計書 10 章）で返す。
 
-use crate::http::{set_cookie, ApiError, Authed};
+use crate::http::{cookie_value, set_cookie, set_named_cookie, ApiError, Authed, LAUNCH_COOKIE};
 use crate::jobs;
 use crate::session::Session;
 use crate::{AppState, AuditEvent};
@@ -114,6 +114,12 @@ pub struct LoginBody {
 }
 
 pub async fn login(State(state): St, parts: axum::http::request::Parts, Json(b): Json<LoginBody>) -> R {
+    if !state.cfg.other_user {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "別のユーザーで接続するには、サービスの登録が必要です。現在のユーザーで接続してください",
+        ));
+    }
     let ip_key =
         format!("ip:{}", parts.extensions.get::<ConnectInfo<SocketAddr>>().map(|a| a.0.ip().to_string()).unwrap_or_else(|| "local".into()));
     let user_key = format!("user:{}", b.account.trim().to_lowercase());
@@ -138,20 +144,7 @@ pub async fn login(State(state): St, parts: axum::http::request::Parts, Json(b):
         Ok(user) => {
             state.user_lockout.success(&user_key);
             state.ip_lockout.success(&ip_key);
-            state.sessions.reap();
-            let s = state.sessions.create(user);
-            crate::metrics::ensure_collector(&state, &s);
-            state.audit.record(AuditEvent {
-                event_id: 1000,
-                user: s.user.account.clone(),
-                action: "login".into(),
-                target: s.user.wslc_session.clone(),
-                result: "success".into(),
-            });
-            let body = json!({ "ok": true, "csrf_token": s.csrf, "user": user_json(&s) });
-            let mut res = Json(body).into_response();
-            res.headers_mut().insert(header::SET_COOKIE, set_cookie(&state, &s.id, state.cfg.absolute_timeout.as_secs() as i64));
-            Ok(res)
+            Ok(open_session(&state, user, "login"))
         }
         Err(e) => {
             state.user_lockout.fail(&user_key);
@@ -170,6 +163,86 @@ pub async fn login(State(state): St, parts: axum::http::request::Parts, Json(b):
             };
             // 内部エラーの詳細は返さない
             let msg = if matches!(e, AuthError::Other(_)) { "認証処理に失敗しました".to_string() } else { e.to_string() };
+            Err(ApiError::new(code, msg))
+        }
+    }
+}
+
+/// 認証できた本人の画面セッションを作り、Cookie と CSRF トークンを返す。
+fn open_session(state: &std::sync::Arc<AppState>, user: winauth::UserContext, action: &str) -> Response {
+    state.sessions.reap();
+    let s = state.sessions.create(user);
+    crate::metrics::ensure_collector(state, &s);
+    state.audit.record(AuditEvent {
+        event_id: 1000,
+        user: s.user.account.clone(),
+        action: action.into(),
+        target: s.user.wslc_session.clone(),
+        result: "success".into(),
+    });
+    let body = json!({ "ok": true, "csrf_token": s.csrf, "user": user_json(&s) });
+    let mut res = Json(body).into_response();
+    res.headers_mut().insert(header::SET_COOKIE, set_cookie(state, &s.id, state.cfg.absolute_timeout.as_secs() as i64));
+    res
+}
+
+/// ループバックの接続元アドレス。それ以外（LAN からの接続など）は `None`。
+fn loopback_peer(parts: &axum::http::request::Parts) -> Option<SocketAddr> {
+    parts.extensions.get::<ConnectInfo<SocketAddr>>().map(|a| a.0).filter(|a| a.ip().to_canonical().is_loopback())
+}
+
+/// 単体モードで、起動トークン付き URL を開いた画面かどうか。
+fn launched(state: &AppState, parts: &axum::http::request::Parts) -> bool {
+    match (state.launch_token.as_deref(), cookie_value(parts, LAUNCH_COOKIE)) {
+        (Some(t), Some(c)) => crate::session::ct_eq(t, &c),
+        _ => false,
+    }
+}
+
+/// ログイン画面で選べる接続方法（認証前に呼ぶ。利用者の情報は返さない）。
+pub async fn login_options(State(state): St, parts: axum::http::request::Parts) -> Json<Value> {
+    let current = match state.launch_token {
+        Some(_) => launched(&state, &parts),
+        None => state.local_user.is_some() && loopback_peer(&parts).is_some(),
+    };
+    Json(json!({ "current_user": current, "other_user": state.cfg.other_user, "admin_mode": state.cfg.allow_admin_mode }))
+}
+
+/// 現在のユーザーで接続（ユーザー名・パスワードなし）。管理者モードにはならない。
+pub async fn login_current(State(state): St, parts: axum::http::request::Parts) -> R {
+    // 独自ヘッダーを要求し、別オリジンのページからの送信はプリフライトで止める
+    if !parts.headers.contains_key("x-tsw-connect") {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "接続の要求が正しくありません"));
+    }
+    let result = if state.launch_token.is_some() {
+        if launched(&state, &parts) {
+            Ok(winauth::current_user())
+        } else {
+            Err(AuthError::NotAllowed)
+        }
+    } else {
+        match (&state.local_user, loopback_peer(&parts)) {
+            (Some(l), Some(peer)) => l.logon(peer).await,
+            _ => Err(AuthError::NotAllowed),
+        }
+    };
+    match result {
+        Ok(user) => Ok(open_session(&state, user, "connect current user")),
+        Err(e) => {
+            state.audit.record(AuditEvent {
+                event_id: 1001,
+                user: "".into(),
+                action: "connect current user".into(),
+                target: "".into(),
+                result: e.to_string(),
+            });
+            let (code, msg) = match e {
+                AuthError::NotAllowed => (
+                    StatusCode::FORBIDDEN,
+                    "現在のユーザーでは接続できません。利用を許可されたアカウントか確かめるか、ユーザー名とパスワードで接続してください",
+                ),
+                _ => (StatusCode::INTERNAL_SERVER_ERROR, "現在のユーザーを確認できません。ユーザー名とパスワードで接続してください"),
+            };
             Err(ApiError::new(code, msg))
         }
     }
@@ -557,7 +630,7 @@ pub struct LaunchQuery {
     k: String,
 }
 
-/// 単体モードの入口。起動トークンが合えばログイン不要で画面セッションを作り、`/` へ移す。
+/// 単体モードの入口。起動トークンが合えば、その画面に「現在のユーザーで接続」を許す Cookie を渡して `/` へ移す。
 pub async fn launch(State(state): St, axum::extract::Query(q): axum::extract::Query<LaunchQuery>) -> Response {
     let Some(tok) = state.launch_token.as_deref() else { return StatusCode::NOT_FOUND.into_response() };
     if !crate::session::ct_eq(tok, &q.k) {
@@ -570,19 +643,9 @@ pub async fn launch(State(state): St, axum::extract::Query(q): axum::extract::Qu
         });
         return StatusCode::FORBIDDEN.into_response();
     }
-    state.sessions.reap();
-    let s = state.sessions.create(winauth::current_user());
-    crate::metrics::ensure_collector(&state, &s);
-    state.audit.record(AuditEvent {
-        event_id: 1000,
-        user: s.user.account.clone(),
-        action: "launch".into(),
-        target: s.user.wslc_session.clone(),
-        result: "success".into(),
-    });
     let mut res = StatusCode::SEE_OTHER.into_response();
     res.headers_mut().insert(header::LOCATION, "/".parse().unwrap());
-    res.headers_mut().insert(header::SET_COOKIE, set_cookie(&state, &s.id, state.cfg.absolute_timeout.as_secs() as i64));
+    res.headers_mut().insert(header::SET_COOKIE, set_named_cookie(&state, LAUNCH_COOKIE, tok, state.cfg.absolute_timeout.as_secs() as i64));
     res
 }
 

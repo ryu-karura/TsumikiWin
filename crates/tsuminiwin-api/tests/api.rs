@@ -350,27 +350,65 @@ fn standalone_app() -> axum::Router {
         None,
         Some(Arc::new(FakeService::default())),
         Some("secret-launch-token".into()),
+        None,
     );
     router(st)
 }
 
+/// 「現在のユーザーで接続」を呼ぶ。`cookie` は `name=value`。
+async fn connect_current(app: &axum::Router, cookie: Option<&str>, header_on: bool) -> Resp {
+    let mut b = Request::builder().method("POST").uri("/api/auth/current").header(header::HOST, "localhost:47800");
+    if let Some(c) = cookie {
+        b = b.header(header::COOKIE, c);
+    }
+    if header_on {
+        b = b.header("x-tsw-connect", "1");
+    }
+    let res = app.clone().oneshot(b.body(Body::empty()).unwrap()).await.unwrap();
+    let (status, headers) = (res.status(), res.headers().clone());
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    Resp { status, headers, body: serde_json::from_slice(&bytes).unwrap_or(Value::Null) }
+}
+
+fn first_cookie(r: &Resp) -> String {
+    r.headers.get(header::SET_COOKIE).unwrap().to_str().unwrap().split(';').next().unwrap().to_string()
+}
+
+/// 単体モード：起動 URL を開いて「現在のユーザーで接続」し、sid を返す。
+async fn connect_standalone(app: &axum::Router) -> String {
+    let launch = first_cookie(&call(app, "GET", "/launch?k=secret-launch-token", None, None, None).await);
+    let r = connect_current(app, Some(&launch), true).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    first_cookie(&r).trim_start_matches("tsw_sid=").to_string()
+}
+
 #[tokio::test]
-async fn launch_token_creates_session_without_login() {
+async fn standalone_shows_login_and_connects_current_user_only() {
     let a = standalone_app();
-    // トークンなし／誤りは入れない
+    // トークンなし／誤りは接続できない
     assert_eq!(call(&a, "GET", "/launch?k=wrong", None, None, None).await.status, StatusCode::FORBIDDEN);
-    assert_eq!(call(&a, "GET", "/api/containers", None, None, None).await.status, StatusCode::UNAUTHORIZED);
-    // 正しいトークン：303 で / へ、Cookie 発行
+    assert_eq!(connect_current(&a, None, true).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(connect_current(&a, Some("tsw_launch=wrong"), true).await.status, StatusCode::FORBIDDEN);
+    // 正しいトークン：303 で / へ。この時点ではまだセッションを作らない
     let r = call(&a, "GET", "/launch?k=secret-launch-token", None, None, None).await;
     assert_eq!(r.status, StatusCode::SEE_OTHER);
     assert_eq!(r.headers.get(header::LOCATION).unwrap(), "/");
     let sc = r.headers.get(header::SET_COOKIE).unwrap().to_str().unwrap().to_string();
-    assert!(sc.contains("HttpOnly") && sc.contains("SameSite=Strict"), "{sc}");
-    let sid = sc.split(';').next().unwrap().trim_start_matches("tsw_sid=").to_string();
-    let me = call(&a, "GET", "/api/auth/me", Some(&sid), None, None).await;
-    assert_eq!(me.status, StatusCode::OK);
-    assert!(me.body["csrf_token"].as_str().unwrap().len() > 20);
+    assert!(sc.starts_with("tsw_launch=") && sc.contains("HttpOnly") && sc.contains("SameSite=Strict"), "{sc}");
+    // 独自ヘッダーなしは拒否
+    let launch = first_cookie(&r);
+    assert_eq!(connect_current(&a, Some(&launch), false).await.status, StatusCode::FORBIDDEN);
+    let sid = connect_standalone(&a).await;
     assert_eq!(call(&a, "GET", "/api/containers", Some(&sid), None, None).await.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn other_user_can_be_disabled() {
+    let a = app_with(ApiConfig { secure_cookie: false, other_user: false, ..Default::default() });
+    let o = call(&a, "GET", "/api/auth/options", None, None, None).await;
+    assert_eq!((o.body["current_user"].as_bool(), o.body["other_user"].as_bool()), (Some(false), Some(false)));
+    let r = call(&a, "POST", "/api/auth/login", None, None, Some(json!({"account":"x","password":"dev"}))).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
 }
 
 #[tokio::test]
@@ -382,9 +420,7 @@ async fn launch_is_disabled_without_token() {
 #[tokio::test]
 async fn service_status_and_register() {
     let a = standalone_app();
-    let r = call(&a, "GET", "/launch?k=secret-launch-token", None, None, None).await;
-    let sid =
-        r.headers.get(header::SET_COOKIE).unwrap().to_str().unwrap().split(';').next().unwrap().trim_start_matches("tsw_sid=").to_string();
+    let sid = connect_standalone(&a).await;
     let csrf = call(&a, "GET", "/api/auth/me", Some(&sid), None, None).await.body["csrf_token"].as_str().unwrap().to_string();
     let st = call(&a, "GET", "/api/service/status", Some(&sid), None, None).await;
     assert_eq!((st.body["mode"].as_str(), st.body["can_register"].as_bool()), (Some("standalone"), Some(true)));
@@ -470,6 +506,7 @@ async fn service_mode_requires_admin_session_for_control() {
         Arc::new(TracingAudit),
         None,
         Some(Arc::new(svc)),
+        None,
         None,
     );
     let a = router(st);

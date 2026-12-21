@@ -125,6 +125,11 @@ pub async fn run(
     let store = Arc::new(Store::open(&paths.db()).context("データベースを開けません")?);
     let mut api_cfg = cfg.api_config();
     api_cfg.secure_cookie = true;
+    if o.no_auth {
+        api_cfg.other_user = false;
+        api_cfg.allow_admin_mode = false;
+    }
+    let local_user = local_user(&cfg, &o)?;
     api_cfg.autostart_when = autostart_when(&cfg, &o).map(String::from);
     let state = AppState::new_with(
         api_cfg,
@@ -135,6 +140,7 @@ pub async fn run(
         Some(Arc::new(assets::Embedded)),
         Some(Arc::new(service_ctl::Control { standalone: false })),
         None,
+        local_user,
     );
     let app = router(state.clone());
 
@@ -268,20 +274,18 @@ fn check_no_auth(o: &Options, cfg: &Config) -> Result<()> {
     Ok(())
 }
 
-/// 認証なし（開発用）。ログイン画面のアカウントが現在のユーザーと一致するときだけ通す。
+/// 認証なし（開発用）。パスワード認証は受け付けず、「現在のユーザーで接続」だけを通す。
 /// 実行は現在のプロセスのユーザー（`StdSpawner`）で、別のアカウント・昇格（管理者モード）は使わない。
 struct LocalOnlyAuth;
 impl tsuminiwin_api::DynAuth for LocalOnlyAuth {
-    fn logon(&self, req: winauth::LogonRequest) -> tsuminiwin_api::BoxFuture<'_, Result<winauth::UserContext, winauth::AuthError>> {
-        Box::pin(async move {
-            if req.admin_mode {
-                return Err(winauth::AuthError::NotAllowed);
-            }
-            let (user, _) = winauth::split_account(&req.account);
+    fn logon(&self, _req: winauth::LogonRequest) -> tsuminiwin_api::BoxFuture<'_, Result<winauth::UserContext, winauth::AuthError>> {
+        Box::pin(async { Err(winauth::AuthError::NotAllowed) })
+    }
+}
+impl tsuminiwin_api::LocalUser for LocalOnlyAuth {
+    fn logon(&self, _peer: SocketAddr) -> tsuminiwin_api::BoxFuture<'_, Result<winauth::UserContext, winauth::AuthError>> {
+        Box::pin(async {
             let me = standalone_user();
-            if !user.is_empty() && !user.eq_ignore_ascii_case(&me) {
-                return Err(winauth::AuthError::NotAllowed);
-            }
             Ok(winauth::UserContext::new(
                 format!("noauth-{me}"),
                 me.clone(),
@@ -293,6 +297,39 @@ impl tsuminiwin_api::DynAuth for LocalOnlyAuth {
             ))
         })
     }
+}
+
+/// サービス（LocalSystem）で、接続してきたプロセスの持ち主を特定する（`winauth::windows::peer_user`）。
+#[cfg(windows)]
+struct PeerUser {
+    port: u16,
+    group: String,
+}
+#[cfg(windows)]
+impl tsuminiwin_api::LocalUser for PeerUser {
+    fn logon(&self, peer: SocketAddr) -> tsuminiwin_api::BoxFuture<'_, Result<winauth::UserContext, winauth::AuthError>> {
+        let (port, group) = (self.port, self.group.clone());
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || winauth::windows::peer_user(peer, port, &group))
+                .await
+                .map_err(|e| winauth::AuthError::Other(e.to_string()))?
+                .inspect_err(|e| tracing::warn!("現在のユーザーでの接続を拒否しました: {e}"))
+        })
+    }
+}
+
+/// この起動方法の「現在のユーザーで接続」。`--console` の Windows 認証は、サービスのトークン取得ができないため使えない。
+fn local_user(cfg: &Config, o: &Options) -> Result<Option<Arc<dyn tsuminiwin_api::LocalUser>>> {
+    if o.no_auth {
+        return Ok(Some(Arc::new(LocalOnlyAuth)));
+    }
+    #[cfg(windows)]
+    if o.service {
+        let port = cfg.server.bind.parse::<SocketAddr>()?.port();
+        return Ok(Some(Arc::new(PeerUser { port, group: cfg.auth.allowed_group.clone() })));
+    }
+    let _ = cfg;
+    Ok(None)
 }
 
 /// 現在のユーザー名（Windows は `USERNAME`）。
@@ -344,22 +381,16 @@ pub mod winsvc;
 #[cfg(test)]
 mod no_auth_tests {
     use super::*;
-    use tsuminiwin_api::DynAuth;
     use zeroize::Zeroizing;
 
-    fn req(account: &str, admin: bool) -> winauth::LogonRequest {
-        winauth::LogonRequest { account: account.into(), password: Zeroizing::new(String::new()), admin_mode: admin }
-    }
-
     #[tokio::test]
-    async fn only_current_user_is_accepted_and_no_elevation() {
-        let me = standalone_user();
-        let ok = LocalOnlyAuth.logon(req(&me, false)).await.unwrap();
-        assert_eq!(ok.account, me);
+    async fn no_auth_connects_only_the_current_user_without_elevation() {
+        let ok = tsuminiwin_api::LocalUser::logon(&LocalOnlyAuth, "127.0.0.1:50000".parse().unwrap()).await.unwrap();
+        assert_eq!(ok.account, standalone_user());
         assert!(!ok.elevated);
-        assert!(LocalOnlyAuth.logon(req("", false)).await.is_ok());
-        assert!(matches!(LocalOnlyAuth.logon(req("someone-else", false)).await, Err(winauth::AuthError::NotAllowed)));
-        assert!(matches!(LocalOnlyAuth.logon(req(&me, true)).await, Err(winauth::AuthError::NotAllowed)));
+        let req = winauth::LogonRequest { account: standalone_user(), password: Zeroizing::new(String::new()), admin_mode: false };
+        let other = tsuminiwin_api::DynAuth::logon(&LocalOnlyAuth, req).await;
+        assert!(matches!(other, Err(winauth::AuthError::NotAllowed)));
     }
 
     #[test]

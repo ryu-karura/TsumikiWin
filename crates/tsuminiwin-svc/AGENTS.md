@@ -18,8 +18,9 @@
 ## 認証（`lib.rs`）
 
 - `build_backends`：Windows は `WindowsAuthenticator`、`--no-auth` は `LocalOnlyAuth`（`--dev-auth` は Linux 限定）
+- `local_user`：「現在のユーザーで接続」。サービスは `PeerUser`（`winauth::windows::peer_user`）、`--no-auth` は `LocalOnlyAuth`、単体モードは起動トークンの Cookie（`tsuminiwin-api`）
 - `check_no_auth`：`--no-auth` の起動条件（サービス・`--dev-auth` 併用・非ループバックで拒否）。条件を緩めない
-- `LocalOnlyAuth`：管理者モードを拒否し、別アカウントを拒否する。実行は `StdSpawner`（現在のユーザー）。`Identity.token` は 0
+- `LocalOnlyAuth`：パスワード認証を拒否し、現在のユーザー（非昇格）だけを返す。実行は `StdSpawner`。`Identity.token` は 0
 - 仕様は `docs/SPEC.md` 5 章
 - コンテナの自動起動（`spawn_autostart`）は本人のトークンだけで行う：サービスは `winauth::windows::session_user`（`WTSQueryUserToken`、許可グループ確認、非昇格）、単体・`--no-auth` は現在のユーザー。経路を変えたら `docs/SPEC.md` 5.3 節を直す
 

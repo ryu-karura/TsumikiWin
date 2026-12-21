@@ -100,6 +100,18 @@ pub async fn call(method: &str, path: &str, body: Option<Value>) -> Reply {
     }
 }
 
+/// 現在のユーザーで接続する（ユーザー名・パスワードなし）。サーバーは独自ヘッダーを要求する。
+pub async fn connect_current() -> Reply {
+    match Request::post("/api/auth/current").header("X-TSW-Connect", "1").send().await {
+        Ok(r) => {
+            let status = r.status();
+            let body = r.json::<Value>().await.unwrap_or(Value::Null);
+            Reply { status, body }
+        }
+        Err(e) => Reply { status: 0, body: serde_json::json!({ "error": format!("通信エラー: {e}") }) },
+    }
+}
+
 pub fn ws_url(path: &str) -> String {
     let loc = web_sys::window().unwrap().location();
     let proto = if loc.protocol().unwrap_or_default() == "https:" { "wss" } else { "ws" };
