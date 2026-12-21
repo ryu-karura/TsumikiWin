@@ -318,7 +318,7 @@ pub fn container_cp(src: &str, dst: &str) -> Result<WslcCommand, CommandError> {
 }
 
 /// コンテナ実行ダイアログ（SCR-12）の入力。
-#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct RunSpec {
     pub image: String,
@@ -490,6 +490,62 @@ pub fn image_build(spec: &BuildSpec) -> Result<WslcCommand, CommandError> {
     a.flag(spec.no_cache, "--no-cache").flag(spec.pull, "--pull");
     a.s("--").s(spec.context.as_str());
     Ok(WslcCommand::new(CommandKind::Job { build: true }, a.0))
+}
+
+// ---------- エクスポート先のパス・ボリュームの書き出しと取り込み ----------
+
+/// ボリュームの tar 化に使う補助コンテナの既定イメージ。
+pub const HELPER_IMAGE: &str = "alpine:latest";
+
+/// エクスポート先・インポート元のファイル。絶対パス（`C:\…`、`\\server\…`、`/…`）のファイル名まで指定する。
+pub fn check_file_path(field: &'static str, path: &str) -> Result<(), CommandError> {
+    check_free(field, path)?;
+    let b = path.as_bytes();
+    let drive = b.len() > 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/');
+    let absolute = drive || path.starts_with("\\\\") || path.starts_with('/');
+    if !absolute || path.ends_with(['\\', '/']) {
+        return Err(CommandError::Invalid { field, value: path.into() });
+    }
+    Ok(())
+}
+
+/// `--volume` に渡すため、フォルダとファイル名に分ける（フォルダに `:` があると区切りと区別できない）。
+fn split_file_path(field: &'static str, path: &str) -> Result<(String, String), CommandError> {
+    check_file_path(field, path)?;
+    let invalid = || CommandError::Invalid { field, value: path.into() };
+    let i = path.rfind(['\\', '/']).ok_or_else(invalid)?;
+    let (mut dir, file) = (path[..i].to_string(), path[i + 1..].to_string());
+    // ドライブ直下・ルート直下は区切りを残す
+    if dir.is_empty() || dir.ends_with(':') {
+        dir.push_str(&path[i..=i]);
+    }
+    if dir.char_indices().any(|(i, c)| c == ':' && i != 1) || file.contains(':') {
+        return Err(invalid());
+    }
+    Ok((dir, file))
+}
+
+/// ボリュームの中身を tar に書き出す。wslc に volume export はないため、補助コンテナで `tar` を実行する。
+/// 非 detach なので終了コードは `tar` のものになる。
+pub fn volume_export(name: &str, output: &str, image: &str) -> Result<WslcCommand, CommandError> {
+    check_name("ボリューム名", name)?;
+    check_ref("補助イメージ", image)?;
+    let (dir, file) = split_file_path("出力先", output)?;
+    let mut a = Args::of(&["container", "run", "--rm"]);
+    a.opt("--volume", &format!("{name}:/tsw-volume:ro")).opt("--volume", &format!("{dir}:/tsw-backup"));
+    a.s(image).s("tar").s("-cf").s(format!("/tsw-backup/{file}")).s("-C").s("/tsw-volume").s(".");
+    Ok(WslcCommand::new(CommandKind::Job { build: false }, a.0))
+}
+
+/// tar をボリュームに展開する（同名のファイルは上書き）。
+pub fn volume_import(name: &str, input: &str, image: &str) -> Result<WslcCommand, CommandError> {
+    check_name("ボリューム名", name)?;
+    check_ref("補助イメージ", image)?;
+    let (dir, file) = split_file_path("入力元", input)?;
+    let mut a = Args::of(&["container", "run", "--rm"]);
+    a.opt("--volume", &format!("{name}:/tsw-volume")).opt("--volume", &format!("{dir}:/tsw-backup:ro"));
+    a.s(image).s("tar").s("-xf").s(format!("/tsw-backup/{file}")).s("-C").s("/tsw-volume");
+    Ok(WslcCommand::new(CommandKind::Job { build: false }, a.0))
 }
 
 // ---------- ボリューム・ネットワーク ----------
@@ -760,5 +816,53 @@ mod tests {
         assert_eq!(strs(&network_connect("n", "c", false).unwrap()), ["network", "disconnect", "n", "c"]);
         assert!(volume_create("bad name").is_err());
         assert_eq!(strs(&container_cp("-x", "c:/y").unwrap())[..3], ["container", "cp", "--"]);
+    }
+
+    #[test]
+    fn volume_export_import_args() {
+        let e = volume_export("data", "C:\\backup\\data.tar", HELPER_IMAGE).unwrap();
+        assert_eq!(
+            e.args,
+            [
+                "container",
+                "run",
+                "--rm",
+                "--volume",
+                "data:/tsw-volume:ro",
+                "--volume",
+                "C:\\backup:/tsw-backup",
+                "alpine:latest",
+                "tar",
+                "-cf",
+                "/tsw-backup/data.tar",
+                "-C",
+                "/tsw-volume",
+                "."
+            ]
+        );
+        let i = volume_import("data", "C:\\data.tar", HELPER_IMAGE).unwrap();
+        assert_eq!(
+            i.args,
+            [
+                "container",
+                "run",
+                "--rm",
+                "--volume",
+                "data:/tsw-volume",
+                "--volume",
+                "C:\\:/tsw-backup:ro",
+                "alpine:latest",
+                "tar",
+                "-xf",
+                "/tsw-backup/data.tar",
+                "-C",
+                "/tsw-volume"
+            ]
+        );
+        for bad in ["", "data.tar", "-o", "C:\\backup\\", "/a:b/x.tar", "/x\n.tar"] {
+            assert!(volume_export("data", bad, HELPER_IMAGE).is_err(), "{bad}");
+        }
+        assert!(volume_export("/etc", "/x.tar", HELPER_IMAGE).is_err());
+        assert!(volume_export("data", "/x.tar", "-v").is_err());
     }
 }

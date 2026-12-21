@@ -6,6 +6,7 @@ mod handlers;
 mod http;
 mod jobs;
 mod metrics;
+mod recreate;
 pub mod session;
 pub mod store;
 mod ws;
@@ -303,6 +304,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/containers/actions", post(h::containers_actions))
         .route("/containers/prune", post(h::containers_prune))
         .route("/containers/{id}", get(h::container_inspect))
+        .route("/containers/{id}/recreate", get(h::container_recreate_spec))
+        .route("/templates", get(h::templates_get).put(h::templates_put).delete(h::templates_delete))
         .route("/containers/{id}/logs", get(ws::container_logs))
         .route("/containers/{id}/exec", get(ws::container_exec))
         .route("/images", get(h::images_list).delete(h::images_delete))
@@ -314,6 +317,11 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/images/tag", post(h::images_tag))
         .route("/volumes", get(h::volumes_list).post(h::volumes_create).delete(h::volumes_delete))
         .route("/volumes/prune", post(h::volumes_prune))
+        .route("/volumes/export", post(h::volumes_export))
+        .route("/volumes/import", post(h::volumes_import))
+        .route("/images/export", post(h::images_export))
+        .route("/images/import", post(h::images_import))
+        .route("/exports", get(h::exports_list))
         .route("/networks", get(h::networks_list).post(h::networks_create).delete(h::networks_delete))
         .route("/networks/prune", post(h::networks_prune))
         .route("/networks/connect", post(h::networks_connect))

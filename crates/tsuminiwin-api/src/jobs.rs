@@ -103,6 +103,18 @@ impl JobStore {
 
 /// ジョブを開始して ID を返す。
 pub fn start(state: &Arc<AppState>, s: &Arc<Session>, kind: &str, title: &str, cmd: WslcCommand) -> String {
+    start_then(state, s, kind, title, cmd, || {})
+}
+
+/// [`start`] と同じ。成功で終わったときだけ `on_success` を呼ぶ。
+pub fn start_then(
+    state: &Arc<AppState>,
+    s: &Arc<Session>,
+    kind: &str,
+    title: &str,
+    cmd: WslcCommand,
+    on_success: impl FnOnce() + Send + 'static,
+) -> String {
     let id = random_token()[..16].to_string();
     let (tx, _) = broadcast::channel(512);
     let (ctx, mut crx) = tokio::sync::watch::channel(false);
@@ -153,6 +165,9 @@ pub fn start(state: &Arc<AppState>, s: &Arc<Session>, kind: &str, title: &str, c
                 _ = crx.changed() => { stream.cancel(); final_state = JobState::Cancelled; break; }
                 _ = &mut deadline => { stream.cancel(); final_state = JobState::Timeout; break; }
             }
+        }
+        if final_state == JobState::Success {
+            on_success();
         }
         let log = {
             let mut m = state2.jobs.jobs.lock().unwrap();

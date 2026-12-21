@@ -3,6 +3,7 @@
 use crate::http::{cookie_value, set_cookie, set_named_cookie, ApiError, Authed, LAUNCH_COOKIE};
 use crate::jobs;
 use crate::session::Session;
+use crate::store::ExportRecord;
 use crate::{AppState, AuditEvent};
 use axum::extract::{ConnectInfo, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
@@ -309,11 +310,24 @@ pub async fn containers_stats(State(state): St, Authed(s): Authed) -> R {
 }
 
 pub async fn containers_run(State(state): St, Authed(s): Authed, Json(spec): Json<RunBody>) -> R {
+    // 置き換える場合も、先に新しい設定を検査する（不正な入力で元のコンテナを失わない）
     let cmd = c::container_run(&spec.spec, spec.create_only)?;
     let display = cmd.display();
+    if let Some(old) = spec.replace.as_deref() {
+        let remove = c::container_action(ContainerAction::Remove, &[old.to_string()], true, false, state.cfg.stop_timeout_sec)?;
+        let r = exec(&state, &s, remove).await?;
+        audit(&state, &s, "container replace", old, r.outcome.as_str());
+        if !r.outcome.is_ok() {
+            return Ok(op_response(&r, None));
+        }
+    }
     let r = exec(&state, &s, cmd).await?;
     audit(&state, &s, if spec.create_only { "container create" } else { "container run" }, &spec.spec.image, r.outcome.as_str());
-    Ok(op_response(&r, Some(json!({ "container_id": r.stdout.trim(), "command": display }))))
+    let mut data = json!({ "container_id": r.stdout.trim(), "command": display });
+    if spec.replace.is_some() && !r.outcome.is_ok() {
+        data["removed_original"] = json!(true);
+    }
+    Ok(op_response(&r, Some(data)))
 }
 
 #[derive(Deserialize)]
@@ -322,6 +336,68 @@ pub struct RunBody {
     spec: c::RunSpec,
     #[serde(default)]
     create_only: bool,
+    /// 作成の前に削除する元のコンテナ（作り直し）
+    #[serde(default)]
+    replace: Option<String>,
+}
+
+/// 作り直し用に、既存コンテナの設定を返す。
+pub async fn container_recreate_spec(State(state): St, Authed(s): Authed, axum::extract::Path(id): axum::extract::Path<String>) -> R {
+    let r = exec(&state, &s, c::container_inspect(&id)?).await?;
+    if !r.outcome.is_ok() {
+        return Ok(op_response(&r, None));
+    }
+    let list = parse_inspect(&r.stdout).map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, format!("wslc の出力を解析できません: {e}")))?;
+    let Some(v) = list.first() else { return Err(ApiError::new(StatusCode::NOT_FOUND, "コンテナがありません")) };
+    let (spec, notes) = crate::recreate::from_inspect(v);
+    Ok(Json(json!({ "spec": spec, "notes": notes })).into_response())
+}
+
+// ---------- 実行テンプレート ----------
+
+pub async fn templates_get(State(state): St, Authed(s): Authed) -> Json<Value> {
+    let list: Vec<Value> = state
+        .store
+        .templates(&s.user.sid)
+        .into_iter()
+        .filter_map(|(name, spec)| serde_json::from_str::<Value>(&spec).ok().map(|spec| json!({ "name": name, "spec": spec })))
+        .collect();
+    Json(json!(list))
+}
+
+#[derive(Deserialize)]
+pub struct TemplateBody {
+    name: String,
+    #[serde(default)]
+    spec: c::RunSpec,
+}
+
+fn internal(e: impl std::fmt::Display) -> ApiError {
+    ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
+}
+
+pub async fn templates_put(State(state): St, Authed(s): Authed, Json(b): Json<TemplateBody>) -> R {
+    let name = b.name.trim();
+    if name.is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control) {
+        return Err(ApiError::bad("テンプレート名は 1〜64 文字で指定してください"));
+    }
+    let text = serde_json::to_string(&b.spec).map_err(internal)?;
+    if text.len() > 64 * 1024 {
+        return Err(ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "テンプレートが大きすぎます"));
+    }
+    let known = state.store.templates(&s.user.sid);
+    if known.len() >= 100 && !known.iter().any(|(n, _)| n == name) {
+        return Err(ApiError::bad("テンプレートは 100 件までです"));
+    }
+    state.store.put_template(&s.user.sid, name, &text).map_err(internal)?;
+    audit(&state, &s, "template save", name, "success");
+    Ok(Json(json!({ "ok": true })).into_response())
+}
+
+pub async fn templates_delete(State(state): St, Authed(s): Authed, Json(b): Json<NameBody>) -> R {
+    state.store.remove_template(&s.user.sid, &b.name).map_err(internal)?;
+    audit(&state, &s, "template delete", &b.name, "success");
+    Ok(Json(json!({ "ok": true })).into_response())
 }
 
 pub async fn container_inspect(State(state): St, Authed(s): Authed, axum::extract::Path(id): axum::extract::Path<String>) -> R {
@@ -479,6 +555,149 @@ pub async fn networks_connect(State(state): St, Authed(s): Authed, Json(b): Json
     mutate(&state, &s, "network connect", &b.network, c::network_connect(&b.network, &b.container, b.connect)?).await
 }
 
+// ---------- エクスポート・インポート ----------
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ExportKind {
+    Image,
+    Volume,
+}
+
+impl ExportKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            ExportKind::Image => "image",
+            ExportKind::Volume => "volume",
+        }
+    }
+}
+
+/// ファイルが「無い」と言い切れるとき true。ドライブや共有そのものが見えないとき（USB を外した、
+/// サービスから見えないネットワークドライブなど）は false にして、履歴を残す。
+async fn is_gone(path: String) -> bool {
+    tokio::task::spawn_blocking(move || {
+        let p = std::path::Path::new(&path);
+        match std::fs::metadata(p) {
+            Ok(m) => !m.is_file(),
+            Err(e) => e.kind() == std::io::ErrorKind::NotFound && p.ancestors().last().is_some_and(|root| root.exists()),
+        }
+    })
+    .await
+    .unwrap_or(false)
+}
+
+#[derive(Deserialize)]
+pub struct ExportsQuery {
+    kind: ExportKind,
+}
+
+/// 覚えているエクスポート先。ファイルが無くなったものは、ここで履歴から削除する。
+pub async fn exports_list(State(state): St, Authed(s): Authed, Query(q): Query<ExportsQuery>) -> R {
+    let kind = q.kind.as_str();
+    let mut list = Vec::new();
+    for r in state.store.exports(&s.user.sid, kind) {
+        if is_gone(r.path.clone()).await {
+            forget_export(&state, &s, kind, &r);
+        } else {
+            list.push(r);
+        }
+    }
+    Ok(Json(list).into_response())
+}
+
+fn forget_export(state: &AppState, s: &Session, kind: &str, record: &ExportRecord) {
+    if let Err(e) = state.store.remove_export(&s.user.sid, kind, record) {
+        tracing::warn!("エクスポート履歴の削除に失敗: {e}");
+    }
+}
+
+/// 覚えているファイルが無ければ、履歴から消してエラーにする（覚えていないパスは調べず wslc に任せる）。
+async fn require_present(state: &AppState, s: &Session, kind: ExportKind, path: &str) -> R<()> {
+    let kind = kind.as_str();
+    if let Some(r) = state.store.exports(&s.user.sid, kind).into_iter().find(|r| r.path == path) {
+        if is_gone(r.path.clone()).await {
+            forget_export(state, s, kind, &r);
+            return Err(ApiError::new(StatusCode::NOT_FOUND, "ファイルがありません。履歴から削除しました。別のファイルを選んでください"));
+        }
+    }
+    Ok(())
+}
+
+/// エクスポートのジョブ。成功したら保存先を覚える。
+fn export_job(state: &Arc<AppState>, s: &Arc<Session>, kind: ExportKind, target: &str, path: &str, cmd: WslcCommand) -> Response {
+    let action = format!("{} export", kind.as_str());
+    audit(state, s, &action, target, "accepted");
+    let (st, sid) = (state.clone(), s.user.sid.clone());
+    let mut record = ExportRecord { path: path.into(), target: target.into(), created_at: 0 };
+    job_response(jobs::start_then(state, s, &action, target, cmd, move || {
+        record.created_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
+        if let Err(e) = st.store.add_export(&sid, kind.as_str(), &record) {
+            tracing::warn!("エクスポート履歴の保存に失敗: {e}");
+        }
+    }))
+}
+
+#[derive(Deserialize)]
+pub struct ImageExportBody {
+    #[serde(rename = "ref")]
+    reference: String,
+    path: String,
+}
+pub async fn images_export(State(state): St, Authed(s): Authed, Json(b): Json<ImageExportBody>) -> R {
+    c::check_file_path("出力先", &b.path)?;
+    let cmd = c::image_save(std::slice::from_ref(&b.reference), &b.path)?;
+    Ok(export_job(&state, &s, ExportKind::Image, &b.reference, &b.path, cmd))
+}
+
+#[derive(Deserialize)]
+pub struct ImageImportBody {
+    path: String,
+}
+pub async fn images_import(State(state): St, Authed(s): Authed, Json(b): Json<ImageImportBody>) -> R {
+    c::check_file_path("入力元", &b.path)?;
+    let cmd = c::image_load(&b.path)?;
+    require_present(&state, &s, ExportKind::Image, &b.path).await?;
+    audit(&state, &s, "image import", &b.path, "accepted");
+    Ok(job_response(jobs::start(&state, &s, "image import", &b.path, cmd)))
+}
+
+#[derive(Deserialize)]
+pub struct VolumeFileBody {
+    name: String,
+    path: String,
+    /// 補助コンテナのイメージ（空なら既定）
+    #[serde(default)]
+    image: String,
+}
+impl VolumeFileBody {
+    fn helper(&self) -> &str {
+        match self.image.trim() {
+            "" => c::HELPER_IMAGE,
+            i => i,
+        }
+    }
+}
+pub async fn volumes_export(State(state): St, Authed(s): Authed, Json(b): Json<VolumeFileBody>) -> R {
+    let cmd = c::volume_export(&b.name, &b.path, b.helper())?;
+    Ok(export_job(&state, &s, ExportKind::Volume, &b.name, &b.path, cmd))
+}
+pub async fn volumes_import(State(state): St, Authed(s): Authed, Json(b): Json<VolumeFileBody>) -> R {
+    let cmd = c::volume_import(&b.name, &b.path, b.helper())?;
+    require_present(&state, &s, ExportKind::Volume, &b.path).await?;
+    // 取り込み先を用意する。同名があって失敗した場合は、そのボリュームに展開する
+    let created = exec(&state, &s, c::volume_create(&b.name)?).await?;
+    if !created.outcome.is_ok() {
+        let list = exec(&state, &s, c::volume_list()).await?;
+        let exists = parse_list::<NamedResource>(&list.stdout).is_ok_and(|v| v.iter().any(|x| x.name == b.name));
+        if !exists {
+            return Ok(op_response(&created, None));
+        }
+    }
+    audit(&state, &s, "volume import", &b.name, "accepted");
+    Ok(job_response(jobs::start(&state, &s, "volume import", &b.name, cmd)))
+}
+
 // ---------- レジストリ ----------
 
 #[derive(Deserialize)]
@@ -562,6 +781,7 @@ fn require_normal(s: &Session) -> R<()> {
 pub async fn autostart_get(State(state): St, Authed(s): Authed) -> Json<Value> {
     Json(json!({
         "containers": state.store.autostart(&s.user.sid),
+        "delays": state.store.autostart_delays(&s.user.sid),
         "when": state.cfg.autostart_when,
         "available": !s.user.elevated,
         "running": state.autostart.is_running(&s.user.sid),
@@ -569,9 +789,14 @@ pub async fn autostart_get(State(state): St, Authed(s): Authed) -> Json<Value> {
     }))
 }
 
+const MAX_DELAY_SEC: u32 = 600;
+
 #[derive(Deserialize)]
 pub struct AutostartBody {
     containers: Vec<String>,
+    /// コンテナ名 → 起動前に待つ秒数。省略時は変更しない
+    #[serde(default)]
+    delays: Option<std::collections::HashMap<String, u32>>,
 }
 
 pub async fn autostart_put(State(state): St, Authed(s): Authed, Json(b): Json<AutostartBody>) -> R {
@@ -583,6 +808,12 @@ pub async fn autostart_put(State(state): St, Authed(s): Authed, Json(b): Json<Au
     // 引数インジェクション（`-` 始まり）・不正な文字はここで拒否する
     if !names.is_empty() {
         c::container_action(ContainerAction::Start, &names, false, false, 0)?;
+    }
+    if let Some(d) = &b.delays {
+        if d.len() > 500 || d.values().any(|&v| v > MAX_DELAY_SEC) {
+            return Err(ApiError::bad(format!("起動前の待ち時間は {MAX_DELAY_SEC} 秒以下です")));
+        }
+        state.store.set_autostart_delays(&s.user.sid, d).map_err(internal)?;
     }
     state.store.set_autostart(&s.user.sid, &names).map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     audit(&state, &s, "autostart set", &names.join(","), "success");

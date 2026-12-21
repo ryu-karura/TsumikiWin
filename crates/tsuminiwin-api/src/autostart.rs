@@ -120,6 +120,7 @@ pub async fn run_for(state: &Arc<AppState>, sid: &str, account: &str, identity: 
         }
     };
 
+    let delays = state.store.autostart_delays(sid);
     let mut items = Vec::with_capacity(names.len());
     for name in names {
         if let Some(list) = &known {
@@ -139,6 +140,10 @@ pub async fn run_for(state: &Arc<AppState>, sid: &str, account: &str, identity: 
                 }
                 Some(_) => {}
             }
+        }
+        // 先に起動したコンテナ（DB など）の準備を待つ
+        if let Some(&sec) = delays.get(&name) {
+            tokio::time::sleep(std::time::Duration::from_secs(sec.into())).await;
         }
         let mut attempts = 0;
         let mut message = String::new();
