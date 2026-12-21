@@ -8,6 +8,18 @@ thread_local! {
     static CSRF: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
+thread_local! {
+    /// 今表示している画面（`X-TSW-Screen` で送り、コンソールのタブを画面ごとに分ける）
+    static SCREEN: RefCell<&'static str> = const { RefCell::new("home") };
+}
+
+pub fn set_screen(s: &'static str) {
+    SCREEN.with(|c| *c.borrow_mut() = s);
+}
+fn screen() -> &'static str {
+    SCREEN.with(|c| *c.borrow())
+}
+
 pub fn set_csrf(t: &str) {
     CSRF.with(|c| *c.borrow_mut() = t.to_string());
 }
@@ -68,6 +80,7 @@ pub async fn call(method: &str, path: &str, body: Option<Value>) -> Reply {
         "DELETE" => Request::delete(&url),
         _ => Request::get(&url),
     };
+    let b = b.header("X-TSW-Screen", screen());
     let b = if method == "GET" { b } else { b.header("X-CSRF-Token", &csrf()) };
     let req = match body {
         Some(v) => b.header("Content-Type", "application/json").body(v.to_string()),
@@ -90,7 +103,8 @@ pub async fn call(method: &str, path: &str, body: Option<Value>) -> Reply {
 pub fn ws_url(path: &str) -> String {
     let loc = web_sys::window().unwrap().location();
     let proto = if loc.protocol().unwrap_or_default() == "https:" { "wss" } else { "ws" };
-    format!("{proto}://{}/api{path}", loc.host().unwrap_or_default())
+    let sep = if path.contains('?') { '&' } else { '?' };
+    format!("{proto}://{}/api{path}{sep}screen={}", loc.host().unwrap_or_default(), screen())
 }
 
 /// コンテナの公開ポート文字列から `http://localhost:<port>` を作る（最初のホストポート）。

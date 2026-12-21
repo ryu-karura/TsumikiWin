@@ -21,10 +21,10 @@ sha2 = "0.11.3"
 thiserror = "2.0.21"
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "sync", "time"] }
 tracing = "0.1.45"
-winauth = { version = "0.2.0", path = "../winauth" }
-wslc-commands = { version = "0.2.0", path = "../wslc-commands" }
-wslc-model = { version = "0.2.0", path = "../wslc-model" }
-wslc-runner = { version = "0.2.0", path = "../wslc-runner" }
+winauth = { version = "0.3.1", path = "../winauth" }
+wslc-commands = { version = "0.3.1", path = "../wslc-commands" }
+wslc-model = { version = "0.3.1", path = "../wslc-model" }
+wslc-runner = { version = "0.3.1", path = "../wslc-runner" }
 zeroize = { version = "1.9.2", features = ["serde"] }
 
 [dev-dependencies]

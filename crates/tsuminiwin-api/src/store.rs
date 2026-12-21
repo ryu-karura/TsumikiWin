@@ -28,6 +28,8 @@ CREATE TABLE IF NOT EXISTS job_history (
   started_at INTEGER NOT NULL, finished_at INTEGER NOT NULL, exit_code INTEGER,
   outcome TEXT NOT NULL, log TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS job_history_sid ON job_history (sid, finished_at DESC);
+CREATE TABLE IF NOT EXISTS container_autostart (
+  sid TEXT NOT NULL, name TEXT NOT NULL, position INTEGER NOT NULL, PRIMARY KEY (sid, name));
 ";
 
 impl Store {
@@ -53,6 +55,25 @@ impl Store {
             params![sid, json],
         )?;
         Ok(())
+    }
+
+    /// 自動起動するコンテナ名（起動順）。載っていないコンテナは手動起動。
+    pub fn autostart(&self, sid: &str) -> Vec<String> {
+        let c = self.db.lock().unwrap();
+        let Ok(mut st) = c.prepare("SELECT name FROM container_autostart WHERE sid = ?1 ORDER BY position, name") else {
+            return vec![];
+        };
+        st.query_map(params![sid], |r| r.get(0)).map(|it| it.flatten().collect()).unwrap_or_default()
+    }
+    /// 自動起動の一覧を置き換える（並びが起動順）。
+    pub fn set_autostart(&self, sid: &str, names: &[String]) -> rusqlite::Result<()> {
+        let mut c = self.db.lock().unwrap();
+        let tx = c.transaction()?;
+        tx.execute("DELETE FROM container_autostart WHERE sid = ?1", params![sid])?;
+        for (i, n) in names.iter().enumerate() {
+            tx.execute("INSERT OR IGNORE INTO container_autostart (sid, name, position) VALUES (?1, ?2, ?3)", params![sid, n, i as i64])?;
+        }
+        tx.commit()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -102,6 +123,17 @@ mod tests {
         s.put_settings("a", "{\"theme\":\"light\"}").unwrap();
         assert_eq!(s.get_settings("a").unwrap(), "{\"theme\":\"light\"}");
         assert!(s.get_settings("b").is_none());
+    }
+
+    #[test]
+    fn autostart_keeps_order_per_user() {
+        let s = Store::memory().unwrap();
+        assert!(s.autostart("a").is_empty());
+        s.set_autostart("a", &["web".into(), "db".into(), "web".into()]).unwrap();
+        assert_eq!(s.autostart("a"), ["web", "db"]);
+        s.set_autostart("a", &["db".into()]).unwrap();
+        assert_eq!(s.autostart("a"), ["db"]);
+        assert!(s.autostart("b").is_empty());
     }
 
     #[test]

@@ -72,6 +72,9 @@ pub async fn start(o: &Options) -> Result<Running> {
     api_cfg.idle_timeout = Duration::from_secs(30 * 24 * 3600);
     api_cfg.absolute_timeout = Duration::from_secs(30 * 24 * 3600);
     api_cfg.allowed_hosts = vec!["127.0.0.1".into(), "localhost".into()];
+    if cfg.autostart.enabled {
+        api_cfg.autostart_when = Some("このアプリ（単体モード）の起動時（現在の Windows ユーザーの権限で実行）".into());
+    }
 
     let token = random_token();
     let audit: Arc<dyn AuditSink> = Arc::new(TracingAudit);
@@ -85,6 +88,14 @@ pub async fn start(o: &Options) -> Result<Running> {
         Some(Arc::new(service_ctl::Control { standalone: true })),
         Some(token.clone()),
     );
+    // コンテナの自動起動（現在のユーザー。画面のセッションと同じ SID で設定を引く）
+    if cfg.autostart.enabled {
+        let st = state.clone();
+        tokio::spawn(async move {
+            let me = winauth::current_user();
+            tsuminiwin_api::autostart::run_for(&st, &me.sid, &me.account, &me.identity, tsuminiwin_api::autostart::Trigger::AppStart).await;
+        });
+    }
     let app = router(state.clone()).into_make_service_with_connect_info::<SocketAddr>();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.context("待受ポートを開けません")?;
     let addr = listener.local_addr()?;

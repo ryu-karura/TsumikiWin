@@ -2,6 +2,7 @@
 
 mod api;
 mod charts;
+mod console;
 mod pages;
 
 use api::call;
@@ -17,7 +18,24 @@ pub enum Page {
     Volumes,
     Networks,
     Jobs,
+    Service,
     Settings,
+}
+
+impl Page {
+    /// 画面名（API の `X-TSW-Screen`。コンソールの表示名は `console::screen_label`）
+    pub fn screen(self) -> &'static str {
+        match self {
+            Page::Home => "home",
+            Page::Containers => "containers",
+            Page::Images => "images",
+            Page::Volumes => "volumes",
+            Page::Networks => "networks",
+            Page::Jobs => "jobs",
+            Page::Service => "service",
+            Page::Settings => "settings",
+        }
+    }
 }
 
 #[derive(Clone, Default)]
@@ -101,6 +119,8 @@ fn Login(on_ok: impl Fn(User) + 'static + Copy + Send + Sync) -> impl IntoView {
 #[component]
 fn Shell(user: User, on_logout: impl Fn() + 'static + Copy + Send + Sync) -> impl IntoView {
     let page = RwSignal::new(Page::Home);
+    api::set_screen(Page::Home.screen());
+    let console_open = console::open_signal();
     let healthy = RwSignal::new(None::<bool>);
     let version = RwSignal::new(String::new());
     // 状態ランプ：`system info` の成否（6.2 節）
@@ -118,9 +138,14 @@ fn Shell(user: User, on_logout: impl Fn() + 'static + Copy + Send + Sync) -> imp
         });
     };
     check();
-    let _ = set_interval_with_handle(check, std::time::Duration::from_secs(30));
+    pages::every(std::time::Duration::from_secs(30), check);
+    // 画面を切り替える。先に画面名を設定し、その画面が出す要求に付ける（コンソールのタブを画面ごとに分ける）
+    let go = move |p: Page| {
+        api::set_screen(p.screen());
+        page.set(p);
+    };
     let nav = move |p: Page, icon: &'static str, label: &'static str| {
-        view! { <a class="navitem" class:on=move || page.get() == p on:click=move |_| page.set(p)><i>{icon}</i><span>{label}</span></a> }
+        view! { <a class="navitem" class:on=move || page.get() == p on:click=move |_| go(p)><i>{icon}</i><span>{label}</span></a> }
     };
     let title = move || match page.get() {
         Page::Home => "ホーム",
@@ -129,6 +154,7 @@ fn Shell(user: User, on_logout: impl Fn() + 'static + Copy + Send + Sync) -> imp
         Page::Volumes => "ボリューム",
         Page::Networks => "ネットワーク",
         Page::Jobs => "ジョブ・操作ログ",
+        Page::Service => "サービス",
         Page::Settings => "設定",
     };
     let logout = move |_| {
@@ -139,6 +165,7 @@ fn Shell(user: User, on_logout: impl Fn() + 'static + Copy + Send + Sync) -> imp
     };
     let (acct, sess) = (user.account.clone(), user.session.clone());
     let footer_sess = sess.clone();
+    let (set_acct, set_sess) = (acct.clone(), sess.clone());
     let initial: String = acct.rsplit('\\').next().unwrap_or("?").chars().take(2).collect::<String>().to_lowercase();
     let elevated = user.elevated;
     view! {
@@ -153,6 +180,7 @@ fn Shell(user: User, on_logout: impl Fn() + 'static + Copy + Send + Sync) -> imp
                 {nav(Page::Networks, "⌘", "ネットワーク")}
                 <div class="navlabel">"OPERATIONS"</div>
                 {nav(Page::Jobs, "◷", "ジョブ・操作ログ")}
+                {nav(Page::Service, "⏻", "サービス")}
                 {nav(Page::Settings, "⚙", "設定")}
                 <div class="user">
                     <span class="avatar">{initial}</span>
@@ -165,6 +193,9 @@ fn Shell(user: User, on_logout: impl Fn() + 'static + Copy + Send + Sync) -> imp
                     <span class="spacer"></span>
                     <span class="lamp" class:ok=move || healthy.get() == Some(true) class:ng=move || healthy.get() == Some(false)></span>
                     <span>{move || match healthy.get() { Some(true) => "wslc 稼働中", Some(false) => "wslc 異常", None => "確認中" }}</span>
+                    <button class="ghost console-toggle" id="console-toggle" class:on=move || console_open.get()
+                        aria-pressed=move || console_open.get().to_string() title="実行した wslc コマンドを画面の下に表示します"
+                        on:click=move |_| console_open.update(|o| *o = !*o)>"⌨ コンソール"</button>
                     <button class="ghost" on:click=logout>"ログアウト"</button>
                 </header>
                 <main>
@@ -175,9 +206,11 @@ fn Shell(user: User, on_logout: impl Fn() + 'static + Copy + Send + Sync) -> imp
                         Page::Volumes => view! { <pages::Resources kind="volumes" title="ボリューム" /> }.into_any(),
                         Page::Networks => view! { <pages::Resources kind="networks" title="ネットワーク" /> }.into_any(),
                         Page::Jobs => view! { <pages::Jobs /> }.into_any(),
-                        Page::Settings => view! { <pages::Settings /> }.into_any(),
+                        Page::Service => view! { <pages::Service elevated=elevated /> }.into_any(),
+                        Page::Settings => view! { <pages::Settings account=set_acct.clone() session=set_sess.clone() elevated=elevated on_open_service=move || go(Page::Service) /> }.into_any(),
                     }}
                 </main>
+                <console::Console open=console_open />
                 <footer>{move || format!("wslc {} | セッション: {}", version.get(), sess)}</footer>
             </div>
         </div>

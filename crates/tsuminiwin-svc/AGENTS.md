@@ -5,13 +5,13 @@
 
 ## ファイル
 
-- `lib.rs`：引数、サービス本体の起動 `run`（HTTPS・認証・監査）
+- `lib.rs`：引数、サービス本体の起動 `run`（HTTPS・認証・監査・コンテナの自動起動の起動契機）
 - `standalone.rs`：単体モード（現在のユーザー、`127.0.0.1` の HTTP、起動トークン）
 - `paths.rs`：保存先（ルートの決め方、`config.toml` / `data\` / `logs\app\` / `logs\wslc\`）
 - `logging.rs`：アプリログと wslc コマンドログの初期化
 - `config.rs`：`config.toml` の型・既定値・検査
-- `setup.rs`：`install` / `uninstall`
-- `service_ctl.rs`：サービスの状態確認と UAC 昇格での登録・解除
+- `setup.rs`：`install` / `uninstall` / `service-start` / `service-stop` / `service-start-type`
+- `service_ctl.rs`：サービスの状態・起動方法の確認（`sc query` / `sc qc`）と操作（単体モードは UAC 昇格で `tsuminiwin-svc <サブコマンド>`、サービス自身は `sc` を直接・停止と解除は別プロセス）
 - `winsvc.rs`・`eventlog.rs`：SCM とイベントログ（Windows のみ）
 - `tls.rs`：証明書（rustls + ring。aws-lc-rs は入れない）
 
@@ -21,6 +21,7 @@
 - `check_no_auth`：`--no-auth` の起動条件（サービス・`--dev-auth` 併用・非ループバックで拒否）。条件を緩めない
 - `LocalOnlyAuth`：管理者モードを拒否し、別アカウントを拒否する。実行は `StdSpawner`（現在のユーザー）。`Identity.token` は 0
 - 仕様は `docs/SPEC.md` 5 章
+- コンテナの自動起動（`spawn_autostart`）は本人のトークンだけで行う：サービスは `winauth::windows::session_user`（`WTSQueryUserToken`、許可グループ確認、非昇格）、単体・`--no-auth` は現在のユーザー。経路を変えたら `docs/SPEC.md` 5.3 節を直す
 
 ## 保存先
 

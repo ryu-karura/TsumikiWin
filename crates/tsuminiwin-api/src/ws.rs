@@ -46,6 +46,7 @@ pub async fn container_logs(
     ws: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
     let cmd = c::container_logs(&id, true, 1000, true)?;
+    state.console.begin(&crate::console::key_of(&s), "stream", &cmd);
     let stream = state.exec.stream(&s.user.identity, cmd);
     Ok(ws.on_upgrade(move |sock| pump(sock, stream)))
 }

@@ -122,6 +122,9 @@ pub fn start(state: &Arc<AppState>, s: &Arc<Session>, kind: &str, title: &str, c
             cancel: ctx,
         },
     );
+    let ckey = crate::console::key_of(s);
+    let cseq = state.console.begin_job(&ckey, "job", &cmd, Some(id.clone()));
+    let t0 = std::time::Instant::now();
     let (state2, s2, id2, kind2, title2) = (state.clone(), s.clone(), id.clone(), kind.to_string(), title.to_string());
     tokio::spawn(async move {
         let timeout = cmd.timeout;
@@ -159,6 +162,16 @@ pub fn start(state: &Arc<AppState>, s: &Arc<Session>, kind: &str, title: &str, c
             j.log.join("\n")
         };
         state2.jobs.push(&id2, format!("[終了] {final_state:?} 終了コード={exit:?}"));
+        // コンソールには末尾の 60 行だけ
+        let tail: Vec<&str> = log.lines().rev().take(60).collect::<Vec<_>>().into_iter().rev().collect();
+        let outcome = match final_state {
+            JobState::Success => "success",
+            JobState::Failure => "failure",
+            JobState::Cancelled => "cancelled",
+            JobState::Timeout => "timeout",
+            JobState::Running => "running",
+        };
+        state2.console.finish(&ckey, cseq, outcome, exit, t0.elapsed().as_millis() as u64, &tail.join("\n"));
         let rec = JobRecord {
             id: id2.clone(),
             kind: kind2,

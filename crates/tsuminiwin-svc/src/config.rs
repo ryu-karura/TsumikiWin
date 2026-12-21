@@ -12,6 +12,7 @@ pub struct Config {
     pub wslc: Wslc,
     pub auth: Auth,
     pub log: Log,
+    pub autostart: Autostart,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -50,6 +51,21 @@ pub struct Auth {
 pub struct Log {
     pub level: String,
     pub retain_days: usize,
+}
+
+/// コンテナの自動起動（対象のコンテナは画面の設定でユーザーごとに選ぶ）。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct Autostart {
+    /// false にすると、サービス起動時・サインイン時・アプリ起動時の自動起動を行わない（設定画面の「今すぐ実行」は使える）
+    pub enabled: bool,
+    /// 失敗したときの再試行の間隔（秒）。回数は要素数
+    pub retry_sec: Vec<u64>,
+}
+impl Default for Autostart {
+    fn default() -> Self {
+        Self { enabled: true, retry_sec: vec![10, 30] }
+    }
 }
 
 impl Default for Server {
@@ -115,6 +131,9 @@ impl Config {
         if !addr.ip().is_loopback() && (self.server.tls_cert.is_empty() || self.server.tls_key.is_empty()) {
             return Err("ループバック以外で待ち受けるには server.tls_cert / tls_key（正規証明書）が必要です".into());
         }
+        if self.autostart.retry_sec.len() > 10 || self.autostart.retry_sec.iter().any(|&s| s > 600) {
+            return Err("autostart.retry_sec は 10 個まで、各 600 秒以下です".into());
+        }
         if self.wslc.max_parallel_per_user == 0 {
             return Err("wslc.max_parallel_per_user は 1 以上です".into());
         }
@@ -132,6 +151,7 @@ impl Config {
             secure_cookie: true,
             max_parallel_per_user: self.wslc.max_parallel_per_user,
             stop_timeout_sec: 10,
+            autostart_retry: self.autostart.retry_sec.iter().map(|&s| Duration::from_secs(s)).collect(),
             ..Default::default()
         }
     }
@@ -177,6 +197,10 @@ mod tests {
     fn partial_toml_uses_defaults() {
         let c: Config = toml::from_str("[auth]\nlockout_threshold = 3\n").unwrap();
         assert_eq!(c.auth.lockout_threshold, 3);
+        assert!(c.autostart.enabled);
+        let c: Config = toml::from_str("[autostart]\nenabled = false\n").unwrap();
+        assert!(!c.autostart.enabled);
+        assert_eq!(c.api_config().autostart_retry.len(), 2);
         assert_eq!(c.server.bind, "127.0.0.1:47800");
     }
 

@@ -298,18 +298,43 @@ async fn metrics_stop_when_session_expires() {
     assert_eq!(call(&a, "GET", "/api/metrics", Some(&sid), None, None).await.status, StatusCode::UNAUTHORIZED);
 }
 
+#[derive(Default)]
 struct FakeService {
-    registered: std::sync::atomic::AtomicBool,
+    service_mode: bool,
+    state: std::sync::Mutex<(bool, bool, Option<tsuminiwin_api::StartType>)>,
 }
 impl tsuminiwin_api::ServiceControl for FakeService {
     fn status(&self) -> tsuminiwin_api::ServiceStatus {
-        let r = self.registered.load(std::sync::atomic::Ordering::SeqCst);
-        tsuminiwin_api::ServiceStatus { mode: "standalone", registered: r, running: r, can_register: !r }
+        let (registered, running, start_type) = *self.state.lock().unwrap();
+        tsuminiwin_api::ServiceStatus {
+            mode: if self.service_mode { "service" } else { "standalone" },
+            name: "TsuminiWinSvc",
+            registered,
+            running,
+            state: if !registered {
+                "not-registered"
+            } else if running {
+                "running"
+            } else {
+                "stopped"
+            },
+            start_type,
+            supported: true,
+            can_register: !self.service_mode && !registered,
+        }
     }
-    fn register(&self) -> tsuminiwin_api::BoxFuture<'_, Result<(), String>> {
-        Box::pin(async {
-            self.registered.store(true, std::sync::atomic::Ordering::SeqCst);
-            Ok(())
+    fn control(&self, op: tsuminiwin_api::ServiceOp) -> tsuminiwin_api::BoxFuture<'_, Result<String, String>> {
+        use tsuminiwin_api::ServiceOp as Op;
+        Box::pin(async move {
+            let mut s = self.state.lock().unwrap();
+            match op {
+                Op::Register => *s = (true, true, Some(tsuminiwin_api::StartType::DelayedAuto)),
+                Op::Unregister => *s = (false, false, None),
+                Op::Start => s.1 = true,
+                Op::Stop => s.1 = false,
+                Op::SetStartType(t) => s.2 = Some(t),
+            }
+            Ok("done".into())
         })
     }
 }
@@ -323,7 +348,7 @@ fn standalone_app() -> axum::Router {
         Arc::new(Store::memory().unwrap()),
         Arc::new(TracingAudit),
         None,
-        Some(Arc::new(FakeService { registered: Default::default() })),
+        Some(Arc::new(FakeService::default())),
         Some("secret-launch-token".into()),
     );
     router(st)
@@ -370,6 +395,120 @@ async fn service_status_and_register() {
     // 登録後はもう登録できない
     let again = call(&a, "POST", "/api/service/register", Some(&sid), Some(&csrf), None).await;
     assert_eq!(again.status, StatusCode::CONFLICT);
+    assert_eq!(ok.body["status"]["start_type"], "delayed-auto");
+    // 稼働中の開始は不可、停止→開始
+    assert_eq!(call(&a, "POST", "/api/service/start", Some(&sid), Some(&csrf), None).await.status, StatusCode::CONFLICT);
+    let st = call(&a, "POST", "/api/service/stop", Some(&sid), Some(&csrf), None).await;
+    assert_eq!((st.status, st.body["status"]["state"].as_str()), (StatusCode::OK, Some("stopped")));
+    // 起動方法の変更（不正な値は 422、同じ値は 409）
+    let bad = call(&a, "PUT", "/api/service/start-type", Some(&sid), Some(&csrf), Some(json!({"start_type": "sometimes"}))).await;
+    assert!(bad.status.is_client_error());
+    let m = call(&a, "PUT", "/api/service/start-type", Some(&sid), Some(&csrf), Some(json!({"start_type": "disabled"}))).await;
+    assert_eq!((m.status, m.body["status"]["start_type"].as_str()), (StatusCode::OK, Some("disabled")));
+    let same = call(&a, "PUT", "/api/service/start-type", Some(&sid), Some(&csrf), Some(json!({"start_type": "disabled"}))).await;
+    assert_eq!(same.status, StatusCode::CONFLICT);
+    // 無効のままでは開始できない
+    assert_eq!(call(&a, "POST", "/api/service/start", Some(&sid), Some(&csrf), None).await.status, StatusCode::CONFLICT);
+    call(&a, "PUT", "/api/service/start-type", Some(&sid), Some(&csrf), Some(json!({"start_type": "manual"}))).await;
+    assert_eq!(call(&a, "POST", "/api/service/start", Some(&sid), Some(&csrf), None).await.status, StatusCode::OK);
+    assert_eq!(call(&a, "POST", "/api/service/unregister", Some(&sid), Some(&csrf), None).await.status, StatusCode::OK);
+    assert_eq!(call(&a, "POST", "/api/service/stop", Some(&sid), Some(&csrf), None).await.status, StatusCode::CONFLICT);
+    assert_eq!(call(&a, "POST", "/api/service/bogus", Some(&sid), Some(&csrf), None).await.status, StatusCode::NOT_FOUND);
     // 認証なしでは見えない
     assert_eq!(call(&a, "GET", "/api/service/status", None, None, None).await.status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn autostart_settings_and_run() {
+    let a = app_with(ApiConfig { secure_cookie: false, autostart_retry: vec![], ..Default::default() });
+    let (sid, csrf) = login(&a, "rt", false).await;
+    let g = call(&a, "GET", "/api/autostart", Some(&sid), None, None).await;
+    assert_eq!(g.body["containers"], json!([]));
+    assert_eq!(g.body["available"], true);
+    // 対象が無ければ実行できない
+    assert_eq!(call(&a, "POST", "/api/autostart/run", Some(&sid), Some(&csrf), None).await.status, StatusCode::BAD_REQUEST);
+    // CSRF なしは拒否、`-` 始まりは拒否
+    let body = json!({"containers": ["db", "web", "gone"]});
+    assert_eq!(call(&a, "PUT", "/api/autostart", Some(&sid), None, Some(body.clone())).await.status, StatusCode::FORBIDDEN);
+    let bad = call(&a, "PUT", "/api/autostart", Some(&sid), Some(&csrf), Some(json!({"containers": ["--rm"]}))).await;
+    assert_eq!(bad.status, StatusCode::BAD_REQUEST);
+    let p = call(&a, "PUT", "/api/autostart", Some(&sid), Some(&csrf), Some(body)).await;
+    assert_eq!(p.status, StatusCode::OK, "{:?}", p.body);
+    assert_eq!(p.body["containers"], json!(["db", "web", "gone"]));
+
+    let r = call(&a, "POST", "/api/autostart/run", Some(&sid), Some(&csrf), None).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    let items = r.body["report"]["items"].as_array().unwrap();
+    assert_eq!(items.len(), 3);
+    assert_eq!((items[0]["name"].as_str(), items[0]["ok"].as_bool(), items[0]["attempts"].as_u64()), (Some("db"), Some(true), Some(1)));
+    assert_eq!((items[1]["ok"].as_bool(), items[1]["message"].as_str()), (Some(true), Some("起動済み")));
+    assert_eq!(items[2]["ok"], false);
+    assert_eq!(r.body["ok"], false);
+    assert_eq!(r.body["report"]["trigger"], "manual");
+    let g = call(&a, "GET", "/api/autostart", Some(&sid), None, None).await;
+    assert_eq!(g.body["last"]["items"].as_array().unwrap().len(), 3);
+
+    // 設定はユーザーごと
+    let (sid2, _) = login(&a, "other", false).await;
+    assert_eq!(call(&a, "GET", "/api/autostart", Some(&sid2), None, None).await.body["containers"], json!([]));
+    // 管理者モードは対象外
+    let (asid, acsrf) = login(&a, "root-admin", true).await;
+    assert_eq!(call(&a, "GET", "/api/autostart", Some(&asid), None, None).await.body["available"], false);
+    let x = call(&a, "PUT", "/api/autostart", Some(&asid), Some(&acsrf), Some(json!({"containers": ["web"]}))).await;
+    assert_eq!(x.status, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn service_mode_requires_admin_session_for_control() {
+    let runner = Runner::new(StdSpawner, env!("CARGO_BIN_EXE_fake-wslc"), 4);
+    let svc = FakeService { service_mode: true, state: std::sync::Mutex::new((true, true, Some(tsuminiwin_api::StartType::DelayedAuto))) };
+    let st = AppState::new_with(
+        ApiConfig { secure_cookie: false, ..Default::default() },
+        Arc::new(DevAuthenticator),
+        Arc::new(runner),
+        Arc::new(Store::memory().unwrap()),
+        Arc::new(TracingAudit),
+        None,
+        Some(Arc::new(svc)),
+        None,
+    );
+    let a = router(st);
+    let (sid, csrf) = login(&a, "rt", false).await;
+    assert_eq!(call(&a, "GET", "/api/service/status", Some(&sid), None, None).await.body["mode"], "service");
+    // 通常のログインでは操作できない
+    let r = call(&a, "PUT", "/api/service/start-type", Some(&sid), Some(&csrf), Some(json!({"start_type": "manual"}))).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    let (asid, acsrf) = login(&a, "root-admin", true).await;
+    let r = call(&a, "PUT", "/api/service/start-type", Some(&asid), Some(&acsrf), Some(json!({"start_type": "manual"}))).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    // サービス自身からの登録・開始は意味がない
+    assert_eq!(call(&a, "POST", "/api/service/register", Some(&asid), Some(&acsrf), None).await.status, StatusCode::CONFLICT);
+    assert_eq!(call(&a, "POST", "/api/service/stop", Some(&asid), Some(&acsrf), None).await.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn console_records_own_commands_only() {
+    let a = app();
+    let (sid, csrf) = login(&a, "rt", false).await;
+    assert_eq!(call(&a, "GET", "/api/console", Some(&sid), None, None).await.body["entries"], json!([]));
+    call(&a, "GET", "/api/containers?all=true&screen=containers", Some(&sid), None, None).await;
+    call(&a, "POST", "/api/containers/actions", Some(&sid), Some(&csrf), Some(json!({"action": "start", "ids": ["bad1"]}))).await;
+    let c = call(&a, "GET", "/api/console", Some(&sid), None, None).await;
+    let e = c.body["entries"].as_array().unwrap();
+    assert_eq!(e.len(), 2, "{e:?}");
+    assert_eq!((e[0]["kind"].as_str(), e[0]["outcome"].as_str()), (Some("query"), Some("success")));
+    assert!(e[0]["command"].as_str().unwrap().starts_with("wslc container list"));
+    assert_eq!((e[0]["screen"].as_str(), e[1]["screen"].as_str()), (Some("containers"), Some("")));
+    assert_eq!((e[1]["kind"].as_str(), e[1]["outcome"].as_str()), (Some("action"), Some("failure")));
+    assert!(e[1]["output"].as_str().unwrap().contains("bad1"));
+    // 差分取得
+    let last = e[1]["seq"].as_u64().unwrap();
+    assert_eq!(call(&a, "GET", &format!("/api/console?after={last}"), Some(&sid), None, None).await.body["entries"], json!([]));
+    // 他のユーザーには見えない
+    let (sid2, _) = login(&a, "other", false).await;
+    assert_eq!(call(&a, "GET", "/api/console", Some(&sid2), None, None).await.body["entries"], json!([]));
+    // 消去（CSRF 必須）
+    assert_eq!(call(&a, "DELETE", "/api/console", Some(&sid), None, None).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(call(&a, "DELETE", "/api/console", Some(&sid), Some(&csrf), None).await.status, StatusCode::OK);
+    assert_eq!(call(&a, "GET", "/api/console", Some(&sid), None, None).await.body["entries"], json!([]));
 }

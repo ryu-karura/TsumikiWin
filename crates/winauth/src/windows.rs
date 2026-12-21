@@ -9,10 +9,14 @@ use windows::Win32::Foundation::{
 };
 use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows::Win32::Security::{
-    CheckTokenMembership, CreateWellKnownSid, DuplicateTokenEx, GetTokenInformation, LogonUserW, LookupAccountNameW, SecurityImpersonation,
-    TokenElevation, TokenElevationType, TokenElevationTypeFull, TokenElevationTypeLimited, TokenImpersonation, TokenLinkedToken,
-    TokenPrimary, TokenUser, WinBuiltinAdministratorsSid, LOGON32_LOGON_BATCH, LOGON32_LOGON_INTERACTIVE, LOGON32_PROVIDER_DEFAULT, PSID,
-    SID_NAME_USE, TOKEN_ACCESS_MASK, TOKEN_ALL_ACCESS, TOKEN_ELEVATION, TOKEN_ELEVATION_TYPE, TOKEN_LINKED_TOKEN, TOKEN_QUERY, TOKEN_USER,
+    CheckTokenMembership, CreateWellKnownSid, DuplicateTokenEx, GetTokenInformation, LogonUserW, LookupAccountNameW, LookupAccountSidW,
+    SecurityImpersonation, TokenElevation, TokenElevationType, TokenElevationTypeFull, TokenElevationTypeLimited, TokenImpersonation,
+    TokenLinkedToken, TokenPrimary, TokenUser, WinBuiltinAdministratorsSid, LOGON32_LOGON_BATCH, LOGON32_LOGON_INTERACTIVE,
+    LOGON32_PROVIDER_DEFAULT, PSID, SID_NAME_USE, TOKEN_ACCESS_MASK, TOKEN_ALL_ACCESS, TOKEN_ELEVATION, TOKEN_ELEVATION_TYPE,
+    TOKEN_LINKED_TOKEN, TOKEN_QUERY, TOKEN_USER,
+};
+use windows::Win32::System::RemoteDesktop::{
+    WTSActive, WTSDisconnected, WTSEnumerateSessionsW, WTSFreeMemory, WTSQueryUserToken, WTS_SESSION_INFOW,
 };
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::Win32::UI::Shell::{GetUserProfileDirectoryW, LoadUserProfileW, UnloadUserProfile, PROFILEINFOW};
@@ -271,4 +275,59 @@ pub fn current_process_info() -> (bool, String) {
         .and_then(|b| b.get(..4).map(|x| u32::from_ne_bytes(x.try_into().unwrap()) != 0))
         .unwrap_or(false);
     (elevated, sid_string(tok.0).unwrap_or_default())
+}
+
+/// Windows にサインインしているユーザーの端末セッション ID（接続中・切断中）。
+pub fn signed_in_sessions() -> Vec<u32> {
+    let mut p: *mut WTS_SESSION_INFOW = std::ptr::null_mut();
+    let mut n = 0u32;
+    if unsafe { WTSEnumerateSessionsW(None, 0, 1, &mut p, &mut n) }.is_err() || p.is_null() {
+        return vec![];
+    }
+    let list = unsafe { std::slice::from_raw_parts(p, n as usize) };
+    let ids =
+        list.iter().filter(|s| s.SessionId != 0 && (s.State == WTSActive || s.State == WTSDisconnected)).map(|s| s.SessionId).collect();
+    unsafe { WTSFreeMemory(p as *mut c_void) };
+    ids
+}
+
+/// トークンのユーザー名 (user, domain)。
+fn token_account(token: HANDLE) -> windows::core::Result<(String, String)> {
+    let b = token_info::<TOKEN_USER>(token, TokenUser)?;
+    let sid = unsafe { (*(b.as_ptr() as *const TOKEN_USER)).User.Sid };
+    let (mut nl, mut dl, mut us) = (0u32, 0u32, SID_NAME_USE::default());
+    unsafe {
+        let _ = LookupAccountSidW(PCWSTR::null(), sid, None, &mut nl, None, &mut dl, &mut us);
+    }
+    let mut name = vec![0u16; nl.max(1) as usize];
+    let mut dom = vec![0u16; dl.max(1) as usize];
+    unsafe {
+        LookupAccountSidW(PCWSTR::null(), sid, Some(PWSTR(name.as_mut_ptr())), &mut nl, Some(PWSTR(dom.as_mut_ptr())), &mut dl, &mut us)?
+    };
+    let s = |v: &[u16]| String::from_utf16_lossy(&v[..v.iter().position(|&c| c == 0).unwrap_or(v.len())]);
+    Ok((s(&name), s(&dom)))
+}
+
+/// Windows にサインインしている本人のトークン（`WTSQueryUserToken`）から実行コンテキストを作る。
+/// サービス（LocalSystem）からだけ使える。コンテナの自動起動に使い、パスワードは扱わない。
+///
+/// - 得られるのはサインインで作られた通常のトークン（UAC が有効なら制限トークン）。昇格トークンは使わない
+/// - 許可グループに属していなければ `NotAllowed`
+/// - プロファイルはサインインで読み込まれているため、ここでは読み込まない
+pub fn session_user(session_id: u32, allowed_group: &str) -> Result<UserContext, AuthError> {
+    let mut raw = HANDLE::default();
+    unsafe { WTSQueryUserToken(session_id, &mut raw) }.map_err(|e| AuthError::Other(format!("WTSQueryUserToken: {e}")))?;
+    let token = Token(raw);
+    let imp = dup(token.0, false).map_err(|e| AuthError::Other(e.to_string()))?;
+    let gsid = group_sid(allowed_group).ok_or_else(|| AuthError::Other(format!("許可グループ {allowed_group} が存在しません")))?;
+    if !is_member(imp.0, PSID(gsid.as_ptr() as *mut c_void)) {
+        return Err(AuthError::NotAllowed);
+    }
+    let primary = dup(token.0, true).map_err(|e| AuthError::Other(e.to_string()))?;
+    let sid = sid_string(primary.0).map_err(|e| AuthError::Other(e.to_string()))?;
+    let (user, domain) = token_account(primary.0).map_err(|e| AuthError::Other(format!("LookupAccountSidW: {e}")))?;
+    let account = if domain.is_empty() { user.clone() } else { format!("{domain}\\{user}") };
+    let identity = Identity { account: account.clone(), token: primary.0 .0 as isize, profile_dir: profile_dir(primary.0) };
+    let guard = Guard { token: primary, profile: HANDLE::default() };
+    Ok(UserContext::new(sid, account, &user, false, false, identity, Box::new(guard)))
 }

@@ -7,6 +7,13 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::time::Duration;
 
+/// 一定間隔で `f` を呼ぶ。呼び出したコンポーネントが破棄されたら止める（破棄済みのシグナルに触れないため）。
+pub fn every(interval: Duration, f: impl Fn() + 'static) {
+    if let Ok(h) = set_interval_with_handle(f, interval) {
+        on_cleanup(move || h.clear());
+    }
+}
+
 /// 結果メッセージ表示用。
 #[derive(Clone, Default, PartialEq)]
 struct Notice {
@@ -42,7 +49,7 @@ fn use_list(path: &'static str) -> (RwSignal<Vec<Value>>, RwSignal<String>, RwSi
             }
         });
     });
-    let _ = set_interval_with_handle(move || bump.update(|b| *b += 1), Duration::from_secs(10));
+    every(Duration::from_secs(10), move || bump.update(|b| *b += 1));
     (rows, error, bump)
 }
 
@@ -62,7 +69,7 @@ fn use_metrics() -> RwSignal<Vec<Value>> {
             }
         });
     });
-    let _ = set_interval_with_handle(move || bump.update(|b| *b += 1), Duration::from_secs(10));
+    every(Duration::from_secs(10), move || bump.update(|b| *b += 1));
     samples
 }
 
@@ -188,6 +195,7 @@ pub fn Containers() -> impl IntoView {
     let notice = RwSignal::new(None::<Notice>);
     let show_run = RwSignal::new(false);
     let logs_for = RwSignal::new(None::<String>);
+    let auto = Autostart::new();
 
     let act = move |action: &'static str, ids: Vec<String>| {
         if ids.is_empty() {
@@ -231,7 +239,7 @@ pub fn Containers() -> impl IntoView {
             <button class="primary" on:click=move |_| show_run.set(true)>"+ コンテナ実行"</button>
         </div>
         <table>
-            <thead><tr><th></th><th>"名前"</th><th>"イメージ"</th><th>"状態"</th><th>"CPU"</th><th>"メモリ（使用 / 上限）"</th><th>"PID"</th><th>"ポート"</th><th></th></tr></thead>
+            <thead><tr><th></th><th>"名前"</th><th>"イメージ"</th><th>"状態"</th><th>"CPU"</th><th>"メモリ（使用 / 上限）"</th><th>"PID"</th><th>"ポート"</th><th title="サービス・アプリの起動時に自動で起動するか（設定で変更・並べ替え）">"起動"</th><th></th></tr></thead>
             <tbody>
                 <For each=visible key=|r| r["summary"]["ID"].as_str().unwrap_or("").to_string() + r["summary"]["State"].as_str().unwrap_or("") let(r)>
                     {
@@ -241,6 +249,9 @@ pub fn Containers() -> impl IntoView {
                         let ports = r["summary"]["Ports"].as_str().unwrap_or("").to_string();
                         let port = first_host_port(&ports);
                         let (sid, sid2, sid3) = (id.clone(), id.clone(), id.clone());
+                        let cname = container_name(&r);
+                        let (cn1, cn2) = (cname.clone(), cname.clone());
+                        let is_auto = Memo::new(move |_| auto.is_auto(&cn1));
                         let (i1, i2, i3, i4, i5) = (id.clone(), id.clone(), id.clone(), id.clone(), id.clone());
                         view! {
                             <tr>
@@ -253,6 +264,9 @@ pub fn Containers() -> impl IntoView {
                                 <td>{move || { let u = stat_of(&sid2, "MemUsage"); let p = stat_of(&sid2, "MemPerc"); if p == "—" { u } else { format!("{u}（{p}）") } }}</td>
                                 <td>{move || stat_of(&sid3, "PIDs")}</td>
                                 <td>{match port { Some(p) => view! { <a href=format!("http://localhost:{p}") target="_blank" rel="noopener">{format!("{p} ↗")}</a> }.into_any(), None => view! { <span class="muted">{ports.clone()}</span> }.into_any() }}</td>
+                                <td><button class="pill" class:on=is_auto disabled=move || !auto.available() aria-pressed=move || is_auto.get().to_string()
+                                    title=move || if is_auto.get() { "自動起動します。クリックで手動に戻します" } else { "手動起動です。クリックで自動起動にします" }
+                                    on:click=move |_| auto.set(&cn2, !is_auto.get_untracked(), notice)>{move || if is_auto.get() { "⏻ 自動" } else { "手動" }}</button></td>
                                 <td class="act">
                                     <button on:click=move |_| act(if running { "stop" } else { "start" }, vec![i3.clone()])>{if running { "■" } else { "▶" }}</button>
                                     <button on:click=move |_| act("restart", vec![i4.clone()])>"⟳"</button>
@@ -498,7 +512,7 @@ pub fn Jobs() -> impl IntoView {
             }
         });
     });
-    let _ = set_interval_with_handle(move || bump.update(|b| *b += 1), Duration::from_secs(3));
+    every(Duration::from_secs(3), move || bump.update(|b| *b += 1));
     let list = move |key: &'static str| data.get()[key].as_array().cloned().unwrap_or_default();
     view! {
         <div class="heading"><div><h1>"ジョブ・操作ログ"</h1></div></div>
@@ -532,13 +546,117 @@ pub fn Jobs() -> impl IntoView {
     }
 }
 
-/// 設定：動作モードの表示と、サービス登録（単体モードのとき）。
+/// UNIX 秒 → 画面表示の日時（ブラウザのローカル時刻）。
+fn fmt_unix(secs: u64) -> String {
+    if secs == 0 {
+        return "—".into();
+    }
+    let d = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(secs as f64 * 1000.0));
+    format!("{}/{} {:02}:{:02}", d.get_month() + 1, d.get_date(), d.get_hours(), d.get_minutes())
+}
+
+/// コンテナ一覧の 1 行の名前（複数名なら先頭）。
+fn container_name(r: &Value) -> String {
+    r["summary"]["Names"].as_str().unwrap_or("").split(',').next().unwrap_or("").trim().to_string()
+}
+
+/// 自動起動の設定（`GET /autostart`）を取得・保存する。
+#[derive(Clone, Copy)]
+struct Autostart {
+    data: RwSignal<Value>,
+    bump: RwSignal<u32>,
+}
+
+impl Autostart {
+    fn new() -> Self {
+        let data = RwSignal::new(Value::Null);
+        let bump = RwSignal::new(0u32);
+        Effect::new(move |_| {
+            bump.track();
+            spawn_local(async move {
+                let r = call("GET", "/autostart", None).await;
+                if r.status == 200 {
+                    data.set(r.body);
+                }
+            });
+        });
+        Self { data, bump }
+    }
+    fn names(&self) -> Vec<String> {
+        self.data.with(|d| {
+            d["containers"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default()
+        })
+    }
+    fn is_auto(&self, name: &str) -> bool {
+        self.data.with(|d| d["containers"].as_array().is_some_and(|a| a.iter().any(|v| v.as_str() == Some(name))))
+    }
+    fn available(&self) -> bool {
+        self.data.with(|d| d["available"].as_bool().unwrap_or(false))
+    }
+    /// 一覧を保存する（画面は先に更新し、失敗したら取り直す）。
+    fn save(self, list: Vec<String>, notice: RwSignal<Option<Notice>>) {
+        self.data.update(|d| {
+            if d.is_object() {
+                d["containers"] = json!(list);
+            }
+        });
+        spawn_local(async move {
+            let r = call("PUT", "/autostart", Some(json!({ "containers": list }))).await;
+            if !r.ok() {
+                notify(notice, &r);
+            }
+            self.bump.update(|b| *b += 1);
+        });
+    }
+    fn set(self, name: &str, auto: bool, notice: RwSignal<Option<Notice>>) {
+        let mut list = self.names();
+        list.retain(|n| n != name);
+        if auto {
+            list.push(name.to_string());
+        }
+        self.save(list, notice);
+    }
+    fn shift(self, name: &str, delta: isize, notice: RwSignal<Option<Notice>>) {
+        let mut list = self.names();
+        let Some(i) = list.iter().position(|n| n == name) else { return };
+        let j = i as isize + delta;
+        if j < 0 || j as usize >= list.len() {
+            return;
+        }
+        list.swap(i, j as usize);
+        self.save(list, notice);
+    }
+}
+
+/// 「自動 / 手動」の切替。
 #[component]
-pub fn Settings() -> impl IntoView {
+fn StartModeSwitch(name: String, auto: Autostart, notice: RwSignal<Option<Notice>>) -> impl IntoView {
+    let (n1, n2, n3) = (name.clone(), name.clone(), name.clone());
+    let on = Memo::new(move |_| auto.is_auto(&n1));
+    view! {
+        <div class="seg" role="group" aria-label=format!("{name} の起動方法")>
+            <button class:on=on aria-pressed=move || on.get().to_string() disabled=move || !auto.available()
+                on:click=move |_| if !auto.is_auto(&n2) { auto.set(&n2, true, notice) }>"自動"</button>
+            <button class:on=move || !on.get() aria-pressed=move || (!on.get()).to_string() disabled=move || !auto.available()
+                on:click=move |_| if auto.is_auto(&n3) { auto.set(&n3, false, notice) }>"手動"</button>
+        </div>
+    }
+}
+
+/// 設定：コンテナの起動方法（自動 / 手動）、動作モード、このセッション。
+#[component]
+pub fn Settings(
+    account: String,
+    session: String,
+    elevated: bool,
+    on_open_service: impl Fn() + 'static + Copy + Send + Sync,
+) -> impl IntoView {
     let status = RwSignal::new(Value::Null);
     let bump = RwSignal::new(0u32);
-    let busy = RwSignal::new(false);
+    let running_now = RwSignal::new(false);
     let notice = RwSignal::new(None::<Notice>);
+    let (containers, list_error, _) = use_list("/containers?all=true");
+    let auto = Autostart::new();
     Effect::new(move |_| {
         bump.track();
         spawn_local(async move {
@@ -548,52 +666,352 @@ pub fn Settings() -> impl IntoView {
             }
         });
     });
-    let _ = set_interval_with_handle(move || bump.update(|b| *b += 1), Duration::from_secs(3));
+    every(Duration::from_secs(3), move || {
+        bump.update(|b| *b += 1);
+        if auto.data.with(|d| d["running"] == true) {
+            auto.bump.update(|b| *b += 1);
+        }
+    });
     let mode = move || status.get()["mode"].as_str().unwrap_or("").to_string();
     let flag = move |k: &'static str| status.get()[k].as_bool().unwrap_or(false);
-    let register = move |_| {
-        busy.set(true);
+    let run_now = move |_| {
+        running_now.set(true);
+        spawn_local(async move {
+            let r = call("POST", "/autostart/run", None).await;
+            running_now.set(false);
+            let items = r.body["report"]["items"].as_array().cloned().unwrap_or_default();
+            if r.status == 200 {
+                let ng = items.iter().filter(|i| i["ok"] != true).count();
+                notice.set(Some(Notice {
+                    ok: ng == 0,
+                    text: if ng == 0 {
+                        format!("自動起動を実行しました（{} 件すべて成功）", items.len())
+                    } else {
+                        format!("自動起動を実行しました（{} 件中 {ng} 件失敗）。下の「前回の実行」で理由を確認してください", items.len())
+                    },
+                }));
+            } else {
+                notify(notice, &r);
+            }
+            auto.bump.update(|b| *b += 1);
+        });
+    };
+
+    // 自動の行（起動順）→ 手動の行（名前順）。自動に登録されているが存在しないものも出す
+    let rows = move || {
+        let all = containers.get();
+        let names = auto.names();
+        let mut out: Vec<(String, Option<Value>, Option<usize>)> =
+            names.iter().enumerate().map(|(i, n)| (n.clone(), all.iter().find(|r| &container_name(r) == n).cloned(), Some(i))).collect();
+        let mut manual: Vec<_> =
+            all.iter().filter(|r| !names.contains(&container_name(r))).map(|r| (container_name(r), Some(r.clone()), None)).collect();
+        manual.sort_by(|a, b| a.0.cmp(&b.0));
+        out.extend(manual);
+        out
+    };
+    let auto_count = move || auto.names().len();
+    let manual_count = move || containers.with(|c| c.iter().filter(|r| !auto.is_auto(&container_name(r))).count());
+    let last = move || auto.data.with(|d| d["last"].clone());
+    let when = move || auto.data.with(|d| d["when"].as_str().map(String::from));
+
+    view! {
+        <div class="heading"><div><h1>"設定"</h1><p>"コンテナの起動方法・動作モード・このセッション"</p></div></div>
+        <NoticeBar n=notice />
+        <div class="settings">
+            <section class="panel" id="autostart-panel">
+                <div class="sechead">
+                    <div>
+                        <h2>"コンテナの起動方法"</h2>
+                        <p class="muted sm">"「自動」にしたコンテナは、下の時点で上から順に起動します。「手動」のコンテナは起動しません。"</p>
+                    </div>
+                    <button id="autostart-run" disabled=move || running_now.get() || auto_count() == 0 || !auto.available()
+                        on:click=run_now title="自動のコンテナを今すぐ起動して、設定を確かめます">
+                        {move || if running_now.get() { "実行中…" } else { "▶ 今すぐ実行" }}
+                    </button>
+                </div>
+                <div class="when" id="autostart-when">
+                    <span class="whenicon">"⏻"</span>
+                    <div>
+                        <b>"自動起動のタイミング"</b>
+                        <span>{move || when().unwrap_or_else(|| "この起動方法では自動では実行しません（設定ファイルで無効、または開発用の起動）。「今すぐ実行」は使えます".into())}</span>
+                    </div>
+                </div>
+                <Show when=move || !elevated>
+                    <div class="minis">
+                        <div class="mini"><span>"自動"</span><strong id="auto-count">{auto_count}</strong></div>
+                        <div class="mini"><span>"手動"</span><strong>{manual_count}</strong></div>
+                        <div class="mini wide"><span>"前回の実行"</span>
+                            <strong class="sm">{move || {
+                                let l = last();
+                                if l.is_null() { return "まだありません".to_string(); }
+                                let items = l["items"].as_array().cloned().unwrap_or_default();
+                                let ng = items.iter().filter(|i| i["ok"] != true).count();
+                                format!("{}（{}）・{}", fmt_unix(l["finished_at"].as_u64().unwrap_or(0)), l["trigger_label"].as_str().unwrap_or(""),
+                                    if ng == 0 { format!("{} 件成功", items.len()) } else { format!("{ng} 件失敗") })
+                            }}</strong>
+                        </div>
+                    </div>
+                </Show>
+                <Show when=move || elevated>
+                    <div class="msg">"管理者モードのコンテナ（別の wslc セッション）は自動起動の対象外です。昇格を伴う起動を無人で行わないためです。通常モードでログインすると設定できます。"</div>
+                </Show>
+                <Show when=move || !list_error.get().is_empty()><div class="msg ng">{move || list_error.get()}</div></Show>
+                <Show when=move || !elevated>
+                    <ul class="startlist" id="autostart-list">
+                        <For each=rows key=|(n, r, pos)| format!("{n}|{pos:?}|{}", r.as_ref().map(|r| r["summary"]["State"].as_str().unwrap_or("").to_string()).unwrap_or_default()) let((name, row, pos))>
+                            {
+                                let exists = row.is_some();
+                                let running = row.as_ref().is_some_and(|r| r["running"] == true);
+                                let state_text = row.as_ref().map(|r| r["summary"]["State"].as_str().unwrap_or("").to_string()).unwrap_or_else(|| "見つかりません".into());
+                                let image = row.as_ref().map(|r| r["summary"]["Image"].as_str().unwrap_or("").to_string()).unwrap_or_default();
+                                let (up, down, rm) = (name.clone(), name.clone(), name.clone());
+                                view! {
+                                    <li class="startrow" class:auto=pos.is_some() data-name=name.clone()>
+                                        <span class="order">{match pos { Some(i) => format!("{}", i + 1), None => "—".into() }}</span>
+                                        <div class="cinfo">
+                                            <b>{name.clone()}</b>
+                                            <span class="muted sm">{if exists { image } else { "自動起動に登録されていますが、コンテナがありません".into() }}</span>
+                                        </div>
+                                        <span class="badge" class:run=running class:warn=!exists>{state_text}</span>
+                                        <div class="rowact">
+                                            {pos.map(|i| view! {
+                                                <button class="ib" title="先に起動" aria-label="先に起動" disabled=i == 0 on:click=move |_| auto.shift(&up, -1, notice)>"↑"</button>
+                                                <button class="ib" title="後に起動" aria-label="後に起動" disabled={move || i + 1 >= auto.names().len()} on:click=move |_| auto.shift(&down, 1, notice)>"↓"</button>
+                                            })}
+                                            {if exists {
+                                                view! { <StartModeSwitch name=name.clone() auto=auto notice=notice /> }.into_any()
+                                            } else {
+                                                view! { <button class="danger" on:click=move |_| auto.set(&rm, false, notice)>"一覧から外す"</button> }.into_any()
+                                            }}
+                                        </div>
+                                    </li>
+                                }
+                            }
+                        </For>
+                    </ul>
+                    <Show when=move || rows().is_empty()>
+                        <div class="empty">"コンテナがありません。「コンテナ」画面で作成すると、ここで起動方法を選べます。"</div>
+                    </Show>
+                    <Show when=move || last()["items"].as_array().is_some_and(|a| !a.is_empty())>
+                        <details class="lastrun" id="autostart-last">
+                            <summary>{move || format!("前回の実行の詳細（{}）", last()["trigger_label"].as_str().unwrap_or(""))}</summary>
+                            <ul>
+                                {move || last()["items"].as_array().cloned().unwrap_or_default().into_iter().map(|i| {
+                                    let ok = i["ok"] == true;
+                                    view! { <li class:ng=!ok><span class="mark">{if ok { "✓" } else { "✕" }}</span>
+                                        <b>{i["name"].as_str().unwrap_or("").to_string()}</b>
+                                        <span class="muted">{i["message"].as_str().unwrap_or("").to_string()}</span>
+                                        <span class="muted sm">{format!("試行 {} 回", i["attempts"].as_u64().unwrap_or(0))}</span></li> }
+                                }).collect_view()}
+                            </ul>
+                        </details>
+                    </Show>
+                </Show>
+            </section>
+
+            <div class="sidecol">
+                <section class="panel" id="mode-panel">
+                    <h3>"動作モード"</h3>
+                    <p id="mode-name" class="sm">
+                        {move || match mode().as_str() {
+                            "standalone" => "単体モード：このアプリだけで動作しています（ログイン不要。現在の Windows ユーザーの権限で wslc を実行）",
+                            "service" => "サービス連携モード：Windows サービスと連携して動作しています（ログインが必要）",
+                            _ => "確認中…",
+                        }}
+                    </p>
+                    <dl class="kv">
+                        <dt>"サービス"</dt>
+                        <dd><span class="badge" class:run=move || flag("running")>
+                            {move || if flag("running") { "稼働中" } else if flag("registered") { "停止中" } else { "未登録" }}
+                        </span></dd>
+                        <Show when=move || flag("registered")>
+                            <dt>"起動方法"</dt><dd>{move || start_type_label(status.get()["start_type"].as_str().unwrap_or(""))}</dd>
+                        </Show>
+                    </dl>
+                    <p class="sm muted">"サービスとして登録すると、ログオン前から常時動作し、Windows へのサインイン時にコンテナを自動起動できます。"</p>
+                    <button id="open-service" on:click=move |_| on_open_service()>"サービス管理を開く →"</button>
+                </section>
+                <section class="panel" id="session-panel">
+                    <h3>"このセッション"</h3>
+                    <dl class="kv">
+                        <dt>"アカウント"</dt><dd>{account}</dd>
+                        <dt>"wslc セッション"</dt><dd><code>{session}</code></dd>
+                        <dt>"権限"</dt><dd><span class="badge" class:warn=elevated>{if elevated { "管理者（昇格）" } else { "通常" }}</span></dd>
+                    </dl>
+                    <p class="sm muted">"自動起動の設定はアカウントごとに保存され、そのアカウント本人の権限で実行されます。"</p>
+                </section>
+            </div>
+        </div>
+    }
+}
+
+fn start_type_label(v: &str) -> &'static str {
+    match v {
+        "delayed-auto" => "自動（遅延開始）",
+        "auto" => "自動",
+        "manual" => "手動",
+        "disabled" => "無効",
+        _ => "—",
+    }
+}
+
+/// 起動方法の選択肢（値、名前、説明）。
+const START_TYPES: [(&str, &str, &str); 4] = [
+    ("delayed-auto", "自動（遅延開始）", "Windows の起動後、少し遅れて開始します。WSL の準備を待つため推奨"),
+    ("auto", "自動", "Windows の起動と同時に開始します"),
+    ("manual", "手動", "この画面などから開始したときだけ動きます"),
+    ("disabled", "無効", "開始できません。一時的に止めておくとき"),
+];
+
+/// サービス管理：登録・解除・開始・停止・起動方法。
+#[component]
+pub fn Service(elevated: bool) -> impl IntoView {
+    let status = RwSignal::new(Value::Null);
+    let bump = RwSignal::new(0u32);
+    let busy = RwSignal::new(None::<&'static str>);
+    let notice = RwSignal::new(None::<Notice>);
+    let confirm_unregister = RwSignal::new(false);
+    Effect::new(move |_| {
+        bump.track();
+        spawn_local(async move {
+            let r = call("GET", "/service/status", None).await;
+            if r.status == 200 {
+                status.set(r.body);
+            }
+        });
+    });
+    every(Duration::from_secs(3), move || bump.update(|b| *b += 1));
+    let text = move |k: &'static str| status.with(|s| s[k].as_str().unwrap_or("").to_string());
+    let flag = move |k: &'static str| status.with(|s| s[k].as_bool().unwrap_or(false));
+    let mode = move || text("mode");
+    let st = move || text("state");
+    // 操作できるか：Windows で、単体モード（UAC）か、サービス連携モードの管理者セッション
+    let can_operate = move || flag("supported") && (mode() == "standalone" || elevated);
+    let blocked = move || busy.get().is_some() || !can_operate();
+
+    let run = move |label: &'static str, method: &'static str, path: &'static str, body: Option<Value>| {
+        busy.set(Some(label));
         notice.set(Some(Notice {
-            ok: true, text: "管理者権限の確認（UAC）が表示されます。許可してください".into()
+            ok: true,
+            text: if mode() == "standalone" {
+                format!("{label}しています。管理者権限の確認（UAC）が表示されたら許可してください")
+            } else {
+                format!("{label}しています…")
+            },
         }));
         spawn_local(async move {
-            let r = call("POST", "/service/register", None).await;
-            busy.set(false);
+            let r = call(method, path, body).await;
+            busy.set(None);
             if r.ok() {
-                notice.set(Some(Notice {
-                    ok: true, text: "サービスを登録しました。サービスの画面に切り替わります".into()
-                }));
+                notice.set(Some(Notice { ok: true, text: r.body["message"].as_str().unwrap_or("完了しました").to_string() }));
+                if r.body["status"].is_object() {
+                    status.set(r.body["status"].clone());
+                }
             } else {
                 notify(notice, &r);
             }
             bump.update(|b| *b += 1);
         });
     };
+    let state_label = move || match st().as_str() {
+        "running" => "稼働中",
+        "stopped" => "停止中",
+        "start-pending" => "開始中…",
+        "stop-pending" => "停止中…",
+        "not-registered" => "未登録",
+        "" => "確認中",
+        _ => "不明",
+    };
+    let state_desc = move || match st().as_str() {
+        "running" => "サービスが動いています。https://localhost:47800/ で Windows アカウントでログインして使えます。",
+        "stopped" => "サービスは登録されていますが、止まっています。画面アプリは単体モードで動きます。",
+        "start-pending" | "stop-pending" => "状態が変わるまでお待ちください。",
+        "not-registered" => "サービスとして登録されていません。画面アプリは単体モード（このアプリだけ）で動いています。",
+        _ => "",
+    };
+
     view! {
-        <div class="heading"><div><h1>"設定"</h1></div></div>
+        <div class="heading"><div><h1>"サービス"</h1><p>"Windows サービス TsuminiWinSvc の登録・開始・停止と起動方法"</p></div></div>
         <NoticeBar n=notice />
-        <div class="panel" id="mode-panel">
-            <h3>"動作モード"</h3>
-            <p id="mode-name">
-                {move || match mode().as_str() {
-                    "standalone" => "単体モード：このアプリだけで動作しています（ログイン不要。現在の Windows ユーザーの権限で wslc を実行）",
-                    "service" => "サービス連携モード：Windows サービスと連携して動作しています（ログインが必要）",
-                    _ => "確認中…",
-                }}
-            </p>
-            <p>
-                "サービス："
-                <span class="badge" class:run=move || flag("running")>
-                    {move || if flag("running") { "稼働中" } else if flag("registered") { "停止中" } else { "未登録" }}
-                </span>
-            </p>
-            <Show when=move || mode() == "standalone">
-                <p class="sm">"サービスとして登録すると、ログオン前から常時動作し、ブラウザからもアクセスできます。登録には管理者権限（UAC の確認）が必要です。"</p>
-                <button class="primary" id="register-btn" disabled=move || busy.get() || !flag("can_register") on:click=register>
-                    {move || if busy.get() { "登録中…" } else { "サービスとして登録する" }}
-                </button>
-                <Show when=move || !flag("can_register")><p class="sm">{move || if flag("registered") { "サービスは登録済みです。起動後に自動で切り替わります。" } else { "この環境ではサービス登録を利用できません（Windows のみ）。" }}</p></Show>
-            </Show>
+        <Show when=move || !status.get().is_null() && !flag("supported")>
+            <div class="msg">"この環境ではサービスを操作できません（Windows のみ）。"</div>
+        </Show>
+        <Show when=move || mode() == "service" && !elevated && flag("supported")>
+            <div class="msg">"サービスの操作は、管理者モードでログインしたときだけできます（ログイン画面で「管理者モード」を選ぶ）。"</div>
+        </Show>
+        <section class="panel svc-hero" id="service-panel" data-state=st>
+            <div class="svc-icon" class:run=move || st() == "running" class:off=move || st() == "not-registered">"⚙"</div>
+            <div class="svc-main">
+                <div class="svc-title"><b>"TsuminiWinSvc"</b>
+                    <span class="badge" id="service-state" class:run=move || st() == "running" class:warn=move || st().ends_with("pending")>{state_label}</span>
+                </div>
+                <p class="muted sm">{state_desc}</p>
+                <dl class="kv inline">
+                    <dt>"起動方法"</dt><dd>{move || start_type_label(&text("start_type"))}</dd>
+                    <dt>"この画面"</dt><dd>{move || if mode() == "service" { "サービス連携モード" } else { "単体モード" }}</dd>
+                </dl>
+            </div>
+            <div class="svc-actions">
+                <Show when=move || !flag("registered")>
+                    <button class="primary" id="register-btn" disabled=move || blocked() || !flag("can_register")
+                        on:click=move |_| run("サービスを登録", "POST", "/service/register", None)>
+                        {move || if busy.get() == Some("サービスを登録") { "登録中…" } else { "サービスとして登録" }}
+                    </button>
+                </Show>
+                <Show when=move || flag("registered")>
+                    <Show when=move || !flag("running")>
+                        <button class="primary" id="start-btn" disabled=move || blocked() || st() != "stopped" || text("start_type") == "disabled"
+                            title=move || if text("start_type") == "disabled" { "起動方法が「無効」のため開始できません" } else { "" }
+                            on:click=move |_| run("サービスを開始", "POST", "/service/start", None)>"▶ 開始"</button>
+                    </Show>
+                    <Show when=move || flag("running")>
+                        <button id="stop-btn" disabled=blocked on:click=move |_| run("サービスを停止", "POST", "/service/stop", None)>"■ 停止"</button>
+                    </Show>
+                    <button class="danger" id="unregister-btn" disabled=blocked on:click=move |_| confirm_unregister.set(true)>"登録を解除"</button>
+                </Show>
+            </div>
+        </section>
+        <div class="grid2 even svc-grid">
+            <section class="panel" id="start-type-panel">
+                <div class="panelhead"><span>"起動方法"</span><span class="muted sm">"Windows の起動時にサービスをどう開始するか"</span></div>
+                <div class="choices" role="radiogroup" aria-label="起動方法">
+                    {START_TYPES.iter().map(|&(v, name, desc)| view! {
+                        <button class="choice" role="radio" data-value=v
+                            class:on=move || text("start_type") == v aria-checked=move || (text("start_type") == v).to_string()
+                            disabled=move || blocked() || !flag("registered")
+                            on:click=move |_| if text("start_type") != v { run("起動方法を変更", "PUT", "/service/start-type", Some(json!({ "start_type": v }))) }>
+                            <span class="dot"></span>
+                            <span><b>{name}</b>{if v == "delayed-auto" { view! { <em>"推奨"</em> }.into_any() } else { ().into_any() }}<small>{desc}</small></span>
+                        </button>
+                    }).collect_view()}
+                </div>
+                <Show when=move || !flag("registered")><p class="muted sm">"登録すると選べます（登録時は「自動（遅延開始）」）。"</p></Show>
+            </section>
+            <section class="panel">
+                <div class="panelhead"><span>"サービスについて"</span></div>
+                <ul class="facts">
+                    <li><b>"常時動作"</b><span>"ログオン前から動き、ブラウザー（https://localhost:47800/）からも使えます。ログインできるのは TsuminiWinUsers のメンバーです。"</span></li>
+                    <li><b>"コンテナの自動起動"</b><span>"サービスの起動時と Windows へのサインイン時に、各ユーザーが「自動」にしたコンテナを本人の権限で起動します。"</span></li>
+                    <li><b>"必要な権限"</b><span>{move || if mode() == "service" { "サービスの画面からは、管理者モードのログインで操作できます。" } else { "登録・解除・開始・停止・起動方法の変更には、管理者権限の確認（UAC）が出ます。" }}</span></li>
+                    <li><b>"登録を解除しても残るもの"</b><span>"%ProgramFiles%\\TsuminiWin の設定・データ・ログと、許可グループ TsuminiWinUsers。"</span></li>
+                </ul>
+            </section>
         </div>
+        <Show when=move || confirm_unregister.get()>
+            <div class="dialog-bg"><div class="dialog" role="dialog" aria-labelledby="unreg-title">
+                <h2 id="unreg-title">"サービスの登録を解除しますか？"</h2>
+                <p class="sm">"次のことを行います。"</p>
+                <ul class="sm">
+                    <li>"サービス TsuminiWinSvc を停止して削除"</li>
+                    <li>"信頼ストアから TsuminiWin の証明書を削除"</li>
+                    <li>"イベントログのソースを削除"</li>
+                </ul>
+                <p class="sm muted">"設定・データ・ログと許可グループは残ります。サービスで動いているコンテナの自動起動は行われなくなります。"</p>
+                <div class="bar"><span class="spacer"></span>
+                    <button on:click=move |_| confirm_unregister.set(false)>"キャンセル"</button>
+                    <button class="danger" id="unregister-confirm" on:click=move |_| { confirm_unregister.set(false); run("サービスの登録を解除", "POST", "/service/unregister", None) }>"登録を解除"</button>
+                </div>
+            </div></div>
+        </Show>
     }
 }

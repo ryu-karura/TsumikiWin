@@ -1,5 +1,7 @@
 //! TsuminiWin の REST / WebSocket API（設計書 8・10 章）。
 
+pub mod autostart;
+pub mod console;
 mod handlers;
 mod http;
 mod jobs;
@@ -88,6 +90,10 @@ pub struct ApiConfig {
     /// リソース使用量の収集間隔と保持点数（既定 10 秒 × 360 点 = 1 時間）
     pub metrics_interval: Duration,
     pub metrics_capacity: usize,
+    /// コンテナの自動起動に失敗したときの再試行の間隔（回数 = 要素数）
+    pub autostart_retry: Vec<Duration>,
+    /// 自動起動がいつ行われるか（設定画面の説明）。`None` はこの起動方法では自動では行わない
+    pub autostart_when: Option<String>,
 }
 impl Default for ApiConfig {
     fn default() -> Self {
@@ -103,24 +109,107 @@ impl Default for ApiConfig {
             stop_timeout_sec: 10,
             metrics_interval: Duration::from_secs(10),
             metrics_capacity: 360,
+            autostart_retry: vec![Duration::from_secs(10), Duration::from_secs(30)],
+            autostart_when: None,
         }
     }
 }
 
-/// Windows サービスとしての登録・状態の確認（単体モードの画面から登録できるようにする）。
+/// サービスの起動方法（`sc config start=`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum StartType {
+    /// 自動（遅延開始）。`install` の既定
+    DelayedAuto,
+    /// 自動
+    Auto,
+    /// 手動
+    Manual,
+    /// 無効
+    Disabled,
+}
+
+impl StartType {
+    /// `sc config <name> start= <値>` の値
+    pub fn sc_value(self) -> &'static str {
+        match self {
+            StartType::DelayedAuto => "delayed-auto",
+            StartType::Auto => "auto",
+            StartType::Manual => "demand",
+            StartType::Disabled => "disabled",
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            StartType::DelayedAuto => "自動（遅延開始）",
+            StartType::Auto => "自動",
+            StartType::Manual => "手動",
+            StartType::Disabled => "無効",
+        }
+    }
+    /// コマンドライン引数（`delayed-auto` / `auto` / `manual` / `disabled`）から。
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "delayed-auto" => Some(StartType::DelayedAuto),
+            "auto" => Some(StartType::Auto),
+            "manual" => Some(StartType::Manual),
+            "disabled" => Some(StartType::Disabled),
+            _ => None,
+        }
+    }
+    pub fn arg(self) -> &'static str {
+        match self {
+            StartType::DelayedAuto => "delayed-auto",
+            StartType::Auto => "auto",
+            StartType::Manual => "manual",
+            StartType::Disabled => "disabled",
+        }
+    }
+}
+
+/// サービス管理の操作。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServiceOp {
+    Register,
+    Unregister,
+    Start,
+    Stop,
+    SetStartType(StartType),
+}
+
+impl ServiceOp {
+    pub fn name(self) -> &'static str {
+        match self {
+            ServiceOp::Register => "service register",
+            ServiceOp::Unregister => "service unregister",
+            ServiceOp::Start => "service start",
+            ServiceOp::Stop => "service stop",
+            ServiceOp::SetStartType(_) => "service start-type",
+        }
+    }
+}
+
+/// Windows サービスとしての登録・状態（サービス管理画面）。
 #[derive(Debug, Clone, serde::Serialize, PartialEq, Eq)]
 pub struct ServiceStatus {
     /// `"service"`（サービスが提供している）または `"standalone"`（画面アプリの単体モード）
     pub mode: &'static str,
+    pub name: &'static str,
     pub registered: bool,
     pub running: bool,
-    /// この画面から登録できるか（単体モードのみ true）
+    /// `running` / `stopped` / `start-pending` / `stop-pending` / `not-registered` / `unknown`
+    pub state: &'static str,
+    pub start_type: Option<StartType>,
+    /// この環境でサービスを操作できるか（Windows のみ）
+    pub supported: bool,
+    /// この画面から登録できるか（単体モードで未登録のとき）
     pub can_register: bool,
 }
+
 pub trait ServiceControl: Send + Sync {
     fn status(&self) -> ServiceStatus;
-    /// 管理者権限（UAC）で登録して起動する。完了まで待つ
-    fn register(&self) -> BoxFuture<'_, Result<(), String>>;
+    /// 操作する。単体モードは管理者権限（UAC）で実行し、完了まで待つ。成功時は画面に出す説明を返す
+    fn control(&self, op: ServiceOp) -> BoxFuture<'_, Result<String, String>>;
 }
 
 pub struct AppState {
@@ -134,6 +223,8 @@ pub struct AppState {
     pub ip_lockout: session::Lockout,
     pub jobs: JobStore,
     pub metrics: metrics::MetricsStore,
+    pub autostart: autostart::AutostartState,
+    pub console: console::ConsoleStore,
     pub assets: Option<Arc<dyn StaticAssets>>,
     pub service: Option<Arc<dyn ServiceControl>>,
     /// 単体モードの起動トークン。`/launch?k=<token>` でログイン不要の画面セッションを作る（ローカルの他ユーザーには推測できない値）
@@ -169,6 +260,8 @@ impl AppState {
             ip_lockout: session::Lockout::new(cfg.lockout_threshold * 4, cfg.lockout_duration),
             jobs: JobStore::default(),
             metrics: Default::default(),
+            autostart: Default::default(),
+            console: Default::default(),
             cfg,
             auth,
             exec,
@@ -215,10 +308,14 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/jobs/{id}", delete(h::job_cancel))
         .route("/jobs/{id}/stream", get(ws::job_stream))
         .route("/events", get(ws::events))
+        .route("/console", get(h::console_get).delete(h::console_clear))
+        .route("/autostart", get(h::autostart_get).put(h::autostart_put))
+        .route("/autostart/run", post(h::autostart_run))
         .route("/settings/user", get(h::settings_get).put(h::settings_put))
         .route("/settings/wslc", get(h::settings_wslc_unsupported).put(h::settings_wslc_unsupported))
         .route("/service/status", get(h::service_status))
-        .route("/service/register", post(h::service_register))
+        .route("/service/start-type", axum::routing::put(h::service_start_type))
+        .route("/service/{op}", post(h::service_op))
         .route("/admin/sessions", get(h::admin_sessions).delete(h::admin_session_terminate));
     Router::new()
         .nest("/api", api)

@@ -73,7 +73,16 @@ pub async fn guard(State(state): State<Arc<AppState>>, req: Request, next: Next)
         }
     }
     let is_api = req.uri().path().starts_with("/api/");
-    let mut res = next.run(req).await;
+    // コンソールの記録に、要求を出した画面を付ける
+    let screen = req
+        .headers()
+        .get("x-tsw-screen")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string)
+        .or_else(|| req.uri().query().and_then(|q| q.split('&').find_map(|kv| kv.strip_prefix("screen=").map(str::to_string))))
+        .map(|s| crate::console::sanitize_screen(&s))
+        .unwrap_or_default();
+    let mut res = crate::console::SCREEN.scope(screen, next.run(req)).await;
     if is_api {
         res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     }

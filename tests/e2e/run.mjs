@@ -75,7 +75,7 @@ await step("実行中コンテナに CPU・メモリ・PID が表示される", 
 });
 
 await step("停止操作が完了メッセージを出す", async () => {
-  await page.locator("tbody tr", { hasText: "web" }).locator("button").first().click();
+  await page.locator("tbody tr", { hasText: "web" }).locator("td.act button").first().click();
   await page.waitForSelector(".msg.ok");
   assert.match(await page.locator(".msg.ok").innerText(), /完了/);
 });
