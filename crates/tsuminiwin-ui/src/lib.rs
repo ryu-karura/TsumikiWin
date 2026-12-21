@@ -83,12 +83,32 @@ fn Login(on_ok: impl Fn(User) + 'static + Copy + Send + Sync) -> impl IntoView {
     let admin = RwSignal::new(false);
     let err = RwSignal::new(String::new());
     let busy = RwSignal::new(false);
+    // 接続方法：使えるかどうかはサーバーが返す。`other` は「別のユーザー」を選んでいる状態
+    let can_current = RwSignal::new(false);
+    let can_other = RwSignal::new(false);
+    let can_admin = RwSignal::new(false);
+    let other = RwSignal::new(false);
+    let loaded = RwSignal::new(false);
+    spawn_local(async move {
+        let r = call("GET", "/auth/options", None).await;
+        if r.ok() {
+            let flag = |k: &str| r.body[k].as_bool().unwrap_or(false);
+            can_current.set(flag("current_user"));
+            can_other.set(flag("other_user"));
+            can_admin.set(flag("admin_mode"));
+            other.set(!flag("current_user") && flag("other_user"));
+            loaded.set(true);
+        } else {
+            err.set(r.message());
+        }
+    });
     let submit = move || {
         busy.set(true);
         err.set(String::new());
+        let as_other = other.get_untracked();
         let body = json!({ "account": account.get_untracked(), "password": password.get_untracked(), "admin_mode": admin.get_untracked() });
         spawn_local(async move {
-            let r = call("POST", "/auth/login", Some(body)).await;
+            let r = if as_other { call("POST", "/auth/login", Some(body)).await } else { api::connect_current().await };
             password.set(String::new());
             busy.set(false);
             if r.status == 200 {
@@ -99,19 +119,44 @@ fn Login(on_ok: impl Fn(User) + 'static + Copy + Send + Sync) -> impl IntoView {
             }
         });
     };
+    let choice = move |value: bool, id: &'static str, label: &'static str, enabled: RwSignal<bool>| {
+        view! {
+            <button type="button" id=id class:on=move || other.get() == value aria-pressed=move || (other.get() == value).to_string()
+                disabled=move || !enabled.get()
+                on:click=move |_| { other.set(value); err.set(String::new()); }>{label}</button>
+        }
+    };
+    let blocked = move || loaded.get() && !can_current.get() && !can_other.get();
     view! {
         <div class="login-wrap"><form class="login" on:submit=move |ev| { ev.prevent_default(); submit(); }>
             <div class="brand"><span class="brandmark">"積"</span><span>"TsuminiWin"</span></div>
-            <span class="muted">"Windows アカウントでログイン"</span>
-            <input placeholder="DOMAIN\\ユーザー名 / .\\ユーザー名" autocomplete="username"
-                prop:value=move || account.get() on:input=move |e| account.set(event_target_value(&e)) />
-            <input type="password" placeholder="パスワード" autocomplete="current-password"
-                prop:value=move || password.get() on:input=move |e| password.set(event_target_value(&e)) />
-            <label><input type="checkbox" prop:checked=move || admin.get()
-                on:change=move |e| admin.set(event_target_checked(&e)) />" 管理者モード"</label>
+            <span class="muted">"接続するユーザーを選んでください"</span>
+            <div class="seg">
+                {choice(false, "connect-current", "現在のユーザー", can_current)}
+                {choice(true, "connect-other", "別のユーザー", can_other)}
+            </div>
+            <Show when=move || loaded.get() && !can_other.get()>
+                <p class="fine">"別のユーザーで接続するには、サービスの登録が必要です（接続後に「サービス」画面から登録できます）。"</p>
+            </Show>
+            <Show when=move || other.get()>
+                <input placeholder="DOMAIN\\ユーザー名 / .\\ユーザー名" autocomplete="username"
+                    prop:value=move || account.get() on:input=move |e| account.set(event_target_value(&e)) />
+                <input type="password" placeholder="パスワード" autocomplete="current-password"
+                    prop:value=move || password.get() on:input=move |e| password.set(event_target_value(&e)) />
+                <Show when=move || can_admin.get()>
+                    <label><input type="checkbox" prop:checked=move || admin.get()
+                        on:change=move |e| admin.set(event_target_checked(&e)) />" 管理者モード"</label>
+                </Show>
+            </Show>
+            <Show when=blocked><div class="msg ng">"接続できません。TsuminiWin アプリを開き直してください。"</div></Show>
             <Show when=move || !err.get().is_empty()><div class="msg ng">{move || err.get()}</div></Show>
-            <button class="primary" type="submit" disabled=move || busy.get() || account.get().is_empty()>"ログイン"</button>
-            <p class="fine">"許可グループ TsuminiWinUsers のメンバーのみ利用できます。"</p>
+            <button class="primary" type="submit"
+                disabled=move || busy.get() || !loaded.get() || blocked() || (other.get() && account.get().is_empty())>
+                {move || if other.get() { "接続" } else { "現在のユーザーで接続" }}
+            </button>
+            <Show when=move || can_other.get()>
+                <p class="fine">"許可グループ TsuminiWinUsers のメンバーのみ利用できます。"</p>
+            </Show>
         </form></div>
     }
 }

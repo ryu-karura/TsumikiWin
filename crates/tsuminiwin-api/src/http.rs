@@ -11,6 +11,8 @@ use serde_json::json;
 use std::sync::Arc;
 
 pub const COOKIE: &str = "tsw_sid";
+/// 単体モードの起動トークンを持つ Cookie。
+pub const LAUNCH_COOKIE: &str = "tsw_launch";
 
 pub trait StaticAssets: Send + Sync {
     /// (Content-Type, 内容)
@@ -131,7 +133,7 @@ fn with_security_headers(mut res: Response) -> Response {
     res
 }
 
-fn cookie_value(parts: &Parts, name: &str) -> Option<String> {
+pub fn cookie_value(parts: &Parts, name: &str) -> Option<String> {
     parts
         .headers
         .get_all(header::COOKIE)
@@ -144,8 +146,12 @@ fn cookie_value(parts: &Parts, name: &str) -> Option<String> {
 }
 
 pub fn set_cookie(state: &AppState, value: &str, max_age: i64) -> HeaderValue {
+    set_named_cookie(state, COOKIE, value, max_age)
+}
+
+pub fn set_named_cookie(state: &AppState, name: &str, value: &str, max_age: i64) -> HeaderValue {
     let secure = if state.cfg.secure_cookie { "; Secure" } else { "" };
-    HeaderValue::from_str(&format!("{COOKIE}={value}; Path=/; HttpOnly; SameSite=Strict; Max-Age={max_age}{secure}")).unwrap()
+    HeaderValue::from_str(&format!("{name}={value}; Path=/; HttpOnly; SameSite=Strict; Max-Age={max_age}{secure}")).unwrap()
 }
 
 /// 認証済みセッション。状態を変えるメソッドは `X-CSRF-Token` を要求する（S5）。

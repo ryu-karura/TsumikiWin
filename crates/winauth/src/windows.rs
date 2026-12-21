@@ -2,11 +2,16 @@
 
 use crate::{split_account, AuthError, Authenticator, LogonRequest, LogonType, UserContext};
 use std::ffi::c_void;
+use std::net::{IpAddr, SocketAddr};
 use windows::core::{BOOL, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
     CloseHandle, LocalFree, ERROR_ACCOUNT_DISABLED, ERROR_ACCOUNT_LOCKED_OUT, ERROR_ACCOUNT_RESTRICTION, ERROR_LOGON_FAILURE,
     ERROR_LOGON_TYPE_NOT_GRANTED, ERROR_PASSWORD_EXPIRED, ERROR_PASSWORD_MUST_CHANGE, HANDLE, HLOCAL,
 };
+use windows::Win32::NetworkManagement::IpHelper::{
+    GetExtendedTcpTable, MIB_TCP6TABLE_OWNER_PID, MIB_TCPTABLE_OWNER_PID, TCP_TABLE_OWNER_PID_CONNECTIONS,
+};
+use windows::Win32::Networking::WinSock::{AF_INET, AF_INET6};
 use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows::Win32::Security::{
     CheckTokenMembership, CreateWellKnownSid, DuplicateTokenEx, GetTokenInformation, LogonUserW, LookupAccountNameW, LookupAccountSidW,
@@ -15,10 +20,11 @@ use windows::Win32::Security::{
     LOGON32_PROVIDER_DEFAULT, PSID, SID_NAME_USE, TOKEN_ACCESS_MASK, TOKEN_ALL_ACCESS, TOKEN_ELEVATION, TOKEN_ELEVATION_TYPE,
     TOKEN_LINKED_TOKEN, TOKEN_QUERY, TOKEN_USER,
 };
+use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::System::RemoteDesktop::{
     WTSActive, WTSDisconnected, WTSEnumerateSessionsW, WTSFreeMemory, WTSQueryUserToken, WTS_SESSION_INFOW,
 };
-use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION};
 use windows::Win32::UI::Shell::{GetUserProfileDirectoryW, LoadUserProfileW, UnloadUserProfile, PROFILEINFOW};
 use wslc_runner::Identity;
 use zeroize::Zeroize;
@@ -306,6 +312,83 @@ fn token_account(token: HANDLE) -> windows::core::Result<(String, String)> {
     };
     let s = |v: &[u16]| String::from_utf16_lossy(&v[..v.iter().position(|&c| c == 0).unwrap_or(v.len())]);
     Ok((s(&name), s(&dom)))
+}
+
+/// ループバック接続の相手側ソケット（ローカル `peer`、リモートのポート `server_port`）を持つプロセスの ID。
+fn peer_pid(peer: SocketAddr, server_port: u16) -> Option<u32> {
+    let peer_ip = peer.ip().to_canonical();
+    let family = if peer_ip.is_ipv4() { AF_INET.0 } else { AF_INET6.0 } as u32;
+    let mut len = 0u32;
+    unsafe {
+        let _ = GetExtendedTcpTable(None, &mut len, false, family, TCP_TABLE_OWNER_PID_CONNECTIONS, 0);
+    }
+    // 2 回の呼び出しの間に接続が増えても収まるように余裕を持たせる。u64 はアライメントのため
+    len += 16 * 1024;
+    let mut buf = vec![0u64; (len as usize).div_ceil(8)];
+    let r =
+        unsafe { GetExtendedTcpTable(Some(buf.as_mut_ptr() as *mut c_void), &mut len, false, family, TCP_TABLE_OWNER_PID_CONNECTIONS, 0) };
+    if r != 0 {
+        return None;
+    }
+    // ポートはネットワークバイトオーダーで下位 16 ビットに入る
+    let port = |v: u32| u16::from_be(v as u16);
+    if peer_ip.is_ipv4() {
+        let t = buf.as_ptr() as *const MIB_TCPTABLE_OWNER_PID;
+        let rows = unsafe { std::slice::from_raw_parts((*t).table.as_ptr(), (*t).dwNumEntries as usize) };
+        rows.iter()
+            .find(|r| {
+                IpAddr::from(r.dwLocalAddr.to_ne_bytes()) == peer_ip
+                    && port(r.dwLocalPort) == peer.port()
+                    && IpAddr::from(r.dwRemoteAddr.to_ne_bytes()).is_loopback()
+                    && port(r.dwRemotePort) == server_port
+            })
+            .map(|r| r.dwOwningPid)
+    } else {
+        let t = buf.as_ptr() as *const MIB_TCP6TABLE_OWNER_PID;
+        let rows = unsafe { std::slice::from_raw_parts((*t).table.as_ptr(), (*t).dwNumEntries as usize) };
+        rows.iter()
+            .find(|r| {
+                IpAddr::from(r.ucLocalAddr) == peer_ip
+                    && port(r.dwLocalPort) == peer.port()
+                    && IpAddr::from(r.ucRemoteAddr).is_loopback()
+                    && port(r.dwRemotePort) == server_port
+            })
+            .map(|r| r.dwOwningPid)
+    }
+}
+
+/// プロセスの持ち主の SID と端末セッション ID。
+fn process_owner(pid: u32) -> windows::core::Result<(String, u32)> {
+    let process = Token(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)? });
+    let mut raw = HANDLE::default();
+    unsafe { OpenProcessToken(process.0, TOKEN_QUERY, &mut raw)? };
+    let token = Token(raw);
+    let mut session = 0u32;
+    unsafe { ProcessIdToSessionId(pid, &mut session)? };
+    Ok((sid_string(token.0)?, session))
+}
+
+/// 「現在のユーザーで接続」：ループバックで接続してきたプロセスの持ち主を特定し、本人の実行コンテキストを作る。
+/// サービス（LocalSystem）からだけ使える。パスワードは扱わない。
+///
+/// - 接続元プロセスの持ち主と、その端末セッションにサインインしているユーザーが同じときだけ通す
+///   （`runas` で起動したブラウザーやセッション 0 のサービスは拒否する）
+/// - トークンは [`session_user`] と同じ（非昇格、許可グループのメンバーだけ）
+pub fn peer_user(peer: SocketAddr, server_port: u16, allowed_group: &str) -> Result<UserContext, AuthError> {
+    let pid = peer_pid(peer, server_port).ok_or_else(|| AuthError::Other("接続元のプロセスが見つかりません".into()))?;
+    let (sid, session) = process_owner(pid).map_err(|e| AuthError::Other(format!("接続元プロセス {pid} を確認できません: {e}")))?;
+    // 確認の間にプロセス ID が再利用されていないこと
+    if peer_pid(peer, server_port) != Some(pid) {
+        return Err(AuthError::Other("接続元のプロセスが変わりました".into()));
+    }
+    if session == 0 {
+        return Err(AuthError::NotAllowed);
+    }
+    let ctx = session_user(session, allowed_group)?;
+    if ctx.sid != sid {
+        return Err(AuthError::NotAllowed);
+    }
+    Ok(ctx)
 }
 
 /// Windows にサインインしている本人のトークン（`WTSQueryUserToken`）から実行コンテキストを作る。

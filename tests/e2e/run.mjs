@@ -20,6 +20,9 @@ await page.goto(URL);
 await step("ログイン画面が表示される", async () => {
   await page.waitForSelector(".login-wrap");
   assert.match(await page.locator(".brand").first().innerText(), /TsuminiWin/);
+  // --dev-auth は接続元を特定できないので「現在のユーザー」は押せず、別のユーザーが選ばれる
+  await page.waitForSelector("input[type=password]");
+  assert.equal(await page.locator("#connect-current").isDisabled(), true);
 });
 
 await step("誤ったパスワードはエラーを表示して画面に留まる", async () => {

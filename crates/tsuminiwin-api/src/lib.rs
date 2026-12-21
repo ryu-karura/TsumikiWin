@@ -94,6 +94,8 @@ pub struct ApiConfig {
     pub autostart_retry: Vec<Duration>,
     /// 自動起動がいつ行われるか（設定画面の説明）。`None` はこの起動方法では自動では行わない
     pub autostart_when: Option<String>,
+    /// ユーザー名とパスワードで別のユーザーとして接続できるか（単体モード・`--no-auth` は不可）
+    pub other_user: bool,
 }
 impl Default for ApiConfig {
     fn default() -> Self {
@@ -111,8 +113,15 @@ impl Default for ApiConfig {
             metrics_capacity: 360,
             autostart_retry: vec![Duration::from_secs(10), Duration::from_secs(30)],
             autostart_when: None,
+            other_user: true,
         }
     }
+}
+
+/// 「現在のユーザーで接続」（パスワードなし）。接続してきた本人を特定して、その本人の実行コンテキストを返す。
+pub trait LocalUser: Send + Sync {
+    /// `peer` はループバックの接続元アドレス。本人と確かめられなければエラー。
+    fn logon(&self, peer: std::net::SocketAddr) -> BoxFuture<'_, Result<winauth::UserContext, winauth::AuthError>>;
 }
 
 /// サービスの起動方法（`sc config start=`）。
@@ -227,8 +236,10 @@ pub struct AppState {
     pub console: console::ConsoleStore,
     pub assets: Option<Arc<dyn StaticAssets>>,
     pub service: Option<Arc<dyn ServiceControl>>,
-    /// 単体モードの起動トークン。`/launch?k=<token>` でログイン不要の画面セッションを作る（ローカルの他ユーザーには推測できない値）
+    /// 単体モードの起動トークン。`/launch?k=<token>` を開いた画面だけが「現在のユーザーで接続」できる（ローカルの他ユーザーには推測できない値）
     pub launch_token: Option<String>,
+    /// サービス連携モード・`--no-auth` の「現在のユーザーで接続」。`None` は使えない
+    pub local_user: Option<Arc<dyn LocalUser>>,
 }
 
 impl AppState {
@@ -240,7 +251,7 @@ impl AppState {
         audit: Arc<dyn AuditSink>,
         assets: Option<Arc<dyn StaticAssets>>,
     ) -> Arc<Self> {
-        Self::new_with(cfg, auth, exec, store, audit, assets, None, None)
+        Self::new_with(cfg, auth, exec, store, audit, assets, None, None, None)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -253,6 +264,7 @@ impl AppState {
         assets: Option<Arc<dyn StaticAssets>>,
         service: Option<Arc<dyn ServiceControl>>,
         launch_token: Option<String>,
+        local_user: Option<Arc<dyn LocalUser>>,
     ) -> Arc<Self> {
         Arc::new(Self {
             sessions: session::SessionStore::new(cfg.idle_timeout, cfg.absolute_timeout, cfg.max_parallel_per_user),
@@ -270,6 +282,7 @@ impl AppState {
             assets,
             service,
             launch_token,
+            local_user,
         })
     }
 }
@@ -278,6 +291,8 @@ pub fn router(state: Arc<AppState>) -> Router {
     use handlers as h;
     let api = Router::new()
         .route("/auth/login", post(h::login))
+        .route("/auth/current", post(h::login_current))
+        .route("/auth/options", get(h::login_options))
         .route("/auth/logout", post(h::logout))
         .route("/auth/me", get(h::me))
         .route("/system/info", get(h::system_info))

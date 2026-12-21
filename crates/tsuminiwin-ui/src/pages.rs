@@ -814,7 +814,7 @@ pub fn Settings(
                     <h3>"動作モード"</h3>
                     <p id="mode-name" class="sm">
                         {move || match mode().as_str() {
-                            "standalone" => "単体モード：このアプリだけで動作しています（ログイン不要。現在の Windows ユーザーの権限で wslc を実行）",
+                            "standalone" => "単体モード：このアプリだけで動作しています（パスワード不要。現在の Windows ユーザーの権限で wslc を実行）",
                             "service" => "サービス連携モード：Windows サービスと連携して動作しています（ログインが必要）",
                             _ => "確認中…",
                         }}

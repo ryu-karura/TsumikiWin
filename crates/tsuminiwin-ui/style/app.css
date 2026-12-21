@@ -83,6 +83,7 @@ code.cmd { display:block; background:var(--bg); padding:6px 8px; border-radius:6
 .seg button + button { border-left:1px solid #d5dce6; }
 .seg button.on { background:var(--accent2); color:#315f9f; }
 .seg button:disabled { opacity:.6; }
+.login .seg { display:flex; } .login .seg button { flex:1; padding:8px; }
 .pill { border-radius:999px; padding:2px 10px; font-size:11px; color:var(--muted); background:#fff; white-space:nowrap; }
 .pill.on { background:var(--accent2); border-color:#c7d8f2; color:#315f9f; }
 .settings { display:grid; grid-template-columns:minmax(0,1fr) 320px; gap:14px; align-items:start; }

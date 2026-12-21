@@ -1,4 +1,4 @@
-// 単体モード（サービス未登録・ログイン不要）の E2E。
+// 単体モード（サービス未登録・パスワードなし）の E2E。
 // 前提：`tsuminiwin-svc standalone --wslc <偽wslc>` を起動済みで、その 1 行目の URL を TSW_STANDALONE_URL に渡す。
 import { chromium } from "playwright";
 import assert from "node:assert/strict";
@@ -23,8 +23,23 @@ await step("誤った起動トークンは拒否される", async () => {
   assert.equal(r.status(), 403);
 });
 
-await step("起動 URL を開くとログインなしでホームが出る", async () => {
+await step("起動トークンがない画面は現在のユーザーで接続できない", async () => {
+  await page.goto(origin);
+  await page.waitForSelector(".login-wrap .msg.ng");
+  assert.equal(await page.locator("#connect-current").isDisabled(), true);
+  const r = await ctx.request.post(`${origin}/api/auth/current`, { headers: { "x-tsw-connect": "1" } });
+  assert.equal(r.status(), 403);
+});
+
+await step("起動 URL を開くとログイン画面が出て、別のユーザーは押せない", async () => {
   await page.goto(LAUNCH);
+  await page.waitForSelector("button.primary:not([disabled])");
+  assert.equal(await page.locator("#connect-other").isDisabled(), true);
+  assert.equal(await page.locator("input[type=password]").count(), 0);
+});
+
+await step("現在のユーザーで接続するとホームが出る", async () => {
+  await page.click("button.primary");
   await page.waitForSelector(".stats");
   assert.equal(await page.locator(".login-wrap").count(), 0);
 });
@@ -136,6 +151,12 @@ await step("狭い画面でも設定ページが横にはみ出さない", async
   const over = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   assert.equal(over, 0);
   await page.setViewportSize({ width: 1440, height: 900 });
+});
+
+await step("ログアウトするとログイン画面に戻り、再び接続できる", async () => {
+  await page.click("button:has-text('ログアウト')");
+  await page.click("button.primary:not([disabled])");
+  await page.waitForSelector(".stats");
 });
 
 await step("ページ内の JavaScript エラーがない", async () => {

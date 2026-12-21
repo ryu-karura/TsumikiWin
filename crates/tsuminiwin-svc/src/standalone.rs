@@ -1,8 +1,8 @@
 //! 単体モード：サービス未登録でも、現在のユーザー権限で画面と API を動かす。
 //!
 //! - 待受は `127.0.0.1` の任意ポート（HTTP）。外部からは到達できない
-//! - ログイン画面は使わない。起動ごとに作る一回限りでない「起動トークン」付き URL
-//!   （`/launch?k=...`）を開くと、現在のユーザーのセッションが作られる
+//! - 起動ごとに作る「起動トークン」付き URL（`/launch?k=...`）を開くとログイン画面が出て、
+//!   「現在のユーザーで接続」（ユーザー名・パスワードなし）だけを選べる
 //! - `wslc` は現在のユーザーのまま `StdSpawner` で実行する（トークンの切替なし）
 
 use crate::paths::Paths;
@@ -16,13 +16,11 @@ use tsuminiwin_api::{router, session::random_token, store::Store, AppState, Audi
 use winauth::{AuthError, LogonRequest, UserContext};
 use wslc_runner::{Runner, StdSpawner};
 
-/// 単体モードではパスワード認証を使わない。
+/// 単体モードではパスワード認証（別のユーザーでの接続）を使わない。
 struct NoLogin;
 impl DynAuth for NoLogin {
     fn logon(&self, _req: LogonRequest) -> BoxFuture<'_, Result<UserContext, AuthError>> {
-        Box::pin(async {
-            Err(AuthError::Other("単体モードではログインは不要です。アプリを開き直してください".into()))
-        })
+        Box::pin(async { Err(AuthError::NotAllowed) })
     }
 }
 
@@ -69,6 +67,7 @@ pub async fn start(o: &Options) -> Result<Running> {
     let mut api_cfg = cfg.api_config();
     api_cfg.secure_cookie = false; // 127.0.0.1 の HTTP
     api_cfg.allow_admin_mode = false;
+    api_cfg.other_user = false;
     api_cfg.idle_timeout = Duration::from_secs(30 * 24 * 3600);
     api_cfg.absolute_timeout = Duration::from_secs(30 * 24 * 3600);
     api_cfg.allowed_hosts = vec!["127.0.0.1".into(), "localhost".into()];
@@ -87,6 +86,7 @@ pub async fn start(o: &Options) -> Result<Running> {
         Some(Arc::new(assets::Embedded)),
         Some(Arc::new(service_ctl::Control { standalone: true })),
         Some(token.clone()),
+        None,
     );
     // コンテナの自動起動（現在のユーザー。画面のセッションと同じ SID で設定を引く）
     if cfg.autostart.enabled {
