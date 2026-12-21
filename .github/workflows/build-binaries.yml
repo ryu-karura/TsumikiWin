@@ -61,7 +61,7 @@ jobs:
           "$h  $name.zip" | Out-File -Encoding ascii "dist/SHA256SUMS.txt"
           Get-Content dist/SHA256SUMS.txt
           "version=$version" >> $env:GITHUB_OUTPUT
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: tsuminiwin-windows-x64
           path: dist/*
