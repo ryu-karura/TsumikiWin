@@ -64,7 +64,7 @@ fn main() {
         ),
         ["volume", "list", ..] => out(&args, "{\"Name\":\"data\",\"Driver\":\"local\"}\n"),
         ["network", "list", ..] => out(&args, "{\"Name\":\"bridge\",\"Driver\":\"bridge\"}\n"),
-        ["container", "inspect", .., id] => out(&args, &format!("[{{\"Id\":\"{id}\",\"Mounts\":[]}}]\n")),
+        ["container", "inspect", .., id] => out(&args, &format!("[{{\"Id\":\"{id}\",\"Name\":\"/web\",\"Config\":{{\"Image\":\"nginx\",\"Env\":[\"A=1\"]}},\"HostConfig\":{{\"PortBindings\":{{\"80/tcp\":[{{\"HostPort\":\"8080\"}}]}}}},\"Mounts\":[]}}]\n")),
         ["container", "logs", ..] => out(&args, "line1\nline2\nline3\n"),
         ["image", "pull", .., img] => out(&args, &format!("pulling {img}\ndone\n")),
         ["registry", "login", ..] => {

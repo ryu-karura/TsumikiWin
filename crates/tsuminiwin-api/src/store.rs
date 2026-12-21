@@ -2,6 +2,7 @@
 
 use rusqlite::{params, Connection};
 use serde::Serialize;
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -43,6 +44,8 @@ CREATE TABLE IF NOT EXISTS container_autostart (
 CREATE TABLE IF NOT EXISTS export_history (
   sid TEXT NOT NULL, kind TEXT NOT NULL, path TEXT NOT NULL, target TEXT NOT NULL, created_at INTEGER NOT NULL,
   PRIMARY KEY (sid, kind, path));
+CREATE TABLE IF NOT EXISTS run_template (sid TEXT NOT NULL, name TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (sid, name));
+CREATE TABLE IF NOT EXISTS autostart_delay (sid TEXT NOT NULL, name TEXT NOT NULL, sec INTEGER NOT NULL, PRIMARY KEY (sid, name));
 ";
 
 impl Store {
@@ -85,6 +88,43 @@ impl Store {
         tx.execute("DELETE FROM container_autostart WHERE sid = ?1", params![sid])?;
         for (i, n) in names.iter().enumerate() {
             tx.execute("INSERT OR IGNORE INTO container_autostart (sid, name, position) VALUES (?1, ?2, ?3)", params![sid, n, i as i64])?;
+        }
+        tx.commit()
+    }
+
+    /// 実行テンプレート `(名前, RunSpec の JSON)`。名前順。
+    pub fn templates(&self, sid: &str) -> Vec<(String, String)> {
+        let c = self.db.lock().unwrap();
+        let Ok(mut st) = c.prepare("SELECT name, json FROM run_template WHERE sid = ?1 ORDER BY name") else {
+            return vec![];
+        };
+        st.query_map(params![sid], |r| Ok((r.get(0)?, r.get(1)?))).map(|it| it.flatten().collect()).unwrap_or_default()
+    }
+    pub fn put_template(&self, sid: &str, name: &str, json: &str) -> rusqlite::Result<()> {
+        let c = self.db.lock().unwrap();
+        c.execute("INSERT OR REPLACE INTO run_template (sid, name, json) VALUES (?1,?2,?3)", params![sid, name, json])?;
+        Ok(())
+    }
+    pub fn remove_template(&self, sid: &str, name: &str) -> rusqlite::Result<()> {
+        let c = self.db.lock().unwrap();
+        c.execute("DELETE FROM run_template WHERE sid = ?1 AND name = ?2", params![sid, name])?;
+        Ok(())
+    }
+
+    /// 自動起動で、起動する前に待つ秒数（0 は載せない）。
+    pub fn autostart_delays(&self, sid: &str) -> HashMap<String, u32> {
+        let c = self.db.lock().unwrap();
+        let Ok(mut st) = c.prepare("SELECT name, sec FROM autostart_delay WHERE sid = ?1") else {
+            return HashMap::new();
+        };
+        st.query_map(params![sid], |r| Ok((r.get(0)?, r.get(1)?))).map(|it| it.flatten().collect()).unwrap_or_default()
+    }
+    pub fn set_autostart_delays(&self, sid: &str, delays: &HashMap<String, u32>) -> rusqlite::Result<()> {
+        let mut c = self.db.lock().unwrap();
+        let tx = c.transaction()?;
+        tx.execute("DELETE FROM autostart_delay WHERE sid = ?1", params![sid])?;
+        for (n, sec) in delays.iter().filter(|(_, s)| **s > 0) {
+            tx.execute("INSERT INTO autostart_delay (sid, name, sec) VALUES (?1,?2,?3)", params![sid, n, sec])?;
         }
         tx.commit()
     }

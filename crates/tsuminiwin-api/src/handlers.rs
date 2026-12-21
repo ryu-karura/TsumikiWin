@@ -310,11 +310,24 @@ pub async fn containers_stats(State(state): St, Authed(s): Authed) -> R {
 }
 
 pub async fn containers_run(State(state): St, Authed(s): Authed, Json(spec): Json<RunBody>) -> R {
+    // 置き換える場合も、先に新しい設定を検査する（不正な入力で元のコンテナを失わない）
     let cmd = c::container_run(&spec.spec, spec.create_only)?;
     let display = cmd.display();
+    if let Some(old) = spec.replace.as_deref() {
+        let remove = c::container_action(ContainerAction::Remove, &[old.to_string()], true, false, state.cfg.stop_timeout_sec)?;
+        let r = exec(&state, &s, remove).await?;
+        audit(&state, &s, "container replace", old, r.outcome.as_str());
+        if !r.outcome.is_ok() {
+            return Ok(op_response(&r, None));
+        }
+    }
     let r = exec(&state, &s, cmd).await?;
     audit(&state, &s, if spec.create_only { "container create" } else { "container run" }, &spec.spec.image, r.outcome.as_str());
-    Ok(op_response(&r, Some(json!({ "container_id": r.stdout.trim(), "command": display }))))
+    let mut data = json!({ "container_id": r.stdout.trim(), "command": display });
+    if spec.replace.is_some() && !r.outcome.is_ok() {
+        data["removed_original"] = json!(true);
+    }
+    Ok(op_response(&r, Some(data)))
 }
 
 #[derive(Deserialize)]
@@ -323,6 +336,68 @@ pub struct RunBody {
     spec: c::RunSpec,
     #[serde(default)]
     create_only: bool,
+    /// 作成の前に削除する元のコンテナ（作り直し）
+    #[serde(default)]
+    replace: Option<String>,
+}
+
+/// 作り直し用に、既存コンテナの設定を返す。
+pub async fn container_recreate_spec(State(state): St, Authed(s): Authed, axum::extract::Path(id): axum::extract::Path<String>) -> R {
+    let r = exec(&state, &s, c::container_inspect(&id)?).await?;
+    if !r.outcome.is_ok() {
+        return Ok(op_response(&r, None));
+    }
+    let list = parse_inspect(&r.stdout).map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, format!("wslc の出力を解析できません: {e}")))?;
+    let Some(v) = list.first() else { return Err(ApiError::new(StatusCode::NOT_FOUND, "コンテナがありません")) };
+    let (spec, notes) = crate::recreate::from_inspect(v);
+    Ok(Json(json!({ "spec": spec, "notes": notes })).into_response())
+}
+
+// ---------- 実行テンプレート ----------
+
+pub async fn templates_get(State(state): St, Authed(s): Authed) -> Json<Value> {
+    let list: Vec<Value> = state
+        .store
+        .templates(&s.user.sid)
+        .into_iter()
+        .filter_map(|(name, spec)| serde_json::from_str::<Value>(&spec).ok().map(|spec| json!({ "name": name, "spec": spec })))
+        .collect();
+    Json(json!(list))
+}
+
+#[derive(Deserialize)]
+pub struct TemplateBody {
+    name: String,
+    #[serde(default)]
+    spec: c::RunSpec,
+}
+
+fn internal(e: impl std::fmt::Display) -> ApiError {
+    ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
+}
+
+pub async fn templates_put(State(state): St, Authed(s): Authed, Json(b): Json<TemplateBody>) -> R {
+    let name = b.name.trim();
+    if name.is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control) {
+        return Err(ApiError::bad("テンプレート名は 1〜64 文字で指定してください"));
+    }
+    let text = serde_json::to_string(&b.spec).map_err(internal)?;
+    if text.len() > 64 * 1024 {
+        return Err(ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "テンプレートが大きすぎます"));
+    }
+    let known = state.store.templates(&s.user.sid);
+    if known.len() >= 100 && !known.iter().any(|(n, _)| n == name) {
+        return Err(ApiError::bad("テンプレートは 100 件までです"));
+    }
+    state.store.put_template(&s.user.sid, name, &text).map_err(internal)?;
+    audit(&state, &s, "template save", name, "success");
+    Ok(Json(json!({ "ok": true })).into_response())
+}
+
+pub async fn templates_delete(State(state): St, Authed(s): Authed, Json(b): Json<NameBody>) -> R {
+    state.store.remove_template(&s.user.sid, &b.name).map_err(internal)?;
+    audit(&state, &s, "template delete", &b.name, "success");
+    Ok(Json(json!({ "ok": true })).into_response())
 }
 
 pub async fn container_inspect(State(state): St, Authed(s): Authed, axum::extract::Path(id): axum::extract::Path<String>) -> R {
@@ -706,6 +781,7 @@ fn require_normal(s: &Session) -> R<()> {
 pub async fn autostart_get(State(state): St, Authed(s): Authed) -> Json<Value> {
     Json(json!({
         "containers": state.store.autostart(&s.user.sid),
+        "delays": state.store.autostart_delays(&s.user.sid),
         "when": state.cfg.autostart_when,
         "available": !s.user.elevated,
         "running": state.autostart.is_running(&s.user.sid),
@@ -713,9 +789,14 @@ pub async fn autostart_get(State(state): St, Authed(s): Authed) -> Json<Value> {
     }))
 }
 
+const MAX_DELAY_SEC: u32 = 600;
+
 #[derive(Deserialize)]
 pub struct AutostartBody {
     containers: Vec<String>,
+    /// コンテナ名 → 起動前に待つ秒数。省略時は変更しない
+    #[serde(default)]
+    delays: Option<std::collections::HashMap<String, u32>>,
 }
 
 pub async fn autostart_put(State(state): St, Authed(s): Authed, Json(b): Json<AutostartBody>) -> R {
@@ -727,6 +808,12 @@ pub async fn autostart_put(State(state): St, Authed(s): Authed, Json(b): Json<Au
     // 引数インジェクション（`-` 始まり）・不正な文字はここで拒否する
     if !names.is_empty() {
         c::container_action(ContainerAction::Start, &names, false, false, 0)?;
+    }
+    if let Some(d) = &b.delays {
+        if d.len() > 500 || d.values().any(|&v| v > MAX_DELAY_SEC) {
+            return Err(ApiError::bad(format!("起動前の待ち時間は {MAX_DELAY_SEC} 秒以下です")));
+        }
+        state.store.set_autostart_delays(&s.user.sid, d).map_err(internal)?;
     }
     state.store.set_autostart(&s.user.sid, &names).map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     audit(&state, &s, "autostart set", &names.join(","), "success");

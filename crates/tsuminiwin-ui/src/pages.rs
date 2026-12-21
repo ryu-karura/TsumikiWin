@@ -194,6 +194,19 @@ pub fn Containers() -> impl IntoView {
     let query = RwSignal::new(String::new());
     let notice = RwSignal::new(None::<Notice>);
     let show_run = RwSignal::new(false);
+    let recreate = RwSignal::new(None::<Recreate>);
+    let open_recreate = move |id: String, name: String| {
+        spawn_local(async move {
+            let r = call("GET", &format!("/containers/{id}/recreate"), None).await;
+            if r.status == 200 {
+                let notes =
+                    r.body["notes"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
+                recreate.set(Some(Recreate { id, name, spec: r.body["spec"].clone(), notes }));
+            } else {
+                notify(notice, &r);
+            }
+        });
+    };
     let logs_for = RwSignal::new(None::<String>);
     let auto = Autostart::new();
 
@@ -250,6 +263,7 @@ pub fn Containers() -> impl IntoView {
                         let port = first_host_port(&ports);
                         let (sid, sid2, sid3) = (id.clone(), id.clone(), id.clone());
                         let cname = container_name(&r);
+                        let (rid, rname) = (id.clone(), cname.clone());
                         let (cn1, cn2) = (cname.clone(), cname.clone());
                         let is_auto = Memo::new(move |_| auto.is_auto(&cn1));
                         let (i1, i2, i3, i4, i5) = (id.clone(), id.clone(), id.clone(), id.clone(), id.clone());
@@ -271,6 +285,7 @@ pub fn Containers() -> impl IntoView {
                                     <button on:click=move |_| act(if running { "stop" } else { "start" }, vec![i3.clone()])>{if running { "■" } else { "▶" }}</button>
                                     <button on:click=move |_| act("restart", vec![i4.clone()])>"⟳"</button>
                                     <button on:click=move |_| logs_for.set(Some(i5.clone()))>"ログ"</button>
+                                    <button on:click=move |_| open_recreate(rid.clone(), rname.clone())>"作り直し"</button>
                                 </td>
                             </tr>
                         }
@@ -278,7 +293,8 @@ pub fn Containers() -> impl IntoView {
                 </For>
             </tbody>
         </table>
-        <Show when=move || show_run.get()><RunDialog on_close=move |done| { show_run.set(false); if done { bump.update(|b| *b += 1); } } notice=notice /></Show>
+        <Show when=move || show_run.get()><RunDialog on_close=move |done| { show_run.set(false); if done { bump.update(|b| *b += 1); } } notice=notice recreate=None /></Show>
+        {move || recreate.get().map(|r| view! { <RunDialog on_close=move |_| { recreate.set(None); bump.update(|b| *b += 1); } notice=notice recreate=Some(r) /> })}
         {move || logs_for.get().map(|id| view! { <LogsDialog id=id on_close=move || logs_for.set(None) /> })}
     }
 }
@@ -291,53 +307,195 @@ fn lines(s: &str) -> Vec<String> {
     s.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect()
 }
 
+/// 作り直すときの元コンテナと、引き継いだ設定。
+#[derive(Clone)]
+struct Recreate {
+    id: String,
+    name: String,
+    spec: Value,
+    notes: Vec<String>,
+}
+
 #[component]
-fn RunDialog(on_close: impl Fn(bool) + 'static + Copy + Send + Sync, notice: RwSignal<Option<Notice>>) -> impl IntoView {
+fn RunDialog(
+    on_close: impl Fn(bool) + 'static + Copy + Send + Sync,
+    notice: RwSignal<Option<Notice>>,
+    recreate: Option<Recreate>,
+) -> impl IntoView {
     let image = RwSignal::new(String::new());
     let name = RwSignal::new(String::new());
     let ports = RwSignal::new(String::new());
     let volumes = RwSignal::new(String::new());
     let env = RwSignal::new(String::new());
     let restart = RwSignal::new(String::new());
+    let command = RwSignal::new(String::new());
+    let cpus = RwSignal::new(String::new());
+    let memory = RwSignal::new(String::new());
+    let gpus = RwSignal::new(false);
+    let rm = RwSignal::new(false);
+    let replace = RwSignal::new(false);
+    let templates = RwSignal::new(Vec::<Value>::new());
+    let template_name = RwSignal::new(String::new());
+    let save_env = RwSignal::new(false);
     let err = RwSignal::new(String::new());
-    let preview = RwSignal::new(String::new());
+    let saved = RwSignal::new(String::new());
+
+    let fill = move |s: &Value| {
+        let text = |k: &str| s[k].as_str().unwrap_or("").to_string();
+        let list = |k: &str| s[k].as_array().map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("\n")).unwrap_or_default();
+        image.set(text("image"));
+        name.set(text("name"));
+        ports.set(list("ports"));
+        volumes.set(list("volumes"));
+        env.set(list("env"));
+        restart.set(text("restart"));
+        command.set(list("command"));
+        cpus.set(text("cpus"));
+        memory.set(text("memory"));
+        gpus.set(s["gpus"] == true);
+        rm.set(s["rm"] == true);
+    };
+    if let Some(r) = &recreate {
+        fill(&r.spec);
+        name.set(format!("{}-2", r.name));
+    }
+    let load = move || {
+        spawn_local(async move {
+            let r = call("GET", "/templates", None).await;
+            if r.status == 200 {
+                templates.set(r.body.as_array().cloned().unwrap_or_default());
+            }
+        });
+    };
+    load();
+
     let body = move || {
         let opt = |s: String| if s.is_empty() { Value::Null } else { Value::String(s) };
-        json!({ "image": image.get_untracked(), "name": opt(name.get_untracked()), "ports": lines(&ports.get_untracked()),
-                "volumes": lines(&volumes.get_untracked()), "env": lines(&env.get_untracked()), "restart": opt(restart.get_untracked()) })
+        json!({ "image": image.get_untracked().trim(), "name": opt(name.get_untracked()), "ports": lines(&ports.get_untracked()),
+                "volumes": lines(&volumes.get_untracked()), "env": lines(&env.get_untracked()), "restart": opt(restart.get_untracked()),
+                "command": lines(&command.get_untracked()), "cpus": opt(cpus.get_untracked()), "memory": opt(memory.get_untracked()),
+                "gpus": gpus.get_untracked(), "rm": rm.get_untracked() })
     };
-    let run = move |_| {
-        let b = body();
-        spawn_local(async move {
-            let r = call("POST", "/containers", Some(b)).await;
-            if r.ok() {
-                if let Some(c) = r.body["data"]["command"].as_str() {
-                    preview.set(c.to_string());
+    let original = recreate.as_ref().map(|r| (r.id.clone(), r.name.clone()));
+    let original_name = original.as_ref().map(|o| o.1.clone()).unwrap_or_default();
+    let run = {
+        let original = original.clone();
+        move |_| {
+            let mut b = body();
+            if let Some((id, old)) = original.as_ref().filter(|_| replace.get_untracked()) {
+                if !confirm(&format!("コンテナ {old} を削除してから作り直します。コンテナ内だけにあるデータは失われます。よろしいですか？"))
+                {
+                    return;
                 }
-                notify(notice, &r);
-                on_close(true);
+                b["replace"] = json!(id);
+            }
+            spawn_local(async move {
+                let r = call("POST", "/containers", Some(b)).await;
+                if r.ok() {
+                    notify(notice, &r);
+                    on_close(true);
+                } else if r.body["data"]["removed_original"] == true {
+                    // 元は削除済み。入力を残して、直してもう一度実行できるようにする
+                    replace.set(false);
+                    err.set(format!(
+                        "元のコンテナは削除しましたが、作成に失敗しました。内容を直して、もう一度実行してください。\n{}",
+                        r.message()
+                    ));
+                } else {
+                    err.set(r.message());
+                }
+            });
+        }
+    };
+    let pick = move |e| {
+        let n = event_target_value(&e);
+        if let Some(t) = templates.get_untracked().iter().find(|t| t["name"].as_str() == Some(n.as_str())) {
+            fill(&t["spec"]);
+            template_name.set(n);
+        }
+    };
+    let save = move |_| {
+        let mut spec = body();
+        if !save_env.get_untracked() {
+            spec["env"] = json!([]);
+        }
+        let n = template_name.get_untracked();
+        spawn_local(async move {
+            let r = call("PUT", "/templates", Some(json!({ "name": n, "spec": spec }))).await;
+            if r.ok() {
+                saved.set("テンプレートを保存しました".into());
+                err.set(String::new());
+                load();
             } else {
                 err.set(r.message());
             }
         });
     };
+    let remove = move |_| {
+        let n = template_name.get_untracked();
+        if !confirm(&format!("テンプレート {n} を削除します。よろしいですか？")) {
+            return;
+        }
+        spawn_local(async move {
+            let r = call("DELETE", "/templates", Some(json!({ "name": n }))).await;
+            if r.ok() {
+                saved.set("テンプレートを削除しました".into());
+                load();
+            } else {
+                err.set(r.message());
+            }
+        });
+    };
+    let notes = recreate.as_ref().map(|r| r.notes.join("\n"));
+    let title = match &original {
+        Some((_, n)) => format!("{n} を設定を変えて作り直す"),
+        None => "コンテナ実行".to_string(),
+    };
     view! {
         <div class="dialog-bg"><div class="dialog">
-            <h2>"コンテナ実行"</h2>
-            <label>"イメージ（必須）"<input placeholder="nginx:latest" on:input=move |e| image.set(event_target_value(&e)) /></label>
-            <label>"コンテナ名"<input on:input=move |e| name.set(event_target_value(&e)) /></label>
-            <label>"ポート（ホスト:コンテナ/プロトコル、1 行 1 件）"<textarea rows="2" placeholder="8080:80/tcp" on:input=move |e| ports.set(event_target_value(&e))></textarea></label>
-            <label>"ボリューム（名前またはホストパス:コンテナパス）"<textarea rows="2" on:input=move |e| volumes.set(event_target_value(&e))></textarea></label>
-            <label>"環境変数（KEY=VALUE）"<textarea rows="2" on:input=move |e| env.set(event_target_value(&e))></textarea></label>
-            <label>"再起動ポリシー"
-                <select on:change=move |e| restart.set(event_target_value(&e))>
-                    <option value="">"指定なし"</option><option value="no">"no"</option><option value="always">"always"</option>
-                    <option value="on-failure">"on-failure"</option><option value="unless-stopped">"unless-stopped"</option>
+            <h2>{title}</h2>
+            {notes.map(|n| view! { <div class="msg">{n}</div> })}
+            <label>"テンプレートから入力"
+                <select id="template-select" on:change=pick>
+                    <option value="">{move || if templates.get().is_empty() { "保存したテンプレートはありません" } else { "選んでください" }}</option>
+                    {move || templates.get().into_iter().map(|t| {
+                        let n = t["name"].as_str().unwrap_or("").to_string();
+                        view! { <option value=n.clone()>{n.clone()}</option> }
+                    }).collect_view()}
                 </select></label>
+            <label>"イメージ（必須）"<input id="run-image" placeholder="nginx:latest" prop:value=move || image.get() on:input=move |e| image.set(event_target_value(&e)) /></label>
+            <label>"コンテナ名"<input id="run-name" prop:value=move || name.get() on:input=move |e| name.set(event_target_value(&e)) /></label>
+            <label>"ポート（ホスト:コンテナ/プロトコル、1 行 1 件）"<textarea rows="2" placeholder="8080:80/tcp" prop:value=move || ports.get() on:input=move |e| ports.set(event_target_value(&e))></textarea></label>
+            <label>"ボリューム（名前またはホストパス:コンテナパス）"<textarea rows="2" prop:value=move || volumes.get() on:input=move |e| volumes.set(event_target_value(&e))></textarea></label>
+            <label>"環境変数（KEY=VALUE）"<textarea rows="2" prop:value=move || env.get() on:input=move |e| env.set(event_target_value(&e))></textarea></label>
+            <label>"起動コマンド（引数を 1 行に 1 つ。空ならイメージの既定）"<textarea rows="2" placeholder="nginx\n-g\ndaemon off;" prop:value=move || command.get() on:input=move |e| command.set(event_target_value(&e))></textarea></label>
+            <label>"CPU 数（例: 1.5）"<input prop:value=move || cpus.get() on:input=move |e| cpus.set(event_target_value(&e)) /></label>
+            <label>"メモリ上限（例: 512m、2g）"<input prop:value=move || memory.get() on:input=move |e| memory.set(event_target_value(&e)) /></label>
+            <label>"再起動ポリシー（on-failure:回数 も指定可）"
+                <input list="restart-list" prop:value=move || restart.get() on:input=move |e| restart.set(event_target_value(&e)) />
+                <datalist id="restart-list"><option value="no"></option><option value="always"></option><option value="on-failure"></option><option value="unless-stopped"></option></datalist></label>
+            <div class="bar">
+                <label class="check"><input type="checkbox" prop:checked=move || gpus.get() on:change=move |e| gpus.set(event_target_checked(&e)) />" GPU を使う"</label>
+                <label class="check"><input type="checkbox" prop:checked=move || rm.get() on:change=move |e| rm.set(event_target_checked(&e)) />" 終了したら削除"</label>
+            </div>
+            <div class="bar">
+                <input id="template-name" placeholder="テンプレート名" prop:value=move || template_name.get() on:input=move |e| { template_name.set(event_target_value(&e)); saved.set(String::new()); } />
+                <button id="template-save" disabled=move || template_name.get().trim().is_empty() || image.get().is_empty() on:click=save>"保存"</button>
+                <button class="danger" disabled=move || !templates.get().iter().any(|t| t["name"].as_str() == Some(template_name.get().as_str())) on:click=remove>"削除"</button>
+                <label class="check"><input type="checkbox" on:change=move |e| save_env.set(event_target_checked(&e)) />" 環境変数も保存（平文）"</label>
+            </div>
+            <Show when=move || !saved.get().is_empty()><div class="msg ok">{move || saved.get()}</div></Show>
+            {original.is_some().then(|| view! {
+                <label class="check"><span><input type="checkbox" prop:checked=move || replace.get() on:change=move |e| {
+                    let on = event_target_checked(&e);
+                    replace.set(on);
+                    if on { name.set(original_name.clone()); }
+                } />" 元のコンテナを削除して置き換える（オフなら別名で追加し、元は残す）"</span></label>
+            })}
             <Show when=move || !err.get().is_empty()><div class="msg ng">{move || err.get()}</div></Show>
             <div class="bar"><span class="spacer"></span>
                 <button on:click=move |_| on_close(false)>"キャンセル"</button>
-                <button class="primary" disabled=move || image.get().is_empty() on:click=run>"実行"</button></div>
+                <button id="run-submit" class="primary" disabled=move || image.get().trim().is_empty() on:click=run>"実行"</button></div>
         </div></div>
     }
 }
@@ -741,6 +899,27 @@ impl Autostart {
     fn is_auto(&self, name: &str) -> bool {
         self.data.with(|d| d["containers"].as_array().is_some_and(|a| a.iter().any(|v| v.as_str() == Some(name))))
     }
+    fn delay(&self, name: &str) -> u64 {
+        self.data.with(|d| d["delays"][name].as_u64().unwrap_or(0))
+    }
+    fn set_delay(self, name: &str, sec: u64, notice: RwSignal<Option<Notice>>) {
+        self.data.update(|d| {
+            if d.is_object() {
+                if !d["delays"].is_object() {
+                    d["delays"] = json!({});
+                }
+                d["delays"][name] = json!(sec);
+            }
+        });
+        let body = self.data.with_untracked(|d| json!({ "containers": d["containers"], "delays": d["delays"] }));
+        spawn_local(async move {
+            let r = call("PUT", "/autostart", Some(body)).await;
+            if !r.ok() {
+                notify(notice, &r);
+            }
+            self.bump.update(|b| *b += 1);
+        });
+    }
     fn available(&self) -> bool {
         self.data.with(|d| d["available"].as_bool().unwrap_or(false))
     }
@@ -916,6 +1095,7 @@ pub fn Settings(
                                 let state_text = row.as_ref().map(|r| r["summary"]["State"].as_str().unwrap_or("").to_string()).unwrap_or_else(|| "見つかりません".into());
                                 let image = row.as_ref().map(|r| r["summary"]["Image"].as_str().unwrap_or("").to_string()).unwrap_or_default();
                                 let (up, down, rm) = (name.clone(), name.clone(), name.clone());
+                                let (dn, dn2) = (name.clone(), name.clone());
                                 view! {
                                     <li class="startrow" class:auto=pos.is_some() data-name=name.clone()>
                                         <span class="order">{match pos { Some(i) => format!("{}", i + 1), None => "—".into() }}</span>
@@ -925,6 +1105,11 @@ pub fn Settings(
                                         </div>
                                         <span class="badge" class:run=running class:warn=!exists>{state_text}</span>
                                         <div class="rowact">
+                                            {pos.map(|_| view! {
+                                                <label class="muted sm" title="このコンテナを起動する前に待つ秒数（0〜600）">"待ち "
+                                                    <input class="delay" type="number" min="0" max="600" prop:value=move || auto.delay(&dn).to_string()
+                                                        on:change=move |e| auto.set_delay(&dn2, event_target_value(&e).parse().unwrap_or(0), notice) />" 秒"</label>
+                                            })}
                                             {pos.map(|i| view! {
                                                 <button class="ib" title="先に起動" aria-label="先に起動" disabled=i == 0 on:click=move |_| auto.shift(&up, -1, notice)>"↑"</button>
                                                 <button class="ib" title="後に起動" aria-label="後に起動" disabled={move || i + 1 >= auto.names().len()} on:click=move |_| auto.shift(&down, 1, notice)>"↓"</button>

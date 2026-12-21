@@ -6,6 +6,7 @@ mod handlers;
 mod http;
 mod jobs;
 mod metrics;
+mod recreate;
 pub mod session;
 pub mod store;
 mod ws;
@@ -303,6 +304,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/containers/actions", post(h::containers_actions))
         .route("/containers/prune", post(h::containers_prune))
         .route("/containers/{id}", get(h::container_inspect))
+        .route("/containers/{id}/recreate", get(h::container_recreate_spec))
+        .route("/templates", get(h::templates_get).put(h::templates_put).delete(h::templates_delete))
         .route("/containers/{id}/logs", get(ws::container_logs))
         .route("/containers/{id}/exec", get(ws::container_exec))
         .route("/images", get(h::images_list).delete(h::images_delete))

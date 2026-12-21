@@ -318,7 +318,7 @@ pub fn container_cp(src: &str, dst: &str) -> Result<WslcCommand, CommandError> {
 }
 
 /// コンテナ実行ダイアログ（SCR-12）の入力。
-#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct RunSpec {
     pub image: String,
