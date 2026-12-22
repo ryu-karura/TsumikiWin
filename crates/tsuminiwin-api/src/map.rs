@@ -1,4 +1,4 @@
-//! 構成図：コンテナとイメージ・ネットワーク・保存先・通信のつながりの取得と、設定の変更。
+//! 接続図：コンテナとイメージ・ネットワーク・保存先・通信のつながりの取得と、設定の変更。
 //!
 //! - 環境変数の値は画面に送らない。名前だけを返し、変更しないものは反映のときに `inspect` から引き継ぐ
 //! - 通信の向きは wslc から取れない。環境変数の `コンテナ名:ポート` からの推定と、利用者の登録で示す
@@ -431,7 +431,7 @@ async fn run_configure(state: &AppState, s: &Session, id: &str, b: ConfigureBody
     if fixed_network(&v) {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
-            "host・none・ほかのコンテナと共有のネットワークを使うコンテナは、構成図から変更できません。コンテナの画面の「作り直し」を使ってください",
+            "host・none・ほかのコンテナと共有のネットワークを使うコンテナは、接続図から変更できません。コンテナの画面の「作り直し」を使ってください",
         ));
     }
     let before = v["NetworkSettings"]["Networks"].is_object().then(|| network_names(&v));

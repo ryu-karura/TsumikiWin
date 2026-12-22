@@ -44,7 +44,7 @@ Linux と GitHub Actions（windows-latest）のテストは偽 wslc を使う。
 
 - `container inspect` の項目名：`HostConfig` の `PortBindings`・`RestartPolicy`・`NanoCpus`・`Memory`・`Binds`、`Mounts`、`Config.Cmd`
 
-### 構成図
+### 接続図
 
 - `container inspect` の項目名：`Config.ExposedPorts`（待ち受けポート）、`Config.Env`、`HostConfig.NetworkMode`、`NetworkSettings.Networks`
 - `image inspect` の `Config`（`Env`・`Cmd`・`ExposedPorts`）。イメージ由来の設定を除くために使う

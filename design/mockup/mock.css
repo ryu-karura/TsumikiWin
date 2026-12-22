@@ -94,7 +94,7 @@ table.t{border-collapse:collapse;width:100%;font-size:13px}
 .choice.on{border-color:var(--blue);background:var(--blue2);box-shadow:0 0 0 1px var(--blue) inset}.choice b{font-size:13px}.choice small{display:block;color:var(--muted);font-size:12px}
 .choice em{font-style:normal;font-size:10px;font-weight:700;color:var(--green);background:#e9f5ef;border-radius:99px;padding:1px 7px;margin-left:8px}
 .choice .dot{width:16px;height:16px;flex:none;border-radius:50%;border:2px solid #c3ccd8;margin-top:2px}.choice.on .dot{border-color:var(--blue);box-shadow:inset 0 0 0 3px #fff;background:var(--blue)}
-/* 構成図 */
+/* 接続図 */
 .map{position:relative;isolation:isolate;display:grid;grid-template-columns:180px minmax(0,1fr) 190px;gap:0 60px;align-items:start}
 .map button{font:inherit;color:inherit;text-align:left;cursor:pointer;transition:opacity .15s}
 .map button:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
@@ -125,7 +125,7 @@ table.t{border-collapse:collapse;width:100%;font-size:13px}
 .mcols{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:22px}.mcols h3{margin:0 0 6px;font-size:12px;color:#344258}.mdetail .kv{overflow-wrap:anywhere;font-size:12px}
 @media(max-width:1350px){.mcard{flex-direction:column;align-items:stretch;gap:8px}.mmounts{max-width:none}}
 @media(max-width:1100px){.mnet{padding-left:10px}.mnethead{margin-left:0}.map{grid-template-columns:1fr;gap:20px}#map-wires{display:none}.mrel{display:block}.mcol.nets{order:-1}.mcols{grid-template-columns:1fr}.mdetail.open{max-height:50vh}}
-/* 構成図：コンテナ間の通信と、設定の変更 */
+/* 接続図：コンテナ間の通信と、設定の変更 */
 .mcolhead .btn{position:absolute;right:0;top:0;padding:3px 6px}
 #map-wires .link{color:#7a5cc9}#map-wires .link .head{fill:currentColor;stroke:none}#map-wires .hot .head{stroke-width:0}
 #map-wires .sock rect{fill:#fff;stroke:#b9a8e6;stroke-width:1.2}#map-wires .sock text{font:700 11px Consolas,monospace;fill:#5f45a8}#map-wires .sock.used rect{fill:#7a5cc9;stroke:#7a5cc9}#map-wires .sock.used text{fill:#fff}#map-wires .sock.dim{opacity:.35}

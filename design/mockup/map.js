@@ -1,4 +1,4 @@
-// 構成図のモック。データはすべてダミー（API・Rust には接続しない）
+// 接続図のモック。データはすべてダミー（API・Rust には接続しない）
 // - 項目は container list / inspect、image・volume・network list から得る想定
 // - 通信（links）は wslc に情報が無い。環境変数の「コンテナ名:ポート」から推定し（by に変数名）、足りないものは利用者が登録する（by は空）
 // - 待ち受けポート（listen）はイメージの EXPOSE と公開ポートから得る想定

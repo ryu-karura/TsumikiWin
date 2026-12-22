@@ -197,7 +197,7 @@ fn Shell(user: User, on_logout: impl Fn() + 'static + Copy + Send + Sync) -> imp
     };
     let title = move || match page.get() {
         Page::Home => "ホーム",
-        Page::Map => "構成図",
+        Page::Map => "接続図",
         Page::Containers => "コンテナ",
         Page::Images => "イメージ",
         Page::Volumes => "ボリューム",
@@ -223,7 +223,7 @@ fn Shell(user: User, on_logout: impl Fn() + 'static + Copy + Send + Sync) -> imp
                 <div class="brand"><span class="brandmark">"積"</span><span>"TsuminiWin"</span></div>
                 <div class="navlabel">"WORKSPACE"</div>
                 {nav(Page::Home, "▦", "ホーム")}
-                {nav(Page::Map, "❖", "構成図")}
+                {nav(Page::Map, "❖", "接続図")}
                 {nav(Page::Containers, "▣", "コンテナ")}
                 {nav(Page::Images, "◈", "イメージ")}
                 {nav(Page::Volumes, "▤", "ボリューム")}

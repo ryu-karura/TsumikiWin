@@ -144,8 +144,8 @@ await step("コンソールの表示は再読み込み後も保たれ、閉じ�
   await page.waitForSelector("#console");
 });
 
-await step("構成図は積み木で出て、選ぶ・変えることができる", async () => {
-  await page.click("a.navitem:has-text('構成図')");
+await step("接続図は積み木で出て、選ぶ・変えることができる", async () => {
+  await page.click("a.navitem:has-text('接続図')");
   await page.waitForSelector(".btag[data-key='ct|web']");
   assert.equal(await page.locator(".btag:not(.guest)").count(), 2);
   assert.match(await page.locator(".btag[data-key='ct|web']").first().innerText(), /localhost:8080 → 80[\s\S]*db:5432 に届かない（相手が停止中）/);
@@ -173,8 +173,8 @@ await step("構成図は積み木で出て、選ぶ・変えることができ�
   await page.click("a.navitem:has-text('ホーム')");
 });
 
-await step("構成図の線の図につながりと通信先のポートが出る", async () => {
-  await page.click("a.navitem:has-text('構成図')");
+await step("接続図の線の図につながりと通信先のポートが出る", async () => {
+  await page.click("a.navitem:has-text('接続図')");
   await page.waitForSelector(".mcard[data-key='ct|web']");
   assert.equal(await page.locator(".mcard").count(), 2);
   assert.match(await page.locator(".mcard[data-key='ct|web']").innerText(), /localhost:8080 → 80/);
@@ -187,7 +187,7 @@ await step("構成図の線の図につながりと通信先のポートが出�
   assert.ok(!(await page.content()).includes("himitsu"), "環境変数の値は画面に出さない");
 });
 
-await step("構成図で設定を変え、確認してから反映できる", async () => {
+await step("接続図で設定を変え、確認してから反映できる", async () => {
   await page.click(".mcard[data-key='ct|db'].sel"); // 選択を外す
   await page.click(".mcard[data-key='ct|web']");
   await page.click("#map-edit");
@@ -216,7 +216,7 @@ await step("構成図で設定を変え、確認してから反映できる", as
   assert.match(create, /DATABASE_URL=\*\*\*/);
 });
 
-await step("構成図で接続先を登録できる", async () => {
+await step("接続図で接続先を登録できる", async () => {
   await page.click("#map-edit");
   await page.click("#map-links button:has-text('接続先を登録')");
   await page.selectOption("#map-links select", "db");
@@ -228,7 +228,7 @@ await step("構成図で接続先を登録できる", async () => {
   assert.equal(m.containers[0].links.length, 2);
 });
 
-await step("狭い画面でも構成図が横にはみ出さない", async () => {
+await step("狭い画面でも接続図が横にはみ出さない", async () => {
   for (const view of ["#map-lines", "#map-blocks"]) {
     await page.click(view);
     for (const width of [1101, 760]) {

@@ -172,7 +172,7 @@ button.cl-tab { padding:5px 12px; } button.cl-tab:hover, .cl-tab:hover { backgro
 .cl-detail { padding:4px 14px; } .cl-detail .cl-out { margin-left:0; max-height:none; }
 .cl-detail.ng .cl-status { color:#f0a3aa; } .cl-detail.warn .cl-status { color:#f2c47c; } .cl-detail.run .cl-status { color:#9cc0f3; }
 .cl-out.muted { color:var(--conmuted); }
-/* 構成図（design/mockup/mock.css と同じ形） */
+/* 接続図（design/mockup/mock.css と同じ形） */
 .map{position:relative;isolation:isolate;display:grid;grid-template-columns:180px minmax(0,1fr) 190px;gap:0 60px;align-items:start}
 .map button{font:inherit;color:inherit;text-align:left;cursor:pointer;transition:opacity .15s}
 .map button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
@@ -202,7 +202,7 @@ button.cl-tab { padding:5px 12px; } button.cl-tab:hover, .cl-tab:hover { backgro
 .mcols{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:22px}.mcols h3{margin:0 0 6px;font-size:12px;color:#344258}.mdetail .kv{overflow-wrap:anywhere;font-size:12px}
 @media(max-width:1350px){.mcard{flex-direction:column;align-items:stretch;gap:8px}.mmounts{max-width:none}}
 @media(max-width:1100px){.mnet{padding-left:10px}.mnethead{margin-left:0}.map{grid-template-columns:1fr;gap:20px}#map-wires{display:none}.mrel{display:block}.mcol.nets{order:-1}.mcols{grid-template-columns:1fr}.mdetail.open{max-height:50vh}}
-/* 構成図：コンテナ間の通信と、設定の変更 */
+/* 接続図：コンテナ間の通信と、設定の変更 */
 .mcolhead button{position:absolute;right:0;top:0;padding:3px 6px}
 #map-wires .link{color:#7a5cc9}#map-wires .link .head{fill:currentColor;stroke:none}#map-wires .hot .head{stroke-width:0}
 #map-wires .sock rect{fill:#fff;stroke:#b9a8e6;stroke-width:1.2}#map-wires .sock text{font:700 11px Consolas,monospace;fill:#5f45a8}#map-wires .sock.used rect{fill:#7a5cc9;stroke:#7a5cc9}#map-wires .sock.used text{fill:#fff}#map-wires .sock.dim{opacity:.35}
@@ -229,7 +229,7 @@ button.cl-tab { padding:5px 12px; } button.cl-tab:hover, .cl-tab:hover { backgro
 .dialog h3 { margin:8px 0 0; font-size:13px; } .dialog ol { margin:0; padding-left:22px; font-size:13px; } .dialog table { flex:none; } .dialog td { overflow-wrap:anywhere; }
 .fgrid label.check { display:inline-flex; align-items:center; gap:6px; font-size:12px; } .fgrid input[type=checkbox] { margin:0; }
 .dialog td:first-child { white-space:nowrap; } .heading > button { white-space:nowrap; flex:none; }
-/* 構成図：積み木（src/map/blocks.rs）。図形の色は blocks.rs に置く */
+/* 接続図：積み木（src/map/blocks.rs）。図形の色は blocks.rs に置く */
 .mlegend i.w{border-top:4px solid #cfa767}.mlegend i.w.r{border-top-style:dashed}
 .bshelf{display:flex;flex-direction:column;gap:8px;margin-bottom:12px}
 .brow{display:flex;flex-wrap:wrap;gap:6px 8px;align-items:center}.brow h2{margin:0 6px 0 0;font-size:12px;color:#344258;min-width:128px}

@@ -1,4 +1,4 @@
-//! 構成図：コンテナとイメージ・ネットワーク・保存先・通信のつながりと、設定の変更。
+//! 接続図：コンテナとイメージ・ネットワーク・保存先・通信のつながりと、設定の変更。
 //!
 //! - 見せ方は 2 つ：立体の積み木（`blocks`、既定）と、カードを線で結ぶ線の図（この中の `nodes`・`frames`・`draw_wires`。見本は `design/mockup/map.js`）
 //! - 図のデータは `GET /map`。環境変数は名前だけが届く（値は届かない）
@@ -746,7 +746,7 @@ pub fn Map() -> impl IntoView {
     let editing = Memo::new(move |_| cx.edit.with(Option::is_some));
     view! {
         <div class="heading">
-            <div><h1>"構成図"</h1><p>"コンテナが、どのイメージから作られ、どのコンテナのどのポートへ通信し、どこに保存しているか"</p></div>
+            <div><h1>"接続図"</h1><p>"コンテナが、どのイメージから作られ、どのコンテナのどのポートへ通信し、どこに保存しているか"</p></div>
             <button class="primary" disabled=move || editing.get() on:click=move |_| cx.run.set(Some(String::new()))>"+ コンテナ実行"</button>
         </div>
         <NoticeBar n=cx.notice />

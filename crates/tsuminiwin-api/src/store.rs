@@ -95,7 +95,7 @@ impl Store {
         tx.commit()
     }
 
-    /// 構成図に利用者が登録した通信（コンテナ名 → 接続先）。`owner` はユーザーと権限（管理者モードは別のコンテナのため）。
+    /// 接続図に利用者が登録した通信（コンテナ名 → 接続先）。`owner` はユーザーと権限（管理者モードは別のコンテナのため）。
     pub fn links(&self, owner: &str) -> HashMap<String, Vec<Link>> {
         let c = self.db.lock().unwrap();
         let mut out: HashMap<String, Vec<Link>> = HashMap::new();

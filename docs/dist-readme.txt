@@ -36,7 +36,7 @@ TsuminiWin（wslc 用 GUI 管理ツール）
     tsuminiwin-svc.exe service-start / service-stop
     tsuminiwin-svc.exe service-start-type delayed-auto|auto|manual|disabled
 
-【構成図】
+【接続図】
   コンテナが、どのイメージ・ネットワーク・保存先を使い、どのコンテナのどのポートへ接続するかを図で表示する。
   積み木がコンテナ、板がネットワーク、丸太と平たい木が保存先、紫の矢印が接続先。
   タブはネットワークごと。同じコンテナが参加してつながっているネットワークは、1 つのタブにまとまる。
