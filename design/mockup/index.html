@@ -90,20 +90,21 @@
 
     <!-- 構成図 -->
     <section class="page" data-page="map">
-      <div class="heading"><div><h1>構成図</h1><p>コンテナが、どのイメージから作られ、どのネットワークで通信し、どこに保存しているか</p></div><button class="btn primary">＋ コンテナ実行</button></div>
+      <div class="heading"><div><h1>構成図</h1><p>コンテナが、どのイメージから作られ、どのコンテナのどのポートへ通信し、どこに保存しているか</p></div><button class="btn primary">＋ コンテナ実行</button></div>
       <div class="toolbar">
         <label class="check"><input type="checkbox" id="map-running"> 実行中のみ</label>
         <label class="check"><input type="checkbox" id="map-unused" checked> 未使用も表示</label>
         <span class="grow"></span>
-        <div class="mlegend"><span><i></i>イメージから作成</span><span><i class="s"></i>保存（読み書き）</span><span><i class="r"></i>保存（読取専用）</span><span><i class="n"></i>同じ枠＝互いに通信できる</span></div>
+        <div class="mlegend"><span><i></i>イメージから作成</span><span><i class="s"></i>保存（読み書き）</span><span><i class="r"></i>保存（読取専用）</span><span><i class="l"></i>通信（番号は待ち受けポート）</span><span><i class="n"></i>同じ枠＝通信できる範囲</span></div>
       </div>
       <div class="map" id="map-canvas">
         <svg id="map-wires" aria-hidden="true"></svg>
         <div class="mcol"><div class="mcolhead">イメージ<small>コンテナの元</small></div><div id="map-images"></div></div>
-        <div class="mcol nets"><div class="mcolhead">ネットワークとコンテナ<small>枠がネットワーク、白いカードがコンテナ</small></div><div id="map-nets"></div></div>
-        <div class="mcol"><div class="mcolhead">保存先<small>ボリュームと、この PC のフォルダ</small></div><div id="map-stores"></div></div>
+        <div class="mcol nets"><div class="mcolhead">ネットワークとコンテナ<small>枠がネットワーク、白いカードがコンテナ</small><button type="button" class="btn ghost" data-create="net">＋ 作成</button></div><div id="map-nets"></div></div>
+        <div class="mcol"><div class="mcolhead">保存先<small>ボリュームと、PC のフォルダ</small><button type="button" class="btn ghost" data-create="store">＋ 作成</button></div><div id="map-stores"></div></div>
       </div>
-      <div class="panel mdetail" id="map-detail" aria-live="polite"></div>
+      <div class="panel mdetail" id="map-detail"></div>
+      <dialog id="map-dialog" class="mdialog"></dialog>
     </section>
 
     <!-- コンテナ -->

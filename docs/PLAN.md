@@ -16,7 +16,10 @@
 
 ### 機能が無い
 
-- 構成図（コンテナとイメージ・ネットワーク・保存先のつながりを 1 画面に示す）。モックは `design/mockup/index.html#map`
+- 構成図。モックは `design/mockup/index.html#map`
+  - コンテナとイメージ・ネットワーク・保存先のつながりと、コンテナ間の通信（接続先のポート）を 1 画面に示す
+  - 通信は `wslc` から取れないため、環境変数の `コンテナ名:ポート` からの推定と、利用者の登録で示す。環境変数の値は画面に送らない
+  - 設定の変更。ネットワークの接続・切断と自動起動は作り直さずに反映し、ほかはコンテナを作り直す
 - Exec タブ（ConPTY の対話端末）、Files タブ
 - wslc の `settings.yaml` の編集
 - 名前付きパイプ SSO、証明書ピン留め
@@ -45,6 +48,12 @@ Linux と GitHub Actions（windows-latest）のテストは偽 wslc を使う。
 ### 作り直し
 
 - `container inspect` の項目名：`HostConfig` の `PortBindings`・`RestartPolicy`・`NanoCpus`・`Memory`・`Binds`、`Mounts`、`Config.Cmd`
+
+### 構成図（未実装。実装の前に確認する）
+
+- 待ち受けポートを得る `container inspect` の `Config.ExposedPorts` の有無
+- 実行中のコンテナへの `network connect` / `disconnect` がすぐ反映されること、`container run` のネットワーク指定
+- 同じネットワークのコンテナ同士が、コンテナ名で通信できること
 
 ### wslc の仕様
 
