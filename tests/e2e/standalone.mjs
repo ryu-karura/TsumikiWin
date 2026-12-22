@@ -144,7 +144,29 @@ await step("コンソールの表示は再読み込み後も保たれ、閉じ�
   await page.waitForSelector("#console");
 });
 
-await step("構成図につながりと通信先のポートが出る", async () => {
+await step("構成図は積み木で出て、選ぶ・変えることができる", async () => {
+  await page.click("a.navitem:has-text('構成図')");
+  await page.waitForSelector(".btag[data-key='ct|web']");
+  assert.equal(await page.locator(".btag:not(.guest)").count(), 2);
+  assert.match(await page.locator(".btag[data-key='ct|web']").first().innerText(), /localhost:8080 → 80[\s\S]*db:5432 に届かない（相手が停止中）/);
+  await page.waitForFunction(() => document.querySelectorAll("#map-stage .bfloor .link").length === 1);
+  await page.locator(".btag[data-key='ct|web']").first().click();
+  assert.match(await page.locator("#map-detail").innerText(), /設定を変更/);
+  // 編集中は、板のクリックでネットワークを付け外しできる。図にもすぐ反映する
+  await page.click("#map-edit");
+  const nets = () => page.locator("#map-detail input[data-net]:checked").count();
+  const before = await nets();
+  await page.locator(".btray[data-key='net|bridge'] text").dispatchEvent("click");
+  assert.equal(await nets(), before - 1);
+  await page.click("#map-cancel");
+  await page.keyboard.press("Escape");
+  // 見せ方の選択は、画面を移っても残る
+  await page.click("#map-lines");
+  await page.waitForSelector(".mcard");
+  await page.click("a.navitem:has-text('ホーム')");
+});
+
+await step("構成図の線の図につながりと通信先のポートが出る", async () => {
   await page.click("a.navitem:has-text('構成図')");
   await page.waitForSelector(".mcard[data-key='ct|web']");
   assert.equal(await page.locator(".mcard").count(), 2);
@@ -200,9 +222,13 @@ await step("構成図で接続先を登録できる", async () => {
 });
 
 await step("狭い画面でも構成図が横にはみ出さない", async () => {
-  for (const width of [1101, 760]) {
-    await page.setViewportSize({ width, height: 900 });
-    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), 0, `幅 ${width}`);
+  for (const view of ["#map-lines", "#map-blocks"]) {
+    await page.click(view);
+    for (const width of [1101, 760]) {
+      await page.setViewportSize({ width, height: 900 });
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), 0, `${view} 幅 ${width}`);
+    }
+    await page.setViewportSize({ width: 1440, height: 900 });
   }
   await page.setViewportSize({ width: 1440, height: 900 });
 });

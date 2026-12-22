@@ -229,3 +229,29 @@ button.cl-tab { padding:5px 12px; } button.cl-tab:hover, .cl-tab:hover { backgro
 .dialog h3 { margin:8px 0 0; font-size:13px; } .dialog ol { margin:0; padding-left:22px; font-size:13px; } .dialog table { flex:none; } .dialog td { overflow-wrap:anywhere; }
 .fgrid label.check { display:inline-flex; align-items:center; gap:6px; font-size:12px; } .fgrid input[type=checkbox] { margin:0; }
 .dialog td:first-child { white-space:nowrap; } .heading > button { white-space:nowrap; flex:none; }
+/* 構成図：積み木（src/map/blocks.rs）。図形の色は blocks.rs に置く */
+.mlegend i.w{border-top:4px solid #cfa767}.mlegend i.w.r{border-top-style:dashed}
+.bshelf{display:flex;flex-direction:column;gap:8px;margin-bottom:12px}
+.brow{display:flex;flex-wrap:wrap;gap:6px 8px;align-items:center}.brow h2{margin:0 6px 0 0;font-size:12px;color:#344258;min-width:128px}
+.brow.toys{background:#ecd3a8;border:2px solid #a9773a;border-bottom-width:6px;border-radius:8px;padding:6px 12px}.brow.toys h2{color:#3b2a10}.brow.toys .ghost,.brow.toys .muted{color:#3b2a10}
+.bchip{display:inline-flex;align-items:center;gap:7px;padding:3px 10px 3px 6px;text-align:left;max-width:240px}.bchip svg,.bchip>i{flex:none}
+.bchip span{min-width:0;font-weight:400;font-size:11px;line-height:1.35;color:#526075}.bchip b{display:block;font-size:12px;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bchip .log{width:20px;height:22px;border-radius:50%/30%;background:#e6c48d;border:2px solid #bb9354}.bchip .plate{width:24px;height:14px;background:#d5c6ef;border:1px solid #73569f;border-bottom-width:4px;border-radius:3px}
+.bchip.sel,.bchip.joined{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent)}.bchip.dim{opacity:.55}
+.bdesk{position:relative;background:#1d5552;border-radius:14px}.bscroll{overflow-x:auto;border-radius:14px}.bnone{margin:0;padding:48px;text-align:center;color:#d5ebe8}
+.bzoom{position:absolute;right:12px;top:12px;z-index:1;display:flex;gap:4px}
+.bstage{position:relative;margin:0 auto}.bstage svg{position:absolute;left:0;top:0;overflow:visible}.bstage text{user-select:none}
+.bbody,.btray{cursor:pointer}.btray:focus-visible{outline:3px solid #fff;outline-offset:2px}
+.bbody{transition:transform .2s}.bbody.sel:not(.guest){transform:translateY(-10px)}.bbody.off{filter:saturate(.3) brightness(1.12)}
+.bstage .dim{filter:grayscale(.8) opacity(.72)}.bstage .dim.peer{filter:grayscale(.45) opacity(.88)}
+.bfloor path{fill:none;stroke-width:.3;stroke-linejoin:round}.bfloor .link path{stroke:#5b3696}.bfloor .link .under{stroke:#33195f}.bfloor .link .head{fill:#432577;stroke:none}
+.bfloor .keep path{stroke:#f0d3a0}.bfloor .keep .under{stroke:#a87f42}.bfloor .ro path{stroke-dasharray:.42 .26}
+.bport{position:absolute;transform:translate(-50%,-50%);padding:1px 9px;border-radius:7px;border:2px solid #fff;background:#5b3696;color:#fff;font-size:13px;font-weight:700;line-height:1.4;pointer-events:none}
+.btag,.bstore{position:absolute;display:flex;flex-direction:column;border:0;font-weight:400;font-size:12px;line-height:1.45;color:var(--ink);white-space:nowrap;scroll-margin:80px 0 50vh}
+.btag{transform:translate(-50%,calc(-100% - 12px));align-items:center;padding:5px 10px;border-radius:7px;background:#fff}.btag:hover{background:#fff}
+.btag:after{content:"";position:absolute;left:50%;top:100%;width:4px;height:16px;margin-left:-2px;background:var(--ink)}
+.btag>*{max-width:200px;overflow:hidden;text-overflow:ellipsis}.btag b{font-size:13px}.btag i{font-style:normal;font-size:11px;margin-left:6px;padding:0 6px;border-radius:99px;background:#edf0f4;color:#526075}.btag i.run{background:#e2f3ea;color:#17623f}.btag i.ed{background:var(--warn2);color:#7a4f0b}
+.btag .burl{font-weight:600}.btag .mbad{white-space:normal;text-align:center}.btag.guest{flex-direction:row;gap:5px;padding:2px 8px}
+.bstore{transform:translate(-100%,-50%);align-items:flex-end;padding:2px 8px;border-radius:6px;background:#f6e0b9;color:#3b2a10}.bstore:hover{background:#ffeccb}.bstore>*{max-width:150px;overflow:hidden;text-overflow:ellipsis}
+.btag.sel,.bstore.sel{box-shadow:0 0 0 3px #fff,0 0 0 6px var(--ink)}.bstore.joined{box-shadow:0 0 0 3px var(--accent)}.bstage button:focus-visible{outline:3px solid #ffd873;outline-offset:3px}
+@media(prefers-reduced-motion:reduce){.bbody{transition:none}}

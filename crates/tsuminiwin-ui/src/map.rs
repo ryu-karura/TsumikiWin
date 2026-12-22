@@ -1,10 +1,15 @@
-//! 構成図：コンテナとイメージ・ネットワーク・保存先・通信のつながりと、設定の変更。見本は `design/mockup/map.js`。
+//! 構成図：コンテナとイメージ・ネットワーク・保存先・通信のつながりと、設定の変更。
 //!
+//! - 見せ方は 2 つ：立体の積み木（`blocks`、既定）と、カードを線で結ぶ線の図（この中の `nodes`・`frames`・`draw_wires`。見本は `design/mockup/map.js`）
 //! - 図のデータは `GET /map`。環境変数は名前だけが届く（値は届かない）
 //! - 編集中の内容は `edit` に持ち、図にはすぐ反映する。入力欄は `form` が増えたときだけ作り直す（入力中にフォーカスを失わないため）
-//! - 線は描画の後に要素の位置を測って SVG で描く（`draw_wires`）
+//! - 線の図の線は、描画の後に要素の位置を測って SVG で描く（`draw_wires`）
+
+mod blocks;
+mod layout;
 
 use crate::api::call;
+use crate::console::{load_flag, save_flag};
 use crate::pages::{confirm, every, notify, ExportDialog, LogsDialog, Notice, NoticeBar, RunDialog};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -496,6 +501,9 @@ fn draw_wires(d: &Data, sel: Option<&Key>) {
 
 // ---------- 画面 ----------
 
+/// 線の図を選んでいるか（ブラウザーに保存）。
+const KEY_WIRES: &str = "tsw.map.wires";
+
 /// 編集中の設定（変更前, 変更後）。
 type Edit = Option<(Ct, Ct)>;
 
@@ -653,6 +661,12 @@ pub fn Map() -> impl IntoView {
     let error = RwSignal::new(String::new());
     let loaded = RwSignal::new(false);
     let fetching = RwSignal::new(false);
+    let wires = RwSignal::new(load_flag(KEY_WIRES));
+    let (zoom, fit) = (RwSignal::new(None), RwSignal::new(1.0));
+    let show = move |on: bool| {
+        save_flag(KEY_WIRES, on);
+        wires.set(on);
+    };
     Effect::new(move |_| {
         cx.bump.track();
         fetching.set(true);
@@ -699,6 +713,7 @@ pub fn Map() -> impl IntoView {
     });
     let redraw = move || {
         request_animation_frame(move || {
+            blocks::measure(fit);
             let _ = shown.try_with_untracked(|d| cx.sel.try_with_untracked(|s| draw_wires(d, s.as_ref())));
         });
     };
@@ -709,6 +724,7 @@ pub fn Map() -> impl IntoView {
         cx.edit.track();
         cx.notice.track();
         loaded.track();
+        wires.track();
         redraw();
     });
     let resize = window_event_listener(leptos::ev::resize, move |_| redraw());
@@ -732,16 +748,22 @@ pub fn Map() -> impl IntoView {
         <NoticeBar n=cx.notice />
         <Show when=move || !error.get().is_empty()><div class="msg ng">{move || error.get()}</div></Show>
         <div class="bar">
+            <div class="seg" role="group" aria-label="図の見せ方">
+                <button type="button" id="map-blocks" class:on=move || !wires.get() aria-pressed=move || (!wires.get()).to_string() on:click=move |_| show(false)>"積み木"</button>
+                <button type="button" id="map-lines" class:on=move || wires.get() aria-pressed=move || wires.get().to_string() on:click=move |_| show(true)>"線の図"</button>
+            </div>
             <label><input id="map-running" type="checkbox" disabled=move || editing.get() on:change=move |e| cx.only_running.set(event_target_checked(&e)) />" 実行中のみ"</label>
             <label><input id="map-unused" type="checkbox" checked disabled=move || editing.get() on:change=move |e| cx.show_unused.set(event_target_checked(&e)) />" 未使用も表示"</label>
             <span class="spacer"></span>
-            <div class="mlegend">
-                <span><i></i>"イメージから作成"</span><span><i class="s"></i>"保存（読み書き）"</span><span><i class="r"></i>"保存（読取専用）"</span>
-                <span title="wslc からは通信の記録を取れないため、環境変数の「コンテナ名:ポート」からの推定と、登録した接続先を表示しています"><i class="l"></i>"通信（推定・登録）"</span>
-                <span><i class="n"></i>"同じ枠＝通信できる範囲"</span>
-            </div>
+            <Show when=move || wires.get() fallback=blocks_legend>
+                <div class="mlegend">
+                    <span><i></i>"イメージから作成"</span><span><i class="s"></i>"保存（読み書き）"</span><span><i class="r"></i>"保存（読取専用）"</span>
+                    <span title=GUESS><i class="l"></i>"通信（推定・登録）"</span><span><i class="n"></i>"同じ枠＝通信できる範囲"</span>
+                </div>
+            </Show>
         </div>
         <Show when=move || loaded.get() fallback=|| view! { <p class="muted">"読み込み中…"</p> }>
+            <Show when=move || wires.get() fallback=move || view! { <blocks::Blocks cx=cx shown=shown zoom=zoom fit=fit /> }>
             <div class="map" id="map-canvas" class:editing=move || editing.get()>
                 <div class="mcol images"><div class="mcolhead">"イメージ"<small>"コンテナの元"</small></div>{move || nodes(cx, shown, Kind::Image)}</div>
                 <div class="mcol nets"><div class="mcolhead">"ネットワークとコンテナ"<small>"枠がネットワーク、白いカードがコンテナ"</small>
@@ -750,6 +772,7 @@ pub fn Map() -> impl IntoView {
                     <button class="ghost" id="map-new-volume" on:click=move |_| cx.creating.set(Some(Kind::Store))>"＋ 作成"</button></div>{move || nodes(cx, shown, Kind::Store)}</div>
                 <svg id="map-wires" aria-hidden="true"></svg>
             </div>
+            </Show>
             <div class="panel mdetail" id="map-detail" class:open=move || cx.sel.with(Option::is_some)>
                 {move || match (editing.get(), cx.sel.get()) {
                     (true, _) => view! { <EditForm cx=cx /> }.into_any(),
@@ -763,6 +786,18 @@ pub fn Map() -> impl IntoView {
         {move || cx.logs.get().map(|id| view! { <LogsDialog id=id on_close=move || cx.logs.set(None) /> })}
         {move || cx.export.get().map(|(kind, t)| view! { <ExportDialog kind=kind target=t on_close=move || cx.export.set(None) notice=cx.notice /> })}
         {move || cx.run.get().map(|i| view! { <RunDialog on_close=move |done| { cx.run.set(None); if done { cx.refresh(); } } notice=cx.notice recreate=None initial_image=i /> })}
+    }
+}
+
+/// 通信の線についての説明。
+const GUESS: &str = "wslc からは通信の記録を取れないため、環境変数の「コンテナ名:ポート」からの推定と、登録した接続先を表示しています";
+
+fn blocks_legend() -> impl IntoView {
+    view! {
+        <div class="mlegend">
+            <span><i class="n"></i>"板＝通信できる範囲"</span><span title=GUESS><i class="l"></i>"通信（推定・登録）"</span>
+            <span><i class="w"></i>"保存"</span><span><i class="w r"></i>"保存（読取専用）"</span>
+        </div>
     }
 }
 
