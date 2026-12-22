@@ -1,6 +1,6 @@
-# TsuminiWin 初期仕様
+# TsuminiWin 仕様
 
-0.x（先行版）時点の仕様のまとめ。詳しい設計の根拠は設計書 0.2（リポジトリ外）、実機で確かめた事実は `FACTS.md`、作業の進み具合は `PLAN.md`。
+現在の実装（0.x、先行版）の仕様のまとめ。画面のデザインは `DESIGN_FRONTEND.md`、実機で確かめた事実は `FACTS.md`、未実装・未確認の一覧は `PLAN.md`。コードのコメントにある「設計書」は、リポジトリ外の当初の設計書 0.2 を指す。
 
 ## 1. 目的
 
@@ -29,7 +29,7 @@ WSL 標準のコンテナ CLI `wslc.exe` を、Docker Desktop のような GUI �
 - 作り直し：`container inspect` から実行設定を読み、編集して作成する。既定は別名で追加。置き換えは、入力を検査してから元を `remove --force` して作成する（`wslc` に改名・設定変更はない）。読み取れない設定（GPU、ラベル、追加ネットワークなど）は引き継がない
 - 実行テンプレート：実行設定に名前を付けてアカウントごとに保存する。環境変数は選んだときだけ保存する（平文）
 - 自動起動のコンテナごとに、起動前の待ち時間（0〜600 秒）を指定できる
-- 時間のかかる処理（pull、エクスポート・インポート）をジョブとして実行し、進捗の表示と取消。push / build も API はジョブに対応しているが、画面はまだ無い（8 章）
+- 時間のかかる処理（pull、エクスポート・インポート）をジョブとして実行し、進捗の表示と取消。push / build も API はジョブに対応しているが、画面はまだ無い（`PLAN.md`）
 - エクスポート・インポート（ジョブ）。ファイルはこの PC の絶対パスで指定する
   - イメージ：`image save` / `image load`
   - ボリューム：`wslc` に export はないため、補助コンテナ（既定 `alpine:latest`。`tar` があるイメージ）を `container run --rm` で実行し、tar に書き出す・展開する。インポート先が無ければ作成し、あれば同名のファイルを上書きする。取消や時間切れでは補助コンテナが残ることがある
@@ -54,7 +54,7 @@ WSL 標準のコンテナ CLI `wslc.exe` を、Docker Desktop のような GUI �
 | `tsuminiwin-ui` | Web UI（Leptos CSR / wasm32、trunk でビルドし `tsuminiwin-svc` に埋め込む） |
 | `tsuminiwin-desktop` | 画面アプリ `tsuminiwin.exe`（Tauri 2）。モード判定、トレイ、サービス登録・解除、自動起動 |
 
-UI とバックエンドは HTTP(S) で分ける（Tauri IPC は使わない）。サービス連携時は Session 0 のサービスが認証と実行を担うため。理由は `DESIGN_COMPARISON.md`。
+UI とバックエンドは HTTP(S) で分ける（Tauri IPC は使わない）。サービス連携時は Session 0 のサービスが Windows 認証とユーザー権限での `wslc` の起動を担い、画面アプリのプロセス内では完結しないため。同じ画面をブラウザーからも使える。Tauri は表示用の枠に留め、表示するページに Tauri の API を公開しない。
 
 ## 5. 認証と実行権限
 
@@ -135,7 +135,4 @@ GitHub Releases の `TsuminiWin-v<版>-windows-x64.zip`（`tsuminiwin.exe` と `
 
 ## 8. 未実装・未検証
 
-- API だけあり画面が無い：イメージの push・build・タグ付け、レジストリのログイン・ログアウト、ネットワークの接続、コンテナ・ボリューム・ネットワークのクリーンアップ（prune）、wslc のイベント表示
-- 未実装：Exec タブ（ConPTY の対話端末）、Files タブ、`settings.yaml` 編集、名前付きパイプ SSO、証明書ピン留め、Compose、英語 UI（設計書 13 章のフェーズ 2 を含む）
-- 実機（Windows 11 + wslc 3.0.5.0）で `wslc` の出力形式・終了コード・文字コード・管理者トークンの挙動は確認済み（`FACTS.md`）
-- **サービスとしての導入（`LogonUserW` 認証、`CreateProcessAsUserW` での起動、`install`）は実機で未検証**（設計書 V-02・V-08・V-09）。サービスからのコンテナの自動起動（`WTSQueryUserToken`・サインイン通知）と、画面からのサービス管理（UAC 経由の開始・停止・起動方法の変更、サービス自身による停止・解除）も実機で未検証。そのためリリースは先行版（pre-release）
+一覧は `PLAN.md`。`wslc` の出力形式・終了コード・文字コード・管理者トークンの挙動は実機で確認済み（`FACTS.md`）だが、**サービスとしての導入は実機で未検証**。そのためリリースは先行版（pre-release）にしている。

@@ -2,7 +2,7 @@
 
 作業指示の本文はリポジトリ直下の `AGENTS.md`（Claude Code と共通）。作業するフォルダに `AGENTS.md` があれば、それも読むこと。
 
-- `crates/tsuminiwin-ui/AGENTS.md`：画面のデザイン指針
+- `crates/tsuminiwin-ui/AGENTS.md`：画面の作業手順（デザイン方針は `docs/DESIGN_FRONTEND.md`）
 - `crates/tsuminiwin-svc/AGENTS.md`：保存先・ログ・設定・`install`
 - `crates/wslc-commands/AGENTS.md`：wslc の引数の組み立て
 

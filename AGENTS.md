@@ -6,7 +6,7 @@ AI エージェント（Claude Code・GitHub Copilot など）向けの作業指
 ## プロジェクト
 
 `wslc.exe`（WSL のコンテナ CLI）を GUI で操作する Windows 向けツール。Rust の Cargo ワークスペース。
-仕様の全体像は `docs/SPEC.md`、保存先とログは `docs/STORAGE.md`、実機で確かめた wslc の挙動は `docs/FACTS.md`。
+仕様の全体像は `docs/SPEC.md`、画面のデザイン方針は `docs/DESIGN_FRONTEND.md`、保存先とログは `docs/STORAGE.md`、実機で確かめた wslc の挙動は `docs/FACTS.md`。
 
 ```text
 crates/wslc-model        wslc の JSON 出力の型
@@ -15,10 +15,10 @@ crates/wslc-runner       wslc の実行・判定・wslc コマンドログ
 crates/winauth           Windows 認証・トークン
 crates/tsuminiwin-api    REST / WebSocket（axum）
 crates/tsuminiwin-svc    サーバー本体・保存先・ログ・install（AGENTS.md あり）
-crates/tsuminiwin-ui     Web UI（Leptos / wasm32）（AGENTS.md あり：デザイン指針）
+crates/tsuminiwin-ui     Web UI（Leptos / wasm32）（AGENTS.md あり）
 crates/tsuminiwin-desktop 画面アプリ tsuminiwin.exe（Tauri 2）
 design/                  モックアップとスクリーンショット
-docs/                    仕様・事実・計画
+docs/                    仕様・デザイン方針・事実・未実装の一覧
 tests/e2e/               Playwright の E2E
 tools/                   実機で wslc の事実を採取する PowerShell
 ```
@@ -65,14 +65,32 @@ cargo clippy -p tsuminiwin-ui --target wasm32-unknown-unknown
 | 置き場所 | 書くこと |
 |---|---|
 | `README.md` | 概要、使い方、保存先の要約、開発の始め方、文書の索引。短く保つ |
-| `docs/SPEC.md` | 初期仕様（モード、機能、構成、セキュリティ、配布、未実装） |
+| `docs/SPEC.md` | 現在の仕様（モード、機能、構成、セキュリティ、配布） |
+| `docs/DESIGN_FRONTEND.md` | 現在の画面デザイン方針（配色、配置、部品、文言） |
 | `docs/STORAGE.md` | 保存先・ログ・`config.toml` |
 | `docs/FACTS.md` | 実機で確かめた事実だけ（推測は書かない） |
-| `docs/PLAN.md` | 進み具合と未確認事項 |
+| `docs/PLAN.md` | 未実装と未確認の一覧だけ（済んだら消す） |
+| `docs/dist-readme.txt` | 配布 ZIP に `README.txt` として同梱する利用者向けの説明（開発者向けのことは書かない） |
 | フォルダの `AGENTS.md` | そのフォルダで作業するときの指示（設計の全文は書かず、docs を参照させる） |
 
-挙動を変えたら、対応する文書を同じコミットで直す。
+### 文書の直し漏れを防ぐ
+
+文書には **現在の事実だけ** を書く。検討の経緯・完了した作業・古い状態は残さず書き換える（履歴は git で見る）。
+挙動を変えたら、次の文書を **同じコミットで** 直す。
+
+| 変えたもの | 直す文書 |
+|---|---|
+| 機能・動作モード・API・コマンドライン引数 | `docs/SPEC.md`、`docs/PLAN.md`（実装・確認が済んだ項目を消す） |
+| 起動・ログイン・サービス登録など利用者の操作 | `README.md`、`docs/SPEC.md`、`docs/dist-readme.txt` の 3 つとも |
+| 認証・実行権限 | `docs/SPEC.md` 5 章と、2 章のモードの表 |
+| 保存先・ログ・`config.toml` | `docs/STORAGE.md`、`README.md`、`docs/dist-readme.txt` |
+| 画面の見た目・配置・部品 | `docs/DESIGN_FRONTEND.md` |
+| wslc の実機での確認結果 | `docs/FACTS.md`（該当する行を書き換える）、`docs/PLAN.md` |
+| リリース・配布物・CI（`.github/workflows/`） | `README.md`、`docs/SPEC.md` 7 章 |
+| 文書の追加・改名・削除 | `README.md` の文書一覧、上の分担表、各 `AGENTS.md`、`.github/copilot-instructions.md` |
+
+コミットの前に、変えた機能名・ファイル名・設定名・画面の文言を `git grep` で探し、古い記述がほかの文書に残っていないことを確かめる。
 
 ## 実機で未確認のこと
 
-サービスとしての導入（`LogonUserW`、`CreateProcessAsUserW`、`install` / `uninstall`）は実機で未検証。これらを変えるときは、実機確認が要ることをコミットや PR の説明に書く。
+サービスとしての導入（`LogonUserW`、`CreateProcessAsUserW`、`install` / `uninstall`）は実機で未検証。ほかの未確認事項は `docs/PLAN.md` 2 章。これらを変えるときは、実機確認が要ることをコミットや PR の説明に書く。

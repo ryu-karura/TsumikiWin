@@ -38,11 +38,11 @@ GitHub Releases の `TsuminiWin-v<版>-windows-x64.zip` を展開し、`tsuminiw
 
 | 文書 | 内容 |
 |---|---|
-| [`docs/SPEC.md`](docs/SPEC.md) | 初期仕様（動作モード、機能、構成、セキュリティ、配布、未実装） |
+| [`docs/SPEC.md`](docs/SPEC.md) | 仕様（動作モード、機能、構成、セキュリティ、配布） |
 | [`docs/STORAGE.md`](docs/STORAGE.md) | 保存先、ログ（アプリ・wslc コマンド）、`config.toml` |
 | [`docs/FACTS.md`](docs/FACTS.md) | 実機の `wslc` で確かめた事実 |
-| [`docs/PLAN.md`](docs/PLAN.md) | 実装計画と進み具合 |
-| [`docs/DESIGN_COMPARISON.md`](docs/DESIGN_COMPARISON.md) | デザイン提案書との比較、モックの確認結果 |
+| [`docs/PLAN.md`](docs/PLAN.md) | 未実装・未確認の一覧 |
+| [`docs/DESIGN_FRONTEND.md`](docs/DESIGN_FRONTEND.md) | 画面のデザイン方針（配色、配置、部品、文言） |
 | [`docs/dist-readme.txt`](docs/dist-readme.txt) | 配布 ZIP に入れる `README.txt` |
 | [`AGENTS.md`](AGENTS.md) | AI エージェント（Claude Code・GitHub Copilot）向けの作業指示 |
 
