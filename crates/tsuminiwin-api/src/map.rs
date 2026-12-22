@@ -16,8 +16,8 @@ use axum::Json;
 use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{BTreeSet, HashMap};
-use std::sync::Arc;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::{Arc, Mutex};
 use wslc_commands::{self as c, ContainerAction, RunSpec};
 use wslc_model::{parse_inspect, parse_list, ContainerSummary, ImageSummary, NamedResource, ParseError};
 use wslc_runner::{CancelToken, CommandResult, WslcCommand};
@@ -377,8 +377,12 @@ async fn step(state: &AppState, s: &Session, cmd: Result<WslcCommand, c::Command
 /// `None`（今のネットワークを読み取れず、指定も無い）なら何もしない。
 async fn sync_networks(state: &AppState, s: &Session, id: &str, want: Option<&[String]>) -> Result<(), String> {
     let Some(want) = want else { return Ok(()) };
-    let out = step(state, s, c::container_inspect(id)).await?;
-    let v = parse_inspect(&out).map_err(|e| e.to_string())?.into_iter().next().unwrap_or(Value::Null);
+    // 環境変数の値を含むため、コンソールには記録しない
+    let r = quiet(state, s, c::container_inspect(id).map_err(|e| e.to_string())?).await.ok_or("停止中です")?;
+    if !r.outcome.is_ok() {
+        return Err(reason(&r));
+    }
+    let v = parse_inspect(&r.stdout).map_err(|e| e.to_string())?.into_iter().next().unwrap_or(Value::Null);
     let now = network_names(&v);
     let mut failed = vec![];
     for n in want.iter().filter(|n| !now.contains(n)) {
@@ -422,8 +426,33 @@ pub async fn configure(State(state): State<Arc<AppState>>, Authed(s): Authed, Pa
         .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
 }
 
+/// 設定を変更しているユーザー。停止・削除・作成の途中に別の変更が割り込むとコンテナを失うため、1 件ずつにする。
+/// 同じコンテナを名前でも ID でも指定できるので、コンテナではなくユーザーと権限の単位で数える。
+#[derive(Default)]
+pub struct Configuring(Mutex<HashSet<String>>);
+
+struct ConfigureGuard<'a>(&'a Configuring, String);
+
+impl Configuring {
+    fn begin(&self, key: String) -> Option<ConfigureGuard<'_>> {
+        // 断るときにガードを作らない（破棄されると、実行中の側の印まで消してしまう）
+        let added = self.0.lock().unwrap().insert(key.clone());
+        added.then(|| ConfigureGuard(self, key))
+    }
+}
+
+impl Drop for ConfigureGuard<'_> {
+    fn drop(&mut self) {
+        self.0 .0.lock().unwrap().remove(&self.1);
+    }
+}
+
 async fn run_configure(state: &AppState, s: &Session, id: &str, b: ConfigureBody) -> R {
-    let r = exec(state, s, c::container_inspect(id)?).await?;
+    let _guard = state.configuring.begin(crate::console::key_of(s)).ok_or_else(|| {
+        ApiError::new(StatusCode::CONFLICT, "ほかの設定変更を実行中のため、変更していません。終わってから、もう一度実行してください")
+    })?;
+    // 環境変数の値を含むため、コンソールには記録しない
+    let r = quiet(state, s, c::container_inspect(id)?).await.ok_or_else(|| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "停止中です"))?;
     if !r.outcome.is_ok() {
         return Ok(op_response(&r, None));
     }

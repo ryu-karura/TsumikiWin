@@ -236,6 +236,7 @@ pub struct AppState {
     pub metrics: metrics::MetricsStore,
     pub autostart: autostart::AutostartState,
     pub console: console::ConsoleStore,
+    pub configuring: map::Configuring,
     pub assets: Option<Arc<dyn StaticAssets>>,
     pub service: Option<Arc<dyn ServiceControl>>,
     /// 単体モードの起動トークン。`/launch?k=<token>` を開いた画面だけが「現在のユーザーで接続」できる（ローカルの他ユーザーには推測できない値）
@@ -276,6 +277,7 @@ impl AppState {
             metrics: Default::default(),
             autostart: Default::default(),
             console: Default::default(),
+            configuring: Default::default(),
             cfg,
             auth,
             exec,

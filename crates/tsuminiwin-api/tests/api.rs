@@ -717,3 +717,31 @@ async fn configure_recreates_and_restores_on_failure() {
     let log = actions(&a, &sid).await;
     assert!(log[log.len() - 2].contains("container create") && log[log.len() - 2].contains("nginx"), "{log:?}");
 }
+
+#[tokio::test]
+async fn configure_does_not_log_env_values() {
+    let a = app();
+    let (sid, csrf) = login(&a, "rt", false).await;
+    for body in [json!({ "networks": ["backend"] }), json!({ "patch": { "memory": "1g" } })] {
+        let r = call(&a, "POST", "/api/containers/web/configure", Some(&sid), Some(&csrf), Some(body)).await;
+        assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    }
+    let log = call(&a, "GET", "/api/console", Some(&sid), None, None).await.body.to_string();
+    assert!(log.contains("container create") && !log.contains("himitsu"), "{log}");
+}
+
+#[tokio::test]
+async fn configure_runs_one_at_a_time() {
+    let a = app();
+    let (sid, csrf) = login(&a, "rt", false).await;
+    let post = || {
+        let body = json!({ "patch": { "memory": "1g" } });
+        call(&a, "POST", "/api/containers/web/configure", Some(&sid), Some(&csrf), Some(body))
+    };
+    let (x, y) = tokio::join!(post(), post());
+    let mut got = [x.status, y.status];
+    got.sort();
+    assert_eq!(got, [StatusCode::OK, StatusCode::CONFLICT]);
+    assert_eq!(actions(&a, &sid).await.iter().filter(|c| c.contains("container remove")).count(), 1);
+    assert_eq!(post().await.status, StatusCode::OK, "終わった後は、また変更できる");
+}

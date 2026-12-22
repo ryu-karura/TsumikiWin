@@ -71,13 +71,19 @@ await step("設定からサービス管理を開ける。未登録で、Windows 
   await page.waitForSelector("#autostart-list li");
 });
 
+// 画面は保存の完了より先に変わるため、保存と取り直しが終わるまで待つ
+const saveAutostart = async (selector) => {
+  const done = (method) => page.waitForResponse((r) => r.url().endsWith("/api/autostart") && r.request().method() === method);
+  await Promise.all([done("PUT"), done("GET"), page.click(selector)]);
+};
+
 await step("設定でコンテナを自動起動にでき、起動順を変えられる", async () => {
   await page.waitForSelector("#autostart-list li[data-name='db']");
   assert.match(await page.locator("#autostart-when").innerText(), /単体モード/);
-  await page.click("li[data-name='db'] .seg button:has-text('自動')");
-  await page.click("li[data-name='web'] .seg button:has-text('自動')");
+  await saveAutostart("li[data-name='db'] .seg button:has-text('自動')");
+  await saveAutostart("li[data-name='web'] .seg button:has-text('自動')");
   await page.waitForFunction(() => document.querySelector("#auto-count")?.textContent === "2");
-  await page.click("li[data-name='web'] button[aria-label='先に起動']");
+  await saveAutostart("li[data-name='web'] button[aria-label='先に起動']");
   await page.waitForFunction(() => document.querySelector("#autostart-list li")?.dataset.name === "web");
   const r = await ctx.request.get(`${origin}/api/autostart`);
   assert.deepEqual((await r.json()).containers, ["web", "db"]);
@@ -92,7 +98,7 @@ await step("自動起動を今すぐ実行すると結果が出る", async () =>
 await step("コンテナ一覧に起動方法が出て、手動に戻せる", async () => {
   await page.click("a.navitem:has-text('コンテナ')");
   await page.waitForSelector("tr:has-text('db') button.pill.on");
-  await page.click("tr:has-text('db') button.pill");
+  await saveAutostart("tr:has-text('db') button.pill");
   await page.waitForSelector("tr:has-text('db') button.pill:not(.on)");
   const r = await ctx.request.get(`${origin}/api/autostart`);
   assert.deepEqual((await r.json()).containers, ["web"]);
