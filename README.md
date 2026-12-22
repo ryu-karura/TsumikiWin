@@ -1,5 +1,11 @@
 # TsuminiWin
 
+[![CI（ビルド・テスト）](https://github.com/ryu-karura/TsuminiWin/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ryu-karura/TsuminiWin/actions/workflows/ci.yml?query=branch%3Amain)
+[![配布物ビルド（MSVC）](https://github.com/ryu-karura/TsuminiWin/actions/workflows/build-binaries.yml/badge.svg?branch=main)](https://github.com/ryu-karura/TsuminiWin/actions/workflows/build-binaries.yml?query=branch%3Amain)
+[![脆弱性検査](https://github.com/ryu-karura/TsuminiWin/actions/workflows/advisories.yml/badge.svg?branch=main)](https://github.com/ryu-karura/TsuminiWin/actions/workflows/advisories.yml?query=branch%3Amain)
+
+CI のバッジは、`main` の fmt・clippy・テスト（Linux / Windows）、Web UI の E2E、ライセンス検査がすべて成功したときに passing になります。バッジを押すと実行ごとの結果を確認できます。
+
 WSL 標準のコンテナ CLI `wslc.exe` を、Docker Desktop のような GUI で扱う Windows 向け管理ツールです。実装言語は Rust です。
 
 - ライセンス：MIT（`LICENSE`）。依存ライブラリの表記は `THIRD-PARTY-NOTICES.html`（リリース物に同梱）
