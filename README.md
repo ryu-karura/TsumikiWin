@@ -18,7 +18,7 @@ WSL 標準のコンテナ CLI `wslc.exe` を、Docker Desktop のような GUI �
 GitHub Releases の `TsuminiWin-v<版>-windows-x64.zip` を展開し、`tsuminiwin.exe` を起動します（インストーラーはありません）。
 
 - **すぐ使う（単体モード）**：サービス未登録ならアプリだけで動きます。起動するとログイン画面が出るので「現在のユーザーで接続」を押します（ユーザー名・パスワードは不要）。今の Windows ユーザーの権限で `wslc` を操作します
-- **サービスとして使う（サービス連携モード）**：画面の「設定」またはトレイメニューから登録します（UAC の確認が出る）。管理者の `tsuminiwin-svc.exe install` でも同じです。以後は `https://localhost:47800/` を Windows アカウントでログインして使います
+- **サービスとして使う（サービス連携モード）**：画面の「サービス」またはトレイメニューから登録します（UAC の確認が出る）。管理者の `tsuminiwin-svc.exe install` でも同じです。以後は `https://localhost:47800/` を開き、「現在のユーザー」（パスワード不要）か「別のユーザー」（Windows アカウントとパスワード）で接続して使います
 - 閉じる・最小化でタスクトレイに格納します。撤去はトレイの「サービスの登録を解除…」または管理者の `tsuminiwin-svc.exe uninstall`
 
 ## 設定・データ・ログの保存先
@@ -65,7 +65,7 @@ cargo run -p tsuminiwin-svc --features dev-auth -- --console --dev-auth \
 # https://localhost:47800/  アカウント: 任意 / パスワード: dev
 ```
 
-ビルドとリリースは `.github/workflows/build-binaries.yml`（MSVC のランナーで ZIP を作成）と `.github/workflows/release.yml`（現在は手動実行のみ）です。
+ビルドとリリースは `.github/workflows/build-binaries.yml`（MSVC のランナーで ZIP を作成）と `.github/workflows/release.yml` です。リリースは、`main` への push で `Cargo.toml` か `release.yml` が変わり、バージョンに対応するタグが無いときに自動で作成します（`v*` タグの push と手動実行でも動きます）。
 
 ## コントリビューション
 
