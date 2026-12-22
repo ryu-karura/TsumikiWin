@@ -3,7 +3,7 @@
 //! 板＝ネットワーク、積み木＝コンテナ（色と形＝イメージ）、丸太・フォルダ＝保存先、紫の線＝通信、木の線＝保存。
 //! 図形は 1 つの SVG、文字の札（キーボードでも選べるボタン）はその上に重ねる。
 
-use super::layout::{layout, Block, Scene, Shelf, Tray, ROUND, SIDE, TALL};
+use super::layout::{groups, layout, Block, Group, Scene, Shelf, Tray, ROUND, SIDE, TALL};
 use super::*;
 
 /// 1 単位の画面上の長さ（px）と、斜め 30 度の横方向の縮み。
@@ -165,15 +165,61 @@ pub(super) fn Blocks(cx: Ctx, shown: Memo<Data>, zoom: RwSignal<Option<f64>>, fi
                     ..Default::default()
                 })
                 .collect(),
+            networks: d.networks.clone(),
             ..Default::default()
         })
     });
-    let scene = Memo::new(move |_| topo.with(layout));
+    let tabs = Memo::new(move |_| topo.with(groups));
+    // 開いているタブは、組の中身（ネットワークとコンテナ）で覚える。組が分かれたり合わさったりしても、先頭の要素に付いていく
+    let active = Memo::new(move |_| {
+        let find = |k: &Key| {
+            tabs.with(|t| t.iter().position(|g| if k.0 == Kind::Net { g.nets.contains(&k.1) } else { g.containers.contains(&k.1) }))
+        };
+        cx.tab.with(|t| t.iter().find_map(find)).unwrap_or(0)
+    });
+    let open = move |i: usize, first: Option<Key>| {
+        let keys = tabs.with_untracked(|t| t.get(i).map(members)).unwrap_or_default();
+        cx.tab.set(first.into_iter().chain(keys).collect());
+    };
+    let moved = move |i: usize| {
+        if active.get_untracked() != i {
+            zoom.set(None);
+        }
+    };
+    // 選んだものが今のタブに無ければ、それがあるタブを開く
+    Effect::new(move |_| {
+        let Some(key) = cx.sel.get() else { return };
+        let hits = shown.with_untracked(|d| tabs.with_untracked(|t| t.iter().map(|g| holds(d, g, &key)).collect::<Vec<_>>()));
+        let now = active.get_untracked();
+        let to = if hits.get(now) == Some(&true) { Some(now) } else { hits.iter().position(|h| *h) };
+        if let Some(i) = to {
+            moved(i);
+            open(i, (key.0 == Kind::Container).then_some(key));
+        }
+    });
+    let choose = move |i: usize| {
+        moved(i);
+        open(i, None);
+        // 前のタブで選んだものの強調を残さない。編集中は、別のタブの板も付け外しできるように選択を保つ
+        if cx.edit.with_untracked(Option::is_none) {
+            cx.sel.set(None);
+        }
+    };
+    let scene = Memo::new(move |_| {
+        let mut d = topo.get();
+        if let Some(g) = tabs.with(|t| t.get(active.get()).cloned()) {
+            d.containers.retain(|c| g.containers.contains(&c.name));
+        }
+        layout(&d)
+    });
     // 初めは文字が読める 0.6 倍までに留め、それより広い図は横にスクロールする
     let scale = move || zoom.get().unwrap_or_else(|| fit.get().max(0.6));
     let step = move |k: f64| zoom.set(Some((scale() * k).clamp(0.3, 1.6)));
     view! {
         {move || shelf(cx, shown)}
+        <div class="btabs" id="map-tabs" role="tablist" aria-label="ネットワーク">
+            {move || shown.with(|d| tabs.with(|t| t.iter().enumerate().map(|(i, g)| tab(cx, shown, d, g, active, i, choose)).collect_view()))}
+        </div>
         <div class="bdesk">
             <div class="bzoom">
                 <button type="button" aria-label="縮小" title="縮小" on:click=move |_| step(0.8)>"−"</button>
@@ -196,6 +242,44 @@ pub(super) fn Blocks(cx: Ctx, shown: Memo<Data>, zoom: RwSignal<Option<f64>>, fi
                 }}
             </div>
         </div>
+    }
+}
+
+fn members(g: &Group) -> Vec<Key> {
+    let nets = g.nets.iter().map(|n| (Kind::Net, n.clone()));
+    nets.chain(g.containers.iter().map(|c| (Kind::Container, c.clone()))).collect()
+}
+
+/// 選んだものか、それを使うコンテナが、組の中にあるか。
+fn holds(d: &Data, g: &Group, key: &Key) -> bool {
+    match key.0 {
+        Kind::Container => g.containers.contains(&key.1),
+        Kind::Net => g.nets.contains(&key.1),
+        k => d.users(k, &key.1).iter().any(|c| g.containers.contains(&c.name)),
+    }
+}
+
+/// つながるネットワークの組を開くタブ。
+fn tab(cx: Ctx, shown: Memo<Data>, d: &Data, g: &Group, active: Memo<usize>, i: usize, choose: impl Fn(usize) + 'static) -> impl IntoView {
+    let names: Vec<String> = g.nets.iter().map(|n| short(n)).collect();
+    let label = match names.len() {
+        0 => "ネットワークなし".to_string(),
+        n if n > 3 => format!("{} ほか {}", names[..2].join(" ＋ "), n - 2),
+        _ => names.join(" ＋ "),
+    };
+    let title =
+        if g.nets.is_empty() { "どのネットワークにも参加していないコンテナ".to_string() } else { g.nets.join("、") };
+    let inside = |c: &&Ct| g.containers.contains(&c.name);
+    let bad = d.containers.iter().filter(inside).any(|c| c.links.iter().any(|l| !l.port.is_empty() && d.reach(c, l).is_err()));
+    let group = g.clone();
+    // 選んだイメージや保存先を使うコンテナが、ほかのタブにもあることを示す
+    let hit = move || active.get() != i && cx.sel.get().is_some_and(|k| shown.with(|d| holds(d, &group, &k)));
+    view! {
+        <button type="button" role="tab" class="btab" class:on=move || active.get() == i class:hit=hit title=title
+            aria-selected=move || (active.get() == i).to_string() on:click=move |_| choose(i)>
+            <b>{label}</b><small>{format!("{} 個", g.containers.len())}</small>
+            {bad.then(|| view! { <span class="mbad" title="届かない接続先があります">"⚠"</span> })}
+        </button>
     }
 }
 

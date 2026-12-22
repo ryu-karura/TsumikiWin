@@ -525,6 +525,8 @@ struct Ctx {
     logs: RwSignal<Option<String>>,
     export: RwSignal<Option<(&'static str, String)>>,
     run: RwSignal<Option<String>>,
+    /// 積み木の図で開いているタブの中身。先頭から順に、今もあるものを探す
+    tab: RwSignal<Vec<Key>>,
 }
 
 impl Ctx {
@@ -657,6 +659,7 @@ pub fn Map() -> impl IntoView {
         logs: RwSignal::new(None),
         export: RwSignal::new(None),
         run: RwSignal::new(None),
+        tab: RwSignal::new(vec![]),
     };
     let error = RwSignal::new(String::new());
     let loaded = RwSignal::new(false);
@@ -720,6 +723,7 @@ pub fn Map() -> impl IntoView {
     Effect::new(move |_| {
         shown.track();
         cx.sel.track();
+        cx.tab.track();
         cx.show_unused.track();
         cx.edit.track();
         cx.notice.track();

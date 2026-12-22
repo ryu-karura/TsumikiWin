@@ -238,6 +238,9 @@ button.cl-tab { padding:5px 12px; } button.cl-tab:hover, .cl-tab:hover { backgro
 .bchip span{min-width:0;font-weight:400;font-size:11px;line-height:1.35;color:#526075}.bchip b{display:block;font-size:12px;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bchip .log{width:20px;height:22px;border-radius:50%/30%;background:#e6c48d;border:2px solid #bb9354}.bchip .plate{width:24px;height:14px;background:#d5c6ef;border:1px solid #73569f;border-bottom-width:4px;border-radius:3px}
 .bchip.sel,.bchip.joined{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent)}.bchip.dim{opacity:.55}
+.btabs{display:flex;gap:4px;overflow-x:auto;padding:4px 14px 0;scrollbar-width:thin}
+.btab{display:inline-flex;align-items:center;gap:8px;flex:none;border:1px solid #d5dce6;border-bottom:0;border-radius:9px 9px 0 0;padding:7px 14px;background:#fff;color:#2b394d;white-space:nowrap}.btab small{font-size:11px;font-weight:400;color:var(--muted)}
+.btab.on,.btab.on:hover{background:#1d5552;border-color:#1d5552;color:#fff}.btab.on small{color:#cfe6e3}.btab.on .mbad{color:#ffb9b0}.btab.hit{box-shadow:inset 0 3px var(--accent)}.btab:focus-visible{outline:2px solid var(--accent);outline-offset:-3px}
 .bdesk{position:relative;background:#1d5552;border-radius:14px}.bscroll{overflow-x:auto;border-radius:14px}.bnone{margin:0;padding:48px;text-align:center;color:#d5ebe8}
 .bzoom{position:absolute;right:12px;top:12px;z-index:1;display:flex;gap:4px}
 .bstage{position:relative;margin:0 auto}.bstage svg{position:absolute;left:0;top:0;overflow:visible}.bstage text{user-select:none}

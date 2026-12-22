@@ -158,6 +158,13 @@ await step("構成図は積み木で出て、選ぶ・変えることができ�
   const before = await nets();
   await page.locator(".btray[data-key='net|bridge'] text").dispatchEvent("click");
   assert.equal(await nets(), before - 1);
+  // つながるネットワークは 1 つのタブ。つながりが切れると分かれ、編集中のコンテナのタブを開いたままにする
+  const tabs = () => page.locator("#map-tabs [role=tab]").count();
+  const joined = await tabs();
+  for (const box of await page.locator("#map-detail input[data-net]:checked").all()) await box.uncheck();
+  assert.match(await page.locator("#map-tabs [aria-selected=true]").innerText(), /ネットワークなし/);
+  assert.equal(await page.locator(".btag[data-key='ct|web']").count(), 1);
+  assert.ok((await tabs()) > joined);
   await page.click("#map-cancel");
   await page.keyboard.press("Escape");
   // 見せ方の選択は、画面を移っても残る

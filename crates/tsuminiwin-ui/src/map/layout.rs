@@ -62,6 +62,50 @@ pub struct Scene {
     pub paths: Vec<Path>,
 }
 
+/// 1 つのタブに出す組。
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct Group {
+    /// 空なら、どのネットワークにも参加していないコンテナの組
+    pub nets: Vec<String>,
+    pub containers: Vec<String>,
+}
+
+/// コンテナを共有してつながるネットワークを 1 つの組にまとめる。
+/// 並びはネットワークの一覧の順で、参加先の無いコンテナの組を最後に置く。
+pub fn groups(d: &Data) -> Vec<Group> {
+    let mut out: Vec<Group> = vec![];
+    let mut alone = Group::default();
+    for c in &d.containers {
+        if c.nets.is_empty() {
+            alone.containers.push(c.name.clone());
+            continue;
+        }
+        let (joined, mut rest): (Vec<_>, Vec<_>) = out.into_iter().partition(|g| g.nets.iter().any(|n| c.nets.contains(n)));
+        let mut g = Group::default();
+        for j in joined {
+            g.nets.extend(j.nets);
+            g.containers.extend(j.containers);
+        }
+        for n in &c.nets {
+            if !g.nets.contains(n) {
+                g.nets.push(n.clone());
+            }
+        }
+        g.containers.push(c.name.clone());
+        rest.push(g);
+        out = rest;
+    }
+    let order = |n: &String| (d.networks.iter().position(|x| x.id == *n).unwrap_or(usize::MAX), n.clone());
+    for g in &mut out {
+        g.nets.sort_by_key(order);
+    }
+    out.sort_by_key(|g| order(&g.nets[0]));
+    if !alone.containers.is_empty() {
+        out.push(alone);
+    }
+    out
+}
+
 /// 接続される側ほど大きい。左から右へ通信が流れるように並べるのに使う。
 fn levels(d: &Data) -> BTreeMap<&str, usize> {
     let mut lv: BTreeMap<&str, usize> = d.containers.iter().map(|c| (c.name.as_str(), 0)).collect();
@@ -422,6 +466,26 @@ mod tests {
         assert_eq!(s.stores.len(), 2);
         assert_eq!(s.paths.iter().filter(|p| p.via.is_some()).count(), 3);
         assert_eq!(s.paths.iter().filter(|p| p.to == "up").count(), 2, "共有の保存先は 1 つで、両方と結ぶ");
+    }
+
+    #[test]
+    fn networks_sharing_a_container_are_one_group() {
+        let d: Data = serde_json::from_value(json!({
+            "networks": (["bridge", "a", "b", "c"].map(|n| json!({ "id": n, "note": "" }))),
+            "containers": [
+                { "name": "alone" },
+                { "name": "x", "nets": ["c"] },
+                { "name": "y", "nets": ["a"] },
+                { "name": "z", "nets": ["bridge"] },
+                { "name": "ab", "nets": ["b", "a"] },
+                { "name": "bc", "nets": ["b", "c"] },
+            ],
+        }))
+        .unwrap();
+        let g = groups(&d);
+        assert_eq!(g.iter().map(|g| g.nets.join(",")).collect::<Vec<_>>(), ["bridge", "a,b,c", ""], "間接的につながるものも 1 つにする");
+        assert_eq!(g.iter().map(|g| g.containers.len()).collect::<Vec<_>>(), [1, 4, 1]);
+        assert!(groups(&Data::default()).is_empty());
     }
 
     #[test]
