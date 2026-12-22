@@ -3,6 +3,7 @@
 mod api;
 mod charts;
 mod console;
+mod map;
 mod pages;
 
 use api::call;
@@ -13,6 +14,7 @@ use serde_json::{json, Value};
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Page {
     Home,
+    Map,
     Containers,
     Images,
     Volumes,
@@ -27,6 +29,7 @@ impl Page {
     pub fn screen(self) -> &'static str {
         match self {
             Page::Home => "home",
+            Page::Map => "map",
             Page::Containers => "containers",
             Page::Images => "images",
             Page::Volumes => "volumes",
@@ -194,6 +197,7 @@ fn Shell(user: User, on_logout: impl Fn() + 'static + Copy + Send + Sync) -> imp
     };
     let title = move || match page.get() {
         Page::Home => "ホーム",
+        Page::Map => "構成図",
         Page::Containers => "コンテナ",
         Page::Images => "イメージ",
         Page::Volumes => "ボリューム",
@@ -219,6 +223,7 @@ fn Shell(user: User, on_logout: impl Fn() + 'static + Copy + Send + Sync) -> imp
                 <div class="brand"><span class="brandmark">"積"</span><span>"TsuminiWin"</span></div>
                 <div class="navlabel">"WORKSPACE"</div>
                 {nav(Page::Home, "▦", "ホーム")}
+                {nav(Page::Map, "❖", "構成図")}
                 {nav(Page::Containers, "▣", "コンテナ")}
                 {nav(Page::Images, "◈", "イメージ")}
                 {nav(Page::Volumes, "▤", "ボリューム")}
@@ -246,6 +251,7 @@ fn Shell(user: User, on_logout: impl Fn() + 'static + Copy + Send + Sync) -> imp
                 <main>
                     {move || match page.get() {
                         Page::Home => view! { <pages::Home healthy=healthy version=version session=footer_sess.clone() /> }.into_any(),
+                        Page::Map => view! { <map::Map /> }.into_any(),
                         Page::Containers => view! { <pages::Containers /> }.into_any(),
                         Page::Images => view! { <pages::Images /> }.into_any(),
                         Page::Volumes => view! { <pages::Resources kind="volumes" title="ボリューム" /> }.into_any(),

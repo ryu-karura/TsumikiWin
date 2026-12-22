@@ -5,6 +5,7 @@ pub mod console;
 mod handlers;
 mod http;
 mod jobs;
+mod map;
 mod metrics;
 mod recreate;
 pub mod session;
@@ -305,6 +306,9 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/containers/prune", post(h::containers_prune))
         .route("/containers/{id}", get(h::container_inspect))
         .route("/containers/{id}/recreate", get(h::container_recreate_spec))
+        .route("/containers/{id}/configure", post(map::configure))
+        .route("/map", get(map::get))
+        .route("/map/links", axum::routing::put(map::put_links))
         .route("/templates", get(h::templates_get).put(h::templates_put).delete(h::templates_delete))
         .route("/containers/{id}/logs", get(ws::container_logs))
         .route("/containers/{id}/exec", get(ws::container_exec))

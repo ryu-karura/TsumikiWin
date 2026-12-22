@@ -16,17 +16,17 @@ pub fn every(interval: Duration, f: impl Fn() + 'static) {
 
 /// 結果メッセージ表示用。
 #[derive(Clone, Default, PartialEq)]
-struct Notice {
-    ok: bool,
-    text: String,
+pub(crate) struct Notice {
+    pub ok: bool,
+    pub text: String,
 }
 
-fn notify(n: RwSignal<Option<Notice>>, r: &api::Reply) {
+pub(crate) fn notify(n: RwSignal<Option<Notice>>, r: &api::Reply) {
     n.set(Some(Notice { ok: r.ok(), text: if r.ok() { "完了しました".into() } else { r.message() } }));
 }
 
 #[component]
-fn NoticeBar(n: RwSignal<Option<Notice>>) -> impl IntoView {
+pub(crate) fn NoticeBar(n: RwSignal<Option<Notice>>) -> impl IntoView {
     view! {
         {move || n.get().map(|x| view! { <div class="msg" class:ok=x.ok class:ng=!x.ok on:click=move |_| n.set(None)>{x.text}</div> })}
     }
@@ -299,7 +299,7 @@ pub fn Containers() -> impl IntoView {
     }
 }
 
-fn confirm(msg: &str) -> bool {
+pub(crate) fn confirm(msg: &str) -> bool {
     web_sys::window().and_then(|w| w.confirm_with_message(msg).ok()).unwrap_or(false)
 }
 
@@ -309,7 +309,7 @@ fn lines(s: &str) -> Vec<String> {
 
 /// 作り直すときの元コンテナと、引き継いだ設定。
 #[derive(Clone)]
-struct Recreate {
+pub(crate) struct Recreate {
     id: String,
     name: String,
     spec: Value,
@@ -317,12 +317,15 @@ struct Recreate {
 }
 
 #[component]
-fn RunDialog(
+pub(crate) fn RunDialog(
     on_close: impl Fn(bool) + 'static + Copy + Send + Sync,
     notice: RwSignal<Option<Notice>>,
     recreate: Option<Recreate>,
+    /// 最初から入れておくイメージ
+    #[prop(optional)]
+    initial_image: String,
 ) -> impl IntoView {
-    let image = RwSignal::new(String::new());
+    let image = RwSignal::new(initial_image);
     let name = RwSignal::new(String::new());
     let ports = RwSignal::new(String::new());
     let volumes = RwSignal::new(String::new());
@@ -501,7 +504,7 @@ fn RunDialog(
 }
 
 #[component]
-fn LogsDialog(id: String, on_close: impl Fn() + 'static + Copy + Send + Sync) -> impl IntoView {
+pub(crate) fn LogsDialog(id: String, on_close: impl Fn() + 'static + Copy + Send + Sync) -> impl IntoView {
     use wasm_bindgen::prelude::*;
     use wasm_bindgen::JsCast;
     let text = RwSignal::new(String::new());
@@ -538,7 +541,7 @@ fn LogsDialog(id: String, on_close: impl Fn() + 'static + Copy + Send + Sync) ->
 
 /// エクスポート先の入力。
 #[component]
-fn ExportDialog(
+pub(crate) fn ExportDialog(
     kind: &'static str,
     target: String,
     on_close: impl Fn() + 'static + Copy + Send + Sync,

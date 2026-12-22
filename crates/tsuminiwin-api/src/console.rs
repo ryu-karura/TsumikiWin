@@ -3,7 +3,7 @@
 //! - 記録の単位はユーザーと権限（SID・昇格）ごと。他のユーザーの記録は見えない
 //! - コマンドは `display_redacted`（`--env` などの値を伏せた形）。パスワードは標準入力で渡すため現れない
 //! - 出力は先頭だけ残す（`OUTPUT_LIMIT`）。件数は `CAPACITY` まで。サービスの再起動で消える
-//! - リソース使用量の定期収集（`metrics`）は記録しない（10 秒ごとに増えて読めなくなるため）
+//! - リソース使用量の定期収集（`metrics`）は記録しない（10 秒ごとに増えて読めなくなるため）。構成図の `inspect`（`map`）も同じ理由で記録しない
 
 use crate::session::Session;
 use serde::Serialize;
@@ -27,7 +27,7 @@ pub fn sanitize_screen(s: &str) -> String {
     }
 }
 
-fn current_screen() -> String {
+pub(crate) fn current_screen() -> String {
     SCREEN.try_with(|s| s.clone()).unwrap_or_default()
 }
 

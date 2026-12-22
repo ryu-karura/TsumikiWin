@@ -144,6 +144,69 @@ await step("コンソールの表示は再読み込み後も保たれ、閉じ�
   await page.waitForSelector("#console");
 });
 
+await step("構成図につながりと通信先のポートが出る", async () => {
+  await page.click("a.navitem:has-text('構成図')");
+  await page.waitForSelector(".mcard[data-key='ct|web']");
+  assert.equal(await page.locator(".mcard").count(), 2);
+  assert.match(await page.locator(".mcard[data-key='ct|web']").innerText(), /localhost:8080 → 80/);
+  // db は停止中なので web からは届かない。web は実行中なので db の設定から推定した線が出る
+  assert.match(await page.locator(".mcard[data-key='ct|web']").innerText(), /db:5432 に届かない（相手が停止中）/);
+  await page.waitForFunction(() => document.querySelectorAll("#map-wires .link").length === 1);
+  assert.equal(await page.locator("#map-wires .store").count(), 2);
+  await page.click(".mcard[data-key='ct|db']");
+  assert.match(await page.locator("#map-detail").innerText(), /web:80.*HOOK から推定/s);
+  assert.ok(!(await page.content()).includes("himitsu"), "環境変数の値は画面に出さない");
+});
+
+await step("構成図で設定を変え、確認してから反映できる", async () => {
+  await page.click(".mcard[data-key='ct|db'].sel"); // 選択を外す
+  await page.click(".mcard[data-key='ct|web']");
+  await page.click("#map-edit");
+  assert.equal(await page.locator("#map-review").isDisabled(), true);
+  // ネットワークだけなら作り直さない。図にはすぐ反映する
+  await page.uncheck("#map-detail input[data-net='bridge']");
+  assert.match(await page.locator(".ffoot").innerText(), /作り直さずに/);
+  assert.match(await page.locator(".mnet[data-net='bridge']").innerText(), /未使用/);
+  // 不正な入力では進めない。入力中に入力欄のフォーカスを失わない
+  const host = page.locator("#map-ports input").first();
+  await host.fill("99999");
+  assert.equal(await page.locator("#map-review").isDisabled(), true);
+  await host.fill("");
+  await host.pressSequentially("8081");
+  assert.match(await page.locator(".mcard[data-key='ct|web']").innerText(), /localhost:8081/);
+  await page.click(".mnode[data-key='store|data']"); // 図のクリックで保存先を付ける
+  assert.equal(await page.locator("#map-mounts .frow").count(), 2);
+  await page.click("#map-review");
+  assert.match(await page.locator("#map-confirm").innerText(), /作り直します[\s\S]*失われます/);
+  await page.click("#map-apply");
+  await page.waitForSelector(".msg.ok:has-text('変更を反映しました')");
+  assert.equal(await page.locator("#map-review").count(), 0);
+  const log = await (await ctx.request.get(`${origin}/api/console`)).json();
+  const create = log.entries.map((e) => e.command).find((c) => c.includes("container create"));
+  assert.match(create, /--publish 8081:80 .*data:\/data/);
+  assert.match(create, /DATABASE_URL=\*\*\*/);
+});
+
+await step("構成図で接続先を登録できる", async () => {
+  await page.click("#map-edit");
+  await page.click("#map-links button:has-text('接続先を登録')");
+  await page.selectOption("#map-links select", "db");
+  await page.fill("#map-links input", "9000");
+  await page.click("#map-review");
+  await page.click("#map-apply");
+  await page.waitForFunction(() => document.querySelector("#map-detail")?.textContent.includes("→ db:9000"));
+  const m = await (await ctx.request.get(`${origin}/api/map`)).json();
+  assert.equal(m.containers[0].links.length, 2);
+});
+
+await step("狭い画面でも構成図が横にはみ出さない", async () => {
+  for (const width of [1101, 760]) {
+    await page.setViewportSize({ width, height: 900 });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), 0, `幅 ${width}`);
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
+});
+
 await step("狭い画面でも設定ページが横にはみ出さない", async () => {
   await page.setViewportSize({ width: 820, height: 900 });
   await page.click("a.navitem:has-text('設定')");

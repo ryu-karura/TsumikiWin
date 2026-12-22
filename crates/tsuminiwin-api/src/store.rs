@@ -1,5 +1,6 @@
 //! ユーザー別設定とジョブ履歴の保存（SQLite、設計書 9.1 節）。
 
+use crate::map::Link;
 use rusqlite::{params, Connection};
 use serde::Serialize;
 use std::collections::HashMap;
@@ -41,6 +42,8 @@ CREATE TABLE IF NOT EXISTS job_history (
 CREATE INDEX IF NOT EXISTS job_history_sid ON job_history (sid, finished_at DESC);
 CREATE TABLE IF NOT EXISTS container_autostart (
   sid TEXT NOT NULL, name TEXT NOT NULL, position INTEGER NOT NULL, PRIMARY KEY (sid, name));
+CREATE TABLE IF NOT EXISTS container_link (
+  owner TEXT NOT NULL, source TEXT NOT NULL, target TEXT NOT NULL, port INTEGER NOT NULL, PRIMARY KEY (owner, source, target, port));
 CREATE TABLE IF NOT EXISTS export_history (
   sid TEXT NOT NULL, kind TEXT NOT NULL, path TEXT NOT NULL, target TEXT NOT NULL, created_at INTEGER NOT NULL,
   PRIMARY KEY (sid, kind, path));
@@ -88,6 +91,34 @@ impl Store {
         tx.execute("DELETE FROM container_autostart WHERE sid = ?1", params![sid])?;
         for (i, n) in names.iter().enumerate() {
             tx.execute("INSERT OR IGNORE INTO container_autostart (sid, name, position) VALUES (?1, ?2, ?3)", params![sid, n, i as i64])?;
+        }
+        tx.commit()
+    }
+
+    /// 構成図に利用者が登録した通信（コンテナ名 → 接続先）。`owner` はユーザーと権限（管理者モードは別のコンテナのため）。
+    pub fn links(&self, owner: &str) -> HashMap<String, Vec<Link>> {
+        let c = self.db.lock().unwrap();
+        let mut out: HashMap<String, Vec<Link>> = HashMap::new();
+        let Ok(mut st) = c.prepare("SELECT source, target, port FROM container_link WHERE owner = ?1 ORDER BY source, target, port") else {
+            return out;
+        };
+        let rows =
+            st.query_map(params![owner], |r| Ok((r.get::<_, String>(0)?, Link { to: r.get(1)?, port: r.get(2)?, by: String::new() })));
+        for (source, link) in rows.into_iter().flatten().flatten() {
+            out.entry(source).or_default().push(link);
+        }
+        out
+    }
+    /// 1 つのコンテナの登録を置き換える。
+    pub fn set_links(&self, owner: &str, source: &str, links: &[Link]) -> rusqlite::Result<()> {
+        let mut c = self.db.lock().unwrap();
+        let tx = c.transaction()?;
+        tx.execute("DELETE FROM container_link WHERE owner = ?1 AND source = ?2", params![owner, source])?;
+        for l in links {
+            tx.execute(
+                "INSERT OR IGNORE INTO container_link (owner, source, target, port) VALUES (?1,?2,?3,?4)",
+                params![owner, source, l.to, l.port],
+            )?;
         }
         tx.commit()
     }

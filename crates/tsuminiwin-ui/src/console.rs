@@ -62,6 +62,7 @@ fn outcome_text(e: &Value) -> (String, &'static str) {
 fn screen_label(s: &str) -> &'static str {
     match s {
         "home" => "ホーム",
+        "map" => "構成図",
         "containers" => "コンテナ",
         "images" => "イメージ",
         "volumes" => "ボリューム",
