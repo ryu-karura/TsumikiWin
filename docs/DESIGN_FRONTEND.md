@@ -80,5 +80,5 @@ Web UI（`crates/tsuminiwin-ui`）の現在のデザインと、画面を変え�
 
 ## 7. 見本
 
-- `design/mockup/index.html`：モック（ブラウザーで開くだけで表示）。変数名は実装と一部異なる（例：`--blue` は `--accent`、`--canvas` は `--bg`、`--green` は `--ok`）。ビルド・レジストリなど、まだ実装していない画面も含む
+- `design/mockup/index.html`：モック（ブラウザーで開くだけで表示）。変数名は実装と一部異なる（例：`--blue` は `--accent`、`--canvas` は `--bg`、`--green` は `--ok`）。構成図・ビルド・レジストリなど、まだ実装していない画面も含む
 - `design/screenshots/`：撮影時点の参考画像。最新の画面とは異なるものがある

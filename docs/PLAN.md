@@ -16,6 +16,7 @@
 
 ### 機能が無い
 
+- 構成図（コンテナとイメージ・ネットワーク・保存先のつながりを 1 画面に示す）。モックは `design/mockup/index.html#map`
 - Exec タブ（ConPTY の対話端末）、Files タブ
 - wslc の `settings.yaml` の編集
 - 名前付きパイプ SSO、証明書ピン留め
