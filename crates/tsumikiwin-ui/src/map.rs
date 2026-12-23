@@ -286,6 +286,11 @@ fn problems(d: &Data, a: &Ct, c: &Ct) -> Vec<String> {
         if c.mounts.iter().any(|m| !m.dst.starts_with('/') || m.dst.contains(':')) {
             out.insert("保存先のコンテナ内のパスは / から始めてください（: は使えません）".into());
         }
+        for (m, n) in c.mounts.iter().filter_map(|m| Some((m, secret_name(&m.src)?))) {
+            if !m.ro || m.dst != format!("{SECRET_DIR}/{n}") {
+                out.insert(format!("シークレット {n} は、コンテナ内のパスを {SECRET_DIR}/{n} とし、読取専用にしてください"));
+            }
+        }
         if c.mounts.iter().any(|m| m.src.is_empty()) {
             out.insert("保存先のボリュームか PC のフォルダを入力してください".into());
         }
@@ -874,6 +879,7 @@ fn nodes(cx: Ctx, shown: Memo<Data>, k: Kind) -> impl IntoView {
             let base = format!("{base}{}", if n > 0 { "" } else { " idle" });
             let note = match k {
                 Kind::Store if is_folder(&i.id) => "この PC のフォルダ".to_string(),
+                Kind::Store if secret_name(&i.id).is_some() => "コンテナで共有".to_string(),
                 Kind::Store => "ボリューム".to_string(),
                 _ if i.note.is_empty() => "一覧に無いイメージ".to_string(),
                 _ => i.note.clone(),

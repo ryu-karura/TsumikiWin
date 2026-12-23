@@ -37,11 +37,24 @@ async fn names(state: &AppState, s: &Session) -> R<Vec<String>> {
     Ok(volumes.iter().filter_map(|v| c::secret_name(&v.name)).map(String::from).collect())
 }
 
-/// `--volume` に指定したシークレットがそろっているか。無いまま作ると、空のボリュームが作られて値の無いコンテナになる。
+/// `--volume` に指定したシークレットの検査。
+///
+/// - 置き場所は決まった形に限る。書き込める形でマウントすると、1 つのコンテナからほかのコンテナの秘密を書き換えられる
+/// - 登録されているか。無いまま作ると、空のボリュームが作られて値の無いコンテナになる。
 pub(crate) async fn require(state: &AppState, s: &Session, volumes: &[String]) -> R<()> {
     let want: Vec<&str> = volumes.iter().filter_map(|v| c::secret_name(v)).collect();
     if want.is_empty() {
         return Ok(());
+    }
+    for v in volumes {
+        if let Some(n) = c::secret_name(v) {
+            let mount = c::secret_mount(n)?;
+            if *v != mount {
+                return Err(ApiError::bad(format!(
+                    "シークレット {n} のボリュームは {mount} と指定してください（場所の変更と書き込みはできません）"
+                )));
+            }
+        }
     }
     let have = names(state, s).await?;
     let missing: Vec<&str> = want.into_iter().filter(|w| !have.iter().any(|h| h == w)).collect();

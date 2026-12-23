@@ -273,6 +273,17 @@ async fn shared_secrets() {
     let r = call(&a, "DELETE", "/api/secrets", Some(&sid), Some(&csrf), Some(json!({ "name": "db_password" }))).await;
     assert_eq!(r.status, StatusCode::OK);
 
+    // 決まった場所に、読み取り専用でだけ使える（作成・接続図からの変更とも）
+    for v in ["tsw-secret-db_password:/run/secrets/db_password", "tsw-secret-db_password:/tmp/db:ro", "tsw-secret-db_password:/tmp/db"] {
+        for (url, body) in [
+            ("/api/containers", json!({ "image": "nginx", "volumes": [v] })),
+            ("/api/containers/web/configure", json!({ "patch": { "volumes": [v] } })),
+        ] {
+            let r = call(&a, "POST", url, Some(&sid), Some(&csrf), Some(body)).await;
+            assert_eq!(r.status, StatusCode::BAD_REQUEST, "{url} {v}");
+        }
+    }
+
     // 無いシークレットを指定したコンテナは作らない（空のボリュームが作られるのを防ぐ）
     let run = async |secret: &str| {
         let volumes = json!([format!("tsw-secret-{secret}:/run/secrets/{secret}:ro")]);

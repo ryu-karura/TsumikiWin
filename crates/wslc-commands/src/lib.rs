@@ -569,7 +569,7 @@ fn secret_arg(s: &BuildSecret, index: usize, env: &mut Vec<(String, SecretText)>
             if v.encode_utf16().count() > SECRET_MAX_UTF16 {
                 return bad("値が長すぎます。ファイルで渡してください");
             }
-            let name = format!("TSW_SECRET_{index}");
+            let name = format!("{BUILD_SECRET_ENV_PREFIX}{index}");
             env.push((name.clone(), value.clone()));
             Ok(format!("id={id},type=env,env={name}"))
         }
@@ -578,6 +578,10 @@ fn secret_arg(s: &BuildSecret, index: usize, env: &mut Vec<(String, SecretText)>
                 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
             if !ok {
                 return bad("環境変数の名前は英数字と _ で指定してください（値ではなく名前）");
+            }
+            // 入力した値を渡す変数と重なると、別のシークレットの値が渡る（Windows の変数名は大文字と小文字を区別しない）
+            if name.to_ascii_uppercase().starts_with(BUILD_SECRET_ENV_PREFIX) {
+                return bad("TSW_SECRET_ で始まる環境変数は TsumikiWin が使うため、指定できません");
             }
             Ok(format!("id={id},type=env,env={name}"))
         }
@@ -747,6 +751,8 @@ pub fn volume_import(name: &str, input: &str, image: &str) -> Result<WslcCommand
 
 // ---------- コンテナで共有するシークレット ----------
 
+/// ビルドのシークレットの、入力した値を渡す子プロセスの環境変数の先頭。
+const BUILD_SECRET_ENV_PREFIX: &str = "TSW_SECRET_";
 /// シークレット 1 件を入れるボリュームの名前の先頭。
 pub const SECRET_VOLUME_PREFIX: &str = "tsw-secret-";
 /// コンテナの中では `/run/secrets/<名前>/value` に置く。
@@ -778,6 +784,11 @@ pub fn secret_volume(name: &str) -> Result<String, CommandError> {
 /// ボリューム名、または `--volume` の値（`元:先[:ro]`）→ シークレットの名前。シークレットでなければ `None`。
 pub fn secret_name(volume: &str) -> Option<&str> {
     volume.strip_prefix(SECRET_VOLUME_PREFIX)?.split(':').next().filter(|n| !n.is_empty())
+}
+
+/// シークレットの `--volume` の値。ほかのコンテナから書き換えられないよう、必ず読み取り専用にする。
+pub fn secret_mount(name: &str) -> Result<String, CommandError> {
+    Ok(format!("{}:{SECRET_DIR}/{name}:ro", secret_volume(name)?))
 }
 
 /// シークレットの値をボリュームに書く（新規・変更とも）。補助コンテナに標準入力で渡すため、引数にもログにも値は出ない。
@@ -1109,6 +1120,15 @@ mod tests {
         for shown in [format!("{c:?}"), c.display(), c.display_redacted()] {
             assert!(!shown.contains("himitsu"), "{shown}");
         }
+    }
+
+    #[test]
+    fn build_secret_env_prefix_is_reserved() {
+        for name in ["TSW_SECRET_0", "tsw_secret_1"] {
+            let v = serde_json::json!([{ "id": "a", "type": "value", "value": "x" }, { "id": "b", "type": "env", "name": name }]);
+            assert!(build_with(v).is_err(), "{name}");
+        }
+        assert!(build_with(serde_json::json!([{ "id": "b", "type": "env", "name": "MY_TSW_SECRET_0" }])).is_ok());
     }
 
     #[test]
