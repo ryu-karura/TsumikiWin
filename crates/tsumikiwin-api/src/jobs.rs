@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::broadcast;
+use wslc_commands::Redactor;
 use wslc_runner::{StreamEvent, WslcCommand};
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -137,6 +138,7 @@ pub fn start_then(
     let ckey = crate::console::key_of(s);
     let cseq = state.console.begin_job(&ckey, "job", &cmd, Some(id.clone()));
     let t0 = std::time::Instant::now();
+    let redactor = Redactor::new(&cmd);
     let (state2, s2, id2, kind2, title2) = (state.clone(), s.clone(), id.clone(), kind.to_string(), title.to_string());
     tokio::spawn(async move {
         let timeout = cmd.timeout;
@@ -154,7 +156,7 @@ pub fn start_then(
         loop {
             tokio::select! {
                 ev = stream.rx.recv() => match ev {
-                    Some(StreamEvent::Stdout(l)) | Some(StreamEvent::Stderr(l)) => state2.jobs.push(&id2, l),
+                    Some(StreamEvent::Stdout(l)) | Some(StreamEvent::Stderr(l)) => state2.jobs.push(&id2, redactor.apply(l)),
                     Some(StreamEvent::Exit(c)) => {
                         exit = c;
                         final_state = if c == Some(0) { JobState::Success } else { JobState::Failure };

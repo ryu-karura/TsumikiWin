@@ -233,6 +233,96 @@ await step("履歴をテンプレートに保存して選べ、イメージ欄�
   await page.click(".dialog button:has-text('キャンセル')");
 });
 
+await step("イメージをビルドでき、シークレットの値は画面にも記録にも出ない", async () => {
+  await page.click("#build-open");
+  await page.fill("#build-context", '"C:\\work\\app"'); // 「パスのコピー」の引用符つき
+  await page.fill("#build-tags", "app:1.0");
+  await page.fill("#build-args", "VERSION=1");
+  assert.equal(await page.locator("#build-args-warn").count(), 0);
+  await page.fill("#build-args", "API_TOKEN=x");
+  assert.match(await page.locator("#build-args-warn").innerText(), /API_TOKEN/);
+  await page.fill("#build-args", "VERSION=1");
+  await page.click("#secret-add");
+  await page.click("#secret-add");
+  const rows = page.locator(".secret-row");
+  await rows.nth(0).locator(".secret-id").fill("aws_credentials");
+  await rows.nth(0).locator(".secret-text").fill("C:\\keys\\credentials");
+  await rows.nth(1).locator(".secret-id").fill("api_key");
+  await rows.nth(1).locator("select").selectOption("value");
+  const value = rows.nth(1).locator(".secret-text");
+  assert.equal(await value.getAttribute("type"), "password");
+  // 渡し方を変えると、入力した値は消える（伏せ字でない欄に出さない）
+  await value.fill("himitsu-build");
+  await rows.nth(1).locator("select").selectOption("env");
+  assert.equal(await value.inputValue(), "");
+  await rows.nth(1).locator("select").selectOption("value");
+  await page.click("#build-submit");
+  assert.match(await page.locator("#build-error").innerText(), /api_key: 値を入力/);
+  await value.fill("himitsu-build");
+  assert.match(await page.locator("#secret-example").innerText(), /id=aws_credentials[\s\S]*id=api_key,env=API_KEY/);
+  for (const width of [760, 420]) {
+    await page.setViewportSize({ width, height: 900 });
+    if (width === 760) assert.equal(await noOverflow(), true);
+    assert.equal(await page.evaluate(() => { const d = document.querySelector(".dialog"); return d.scrollWidth - d.clientWidth; }), 0, `幅 ${width}`);
+  }
+  await page.setViewportSize({ width: 1440, height: 1100 });
+  if (process.env.SHOT_BUILD) await page.locator("#build-dialog").screenshot({ path: process.env.SHOT_BUILD });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.click("#build-submit");
+  await page.waitForSelector(".msg.ok:has-text('ビルドを開始しました')");
+  await page.click("a.navitem:has-text('ジョブ')");
+  await page.locator("tr:has-text('app:1.0') button:has-text('ログ')").click();
+  const log = await page.locator("pre.log").innerText();
+  assert.match(log, /building C:\\work\\app/);
+  assert.match(log, /api_key=\*\*\*/);
+  await page.click(".dialog button:has-text('閉じる')");
+  for (const url of ["jobs", "console"]) {
+    assert.ok(!(await (await ctx.request.get(`${origin}/api/${url}`)).text()).includes("himitsu-build"), url);
+  }
+});
+
+await step("共通のシークレットを登録し、コンテナの作成で選べる", async () => {
+  await page.click("a.navitem:has-text('シークレット')");
+  const row = page.locator("tr[data-secret='db_password']");
+  await row.waitFor();
+  assert.match(await row.innerText(), /web[\s\S]*db/);
+  if (process.env.SHOT_SECRETS) await page.screenshot({ path: process.env.SHOT_SECRETS });
+  await page.click("#shared-secret-add");
+  await page.fill("#shared-secret-name", "db_password");
+  await page.fill("#shared-secret-value", "himitsu-shared");
+  await page.click("#shared-secret-save");
+  assert.match(await page.locator("#shared-secret-error").innerText(), /既にあります/);
+  assert.equal(await page.locator("#shared-secret-value").evaluate((e) => getComputedStyle(e).webkitTextSecurity), "disc");
+  await page.fill("#shared-secret-name", "api_key");
+  await page.fill("#shared-secret-value", "himitsu-shared\n2 行目");
+  if (process.env.SHOT_SECRET_ADD) await page.locator(".dialog").screenshot({ path: process.env.SHOT_SECRET_ADD });
+  await page.click("#shared-secret-save");
+  await page.waitForSelector(".msg.ok:has-text('api_key を登録しました')");
+  await row.locator("button:has-text('値を変更')").click();
+  assert.equal(await page.locator("#shared-secret-value").inputValue(), "");
+  await page.fill("#shared-secret-value", "himitsu-shared-2");
+  await page.click("#shared-secret-save");
+  await page.waitForSelector(".msg.ok:has-text('再起動')");
+  await page.setViewportSize({ width: 420, height: 900 });
+  assert.equal(await noOverflow(), true);
+  await page.setViewportSize({ width: 1440, height: 900 });
+
+  await page.click("a.navitem:has-text('コンテナ')");
+  await page.click("button.primary:has-text('実行')");
+  const box = page.locator("#run-secrets input[data-secret='db_password']");
+  await box.check();
+  const volumes = page.locator("#run-volumes");
+  assert.equal(await volumes.inputValue(), "tsw-secret-db_password:/run/secrets/db_password:ro");
+  if (process.env.SHOT_SECRET_RUN) await page.locator(".dialog").screenshot({ path: process.env.SHOT_SECRET_RUN });
+  await volumes.fill("data:/data\ntsw-secret-db_password:/run/secrets/db_password:ro");
+  await box.uncheck();
+  assert.equal(await volumes.inputValue(), "data:/data");
+  await page.click(".dialog button:has-text('キャンセル')");
+  for (const url of ["jobs", "console", "secrets"]) {
+    assert.ok(!(await (await ctx.request.get(`${origin}/api/${url}`)).text()).includes("himitsu-shared"), url);
+  }
+});
+
 await step("コンソールを開くと、実行ごとのタブにコマンドと結果が出る", async () => {
   await page.click("#console-toggle");
   await page.waitForSelector("#console");
@@ -316,7 +406,7 @@ await step("接続図の線の図につながりと通信先のポートが出�
   // db は停止中なので web からは届かない。web は実行中なので db の設定から推定した線が出る
   assert.match(await page.locator(".mcard[data-key='ct|web']").innerText(), /db:5432 に届かない（相手が停止中）/);
   await page.waitForFunction(() => document.querySelectorAll("#map-wires .link").length === 1);
-  assert.equal(await page.locator("#map-wires .store").count(), 2);
+  assert.equal(await page.locator("#map-wires .store").count(), 4);
   await page.click(".mcard[data-key='ct|db']");
   assert.match(await page.locator("#map-detail").innerText(), /web:80.*HOOK から推定/s);
   assert.ok(!(await page.content()).includes("himitsu"), "環境変数の値は画面に出さない");
@@ -339,7 +429,7 @@ await step("接続図で設定を変え、確認してから反映できる", as
   await host.pressSequentially("8081");
   assert.match(await page.locator(".mcard[data-key='ct|web']").innerText(), /localhost:8081/);
   await page.click(".mnode[data-key='store|data']"); // 図のクリックで保存先を付ける
-  assert.equal(await page.locator("#map-mounts .frow").count(), 2);
+  assert.equal(await page.locator("#map-mounts .frow").count(), 3);
   await page.click("#map-review");
   assert.match(await page.locator("#map-confirm").innerText(), /作り直します[\s\S]*失われます/);
   await page.click("#map-apply");

@@ -2,7 +2,7 @@
 //!
 //! - 標準入出力はパイプ。親側のハンドルは継承しない
 //! - 実行ごとに Job Object（`KILL_ON_JOB_CLOSE`）へ所属させ、キャンセル・タイムアウトで子孫ごと終了
-//! - 環境は `CreateEnvironmentBlock(token)` ＋ `NO_COLOR=1`
+//! - 環境は `CreateEnvironmentBlock(token)` ＋ `NO_COLOR=1` ＋ シークレットの値（`WslcCommand::secret_env`）
 //!
 //! 実機での確認は設計書 12 章の V-02・V-03・V-08 を参照。
 
@@ -28,7 +28,8 @@ use windows::Win32::System::Threading::{
     CreateProcessAsUserW, GetExitCodeProcess, ResumeThread, WaitForSingleObject, CREATE_NO_WINDOW, CREATE_SUSPENDED,
     CREATE_UNICODE_ENVIRONMENT, INFINITE, PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOW,
 };
-use wslc_commands::WslcCommand;
+use wslc_commands::{SecretText, WslcCommand};
+use zeroize::Zeroizing;
 
 /// 所有するハンドル。スレッド間で渡せるようにする。
 struct Owned(HANDLE);
@@ -127,8 +128,9 @@ pub fn build_command_line(exe: &Path, args: &[OsString]) -> Vec<u16> {
     v
 }
 
-/// ユーザーの環境ブロックに `NO_COLOR=1` を足したものを作る（UTF-16、末尾は二重 NUL）。
-fn environment_block(token: HANDLE) -> io::Result<Vec<u16>> {
+/// ユーザーの環境ブロックに `NO_COLOR=1` とシークレットの値を足したものを作る（UTF-16、末尾は二重 NUL）。
+/// 秘密を含むため、使い終わったら消去する。
+fn environment_block(token: HANDLE, secrets: &[(String, SecretText)]) -> io::Result<Zeroizing<Vec<u16>>> {
     let mut p: *mut c_void = std::ptr::null_mut();
     unsafe { CreateEnvironmentBlock(&mut p, Some(token), false) }.map_err(os_err)?;
     let mut v: Vec<u16> = Vec::new();
@@ -142,8 +144,22 @@ fn environment_block(token: HANDLE) -> io::Result<Vec<u16>> {
     }
     v.push(0); // 最後の要素の終端
     v.extend("NO_COLOR=1".encode_utf16());
-    v.extend([0, 0]);
-    Ok(v)
+    v.push(0);
+    Ok(append_secrets(v, secrets))
+}
+
+/// `名前=値` を 1 つずつ NUL で終えて足し、最後にブロックの終端の NUL を付ける。
+fn append_secrets(mut v: Vec<u16>, secrets: &[(String, SecretText)]) -> Zeroizing<Vec<u16>> {
+    // 途中の再確保で秘密の写しが残らないように、先に確保する
+    v.reserve_exact(secrets.iter().map(|(k, s)| k.len() + s.expose().len() + 2).sum::<usize>() + 1);
+    for (k, s) in secrets {
+        v.extend(k.encode_utf16());
+        v.push(b'=' as u16);
+        v.extend(s.expose().encode_utf16());
+        v.push(0);
+    }
+    v.push(0);
+    Zeroizing::new(v)
 }
 
 #[derive(Debug, Default, Clone)]
@@ -166,7 +182,7 @@ impl Spawner for WinSpawner {
 
         let mut cmdline = build_command_line(path, &cmd.args);
         let exe: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-        let env = environment_block(token)?;
+        let env = environment_block(token, &cmd.secret_env)?;
         let cwd: Option<Vec<u16>> = id.profile_dir.as_ref().map(|d| d.as_os_str().encode_wide().chain(Some(0)).collect());
 
         // 子孫ごと終了できるよう、中断状態で作って Job に入れてから再開する
@@ -245,6 +261,17 @@ mod tests {
         let mut v = Vec::new();
         quote_arg(OsStr::new(s), &mut v);
         String::from_utf16(&v).unwrap()
+    }
+
+    #[test]
+    fn secrets_are_appended_to_environment_block() {
+        let base: Vec<u16> = "A=1\0".encode_utf16().collect();
+        let text = |s: &[(String, SecretText)]| String::from_utf16(&append_secrets(base.clone(), s)).unwrap();
+        assert_eq!(text(&[]), "A=1\0\0");
+        assert_eq!(
+            text(&[("K".into(), SecretText::new("値 1".into())), ("L".into(), SecretText::new("2".into()))]),
+            "A=1\0K=値 1\0L=2\0\0"
+        );
     }
 
     #[test]

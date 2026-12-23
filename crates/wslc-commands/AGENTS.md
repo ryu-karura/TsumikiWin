@@ -8,7 +8,9 @@ wslc の実際の出力・終了コード・オプションは `docs/FACTS.md` �
 - 関数 1 つにつき wslc のサブコマンド 1 つ。戻り値は `Result<WslcCommand, CommandError>`
 - 引数は `Args` で 1 要素ずつ積む。スペース区切りの文字列を作って分割しない
 - 利用者の入力はすべて `check_*` で検査してから積む。位置引数が `-` で始まるもの（オプション扱いになる）は拒否する
-- 秘密（パスワード・トークン）は引数にしない。`--password-stdin` などで `stdin` に入れ、`Zeroizing` で持つ
+- 秘密（パスワード・トークン）は引数にしない。`--password-stdin` などで `stdin` に入れるか、`secret_env`（子プロセスだけの環境変数）に入れる。`Zeroizing` か `SecretText`（`{:?}` でも中身を出さない）で持つ
+- 共通のシークレットのボリューム（`tsw-secret-`）は `secret_write` だけで書く。ボリュームの中身をファイルに出す関数は `check_plain_volume` で断る
+- `secret_env` に入れた値は、ジョブの出力から `Redactor` が取り除く
 - 値に秘密が入り得る新しいオプションを足したら、`display_redacted` の伏せ字の対象（`SECRET_VALUE_FLAGS`）にも足す。ここが wslc コマンドログ（`docs/STORAGE.md`）の出力になる
 - 種類（`CommandKind`）でタイムアウトが決まる。一覧は短く、pull / build は長く、ストリームは無し
 - 一括操作は `targets` に対象 ID を入れる（一部失敗の判定に使う）

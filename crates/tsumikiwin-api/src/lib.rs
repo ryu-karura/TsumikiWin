@@ -9,6 +9,7 @@ mod map;
 mod metrics;
 mod recreate;
 pub mod schedule;
+mod secrets;
 pub mod session;
 pub mod store;
 mod ws;
@@ -332,6 +333,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/volumes/prune", post(h::volumes_prune))
         .route("/volumes/export", post(h::volumes_export))
         .route("/volumes/import", post(h::volumes_import))
+        .route("/secrets", get(secrets::list).post(secrets::create).put(secrets::update).delete(secrets::remove))
         .route("/images/export", post(h::images_export))
         .route("/images/import", post(h::images_import))
         .route("/exports", get(h::exports_list))

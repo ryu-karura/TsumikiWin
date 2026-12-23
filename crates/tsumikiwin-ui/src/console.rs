@@ -66,6 +66,7 @@ fn screen_label(s: &str) -> &'static str {
         "containers" => "コンテナ",
         "images" => "イメージ",
         "volumes" => "ボリューム",
+        "secrets" => "シークレット",
         "networks" => "ネットワーク",
         "jobs" => "ジョブ",
         "service" => "サービス",

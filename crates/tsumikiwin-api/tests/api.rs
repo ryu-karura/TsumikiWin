@@ -241,6 +241,97 @@ async fn pull_job_runs_and_is_owner_scoped() {
     assert_eq!(call(&a, "DELETE", &format!("/api/jobs/{id}"), Some(&other), Some(&other_csrf), None).await.status, StatusCode::NOT_FOUND);
 }
 
+/// 複数のコンテナで共有するシークレット。値は wslc に標準入力で渡し、応答にも記録にも出ない。
+#[tokio::test]
+async fn shared_secrets() {
+    let a = app();
+    let (sid, csrf) = login(&a, "rt", false).await;
+    let l = call(&a, "GET", "/api/secrets", Some(&sid), None, None).await.body;
+    assert_eq!(l["incomplete"], false);
+    assert_eq!(l["secrets"].as_array().unwrap().len(), 1, "{l}");
+    assert_eq!(l["secrets"][0]["name"], "db_password");
+    let users: Vec<&str> = l["secrets"][0]["used_by"].as_array().unwrap().iter().map(|u| u["name"].as_str().unwrap()).collect();
+    assert_eq!(users, ["web", "db"]);
+    // ボリュームの一覧には出さない
+    assert_eq!(call(&a, "GET", "/api/volumes", Some(&sid), None, None).await.body.as_array().unwrap().len(), 1);
+
+    let send = async |method: &str, name: &str, value: &str| {
+        call(&a, method, "/api/secrets", Some(&sid), Some(&csrf), Some(json!({ "name": name, "value": value }))).await
+    };
+    assert_eq!(send("POST", "api_key", "himitsu\n2 行目").await.status, StatusCode::OK);
+    assert_eq!(send("POST", "db_password", "himitsu").await.status, StatusCode::CONFLICT);
+    assert_eq!(send("PUT", "db_password", "himitsu").await.status, StatusCode::OK);
+    assert_eq!(send("PUT", "none", "himitsu").await.status, StatusCode::NOT_FOUND);
+    assert_eq!(send("POST", "a:b", "himitsu").await.status, StatusCode::BAD_REQUEST);
+    assert_eq!(send("POST", "empty", "").await.status, StatusCode::BAD_REQUEST);
+    // 書き込めなかったら、作ったボリュームを残さない
+    let body = json!({ "name": "broken", "value": "himitsu", "image": "bad-image" });
+    assert_eq!(call(&a, "POST", "/api/secrets", Some(&sid), Some(&csrf), Some(body)).await.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let log = actions(&a, &sid).await;
+    assert!(log.last().unwrap().contains("volume remove tsw-secret-broken"), "{log:?}");
+    assert!(!log.join("\n").contains("himitsu"));
+    let r = call(&a, "DELETE", "/api/secrets", Some(&sid), Some(&csrf), Some(json!({ "name": "db_password" }))).await;
+    assert_eq!(r.status, StatusCode::OK);
+
+    // 決まった場所に、読み取り専用でだけ使える（作成・接続図からの変更とも）
+    for v in ["tsw-secret-db_password:/run/secrets/db_password", "tsw-secret-db_password:/tmp/db:ro", "tsw-secret-db_password:/tmp/db"] {
+        for (url, body) in [
+            ("/api/containers", json!({ "image": "nginx", "volumes": [v] })),
+            ("/api/containers/web/configure", json!({ "patch": { "volumes": [v] } })),
+        ] {
+            let r = call(&a, "POST", url, Some(&sid), Some(&csrf), Some(body)).await;
+            assert_eq!(r.status, StatusCode::BAD_REQUEST, "{url} {v}");
+        }
+    }
+
+    // 無いシークレットを指定したコンテナは作らない（空のボリュームが作られるのを防ぐ）
+    let run = async |secret: &str| {
+        let volumes = json!([format!("tsw-secret-{secret}:/run/secrets/{secret}:ro")]);
+        call(&a, "POST", "/api/containers", Some(&sid), Some(&csrf), Some(json!({ "image": "nginx", "volumes": volumes }))).await
+    };
+    assert_eq!(run("db_password").await.status, StatusCode::OK);
+    let r = run("none").await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    assert!(r.body["error"].to_string().contains("none"), "{:?}", r.body);
+}
+
+/// 値はビルドに届くが、ジョブの出力・履歴・コンソールには残らない。
+#[tokio::test]
+async fn build_secret_reaches_wslc_but_not_logs() {
+    let a = app();
+    let (sid, csrf) = login(&a, "rt", false).await;
+    let body = |secrets: Value| json!({ "context": "C:\\work\\app", "tags": ["app:1"], "secrets": secrets });
+    let secrets = json!([
+        { "id": "key", "type": "value", "value": "himitsu-value" },
+        { "id": "cred", "type": "file", "path": "C:\\keys\\cred.txt" },
+    ]);
+    let r = call(&a, "POST", "/api/images/build", Some(&sid), Some(&csrf), Some(body(secrets))).await;
+    assert_eq!(r.status, StatusCode::ACCEPTED, "{:?}", r.body);
+    let id = r.body["job_id"].as_str().unwrap().to_string();
+    let mut job = Value::Null;
+    for _ in 0..50 {
+        let j = call(&a, "GET", "/api/jobs", Some(&sid), None, None).await.body;
+        if let Some(h) = j["history"].as_array().and_then(|h| h.iter().find(|x| x["id"] == id.as_str())) {
+            job = h.clone();
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(job["outcome"], "success", "{job}");
+    let log = job["log"].as_str().unwrap();
+    // 偽 wslc は変数が無いと失敗するため、伏せ字の行が出ていれば値は届いている
+    assert!(log.contains("key=***") && log.contains(r"cred=C:\keys\cred.txt"), "{log}");
+    let console = call(&a, "GET", "/api/console", Some(&sid), None, None).await.body.to_string();
+    assert!(console.contains("env=TSW_SECRET_0"), "{console}");
+    assert!(!job.to_string().contains("himitsu") && !console.contains("himitsu"));
+
+    // 不正な指定は、値を返さずに断る
+    let bad = json!([{ "id": "a b", "type": "value", "value": "himitsu-value" }]);
+    let r = call(&a, "POST", "/api/images/build", Some(&sid), Some(&csrf), Some(body(bad))).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    assert!(!r.body.to_string().contains("himitsu"));
+}
+
 #[tokio::test]
 async fn registry_password_not_leaked_in_response() {
     let a = app();
@@ -695,7 +786,8 @@ async fn map_shows_relations_without_env_values() {
     assert_eq!(web["image"], "nginx:latest");
     assert_eq!(web["nets"], json!(["backend", "bridge"]));
     assert_eq!(web["ports"], json!([{ "host": "8080", "to": "80" }]));
-    assert_eq!(web["mounts"], json!([{ "src": "C:\\work\\site", "dst": "/usr/share/nginx/html", "ro": true }]));
+    let secret = json!({ "src": "tsw-secret-db_password", "dst": "/run/secrets/db_password", "ro": true });
+    assert_eq!(web["mounts"], json!([{ "src": "C:\\work\\site", "dst": "/usr/share/nginx/html", "ro": true }, secret]));
     assert_eq!(web["links"], json!([{ "to": "db", "port": 5432, "by": "DATABASE_URL" }]));
     assert_eq!(db["listen"], json!(["5432"]));
     assert_eq!(db["mem"], "512m");

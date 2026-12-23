@@ -516,7 +516,7 @@ fn shelf(cx: Ctx, shown: Memo<Data>) -> impl IntoView {
         let samples = used.into_iter().map(|(i, _)| chip(Kind::Image, i.id.clone(), true, "", image(&i.id))).collect_view();
         let toys = view! {
             {rest.into_iter().map(|(i, _)| chip(Kind::Image, i.id.clone(), false, "イメージ", image(&i.id))).collect_view()}
-            {stores.into_iter().map(|id| chip(Kind::Store, id, false, "ボリューム", view! { <i class="log"></i> }.into_any())).collect_view()}
+            {stores.into_iter().map(|id| chip(Kind::Store, id.clone(), false, if secret_name(&id).is_some() { "コンテナで共有" } else { "ボリューム" }, view! { <i class="log"></i> }.into_any())).collect_view()}
             {nets.into_iter().map(|id| chip(Kind::Net, id, false, "ネットワーク", view! { <i class="plate"></i> }.into_any())).collect_view()}
         };
         view! {
