@@ -24,7 +24,7 @@ default-members = [
 version = "0.5.0"
 edition = "2021"
 license = "MIT"
-repository = "https://github.com/ryu-karura/TsuminiWin"
+repository = "https://github.com/ryu-karura/TsumikiWin"
 rust-version = "1.92"
 authors = ["ryu-karura"]
 

@@ -1,8 +1,8 @@
 # TsumikiWin
 
-[![CI（ビルド・テスト）](https://github.com/ryu-karura/TsuminiWin/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ryu-karura/TsuminiWin/actions/workflows/ci.yml?query=branch%3Amain)
-[![配布物ビルド（MSVC）](https://github.com/ryu-karura/TsuminiWin/actions/workflows/build-binaries.yml/badge.svg?branch=main)](https://github.com/ryu-karura/TsuminiWin/actions/workflows/build-binaries.yml?query=branch%3Amain)
-[![脆弱性検査](https://github.com/ryu-karura/TsuminiWin/actions/workflows/advisories.yml/badge.svg?branch=main)](https://github.com/ryu-karura/TsuminiWin/actions/workflows/advisories.yml?query=branch%3Amain)
+[![CI（ビルド・テスト）](https://github.com/ryu-karura/TsumikiWin/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ryu-karura/TsumikiWin/actions/workflows/ci.yml?query=branch%3Amain)
+[![配布物ビルド（MSVC）](https://github.com/ryu-karura/TsumikiWin/actions/workflows/build-binaries.yml/badge.svg?branch=main)](https://github.com/ryu-karura/TsumikiWin/actions/workflows/build-binaries.yml?query=branch%3Amain)
+[![脆弱性検査](https://github.com/ryu-karura/TsumikiWin/actions/workflows/advisories.yml/badge.svg?branch=main)](https://github.com/ryu-karura/TsumikiWin/actions/workflows/advisories.yml?query=branch%3Amain)
 
 　WSL 標準のコンテナ CLI `wslc.exe` を画面で操作する、Windows 向けの管理ツールです。
 コンテナを積み木に見立て、どのネットワークの上にあり、どのコンテナのどのポートへつながり、どこに保存しているかを 1 枚の図で示します。図の中のコンテナを選ぶと、そのまま設定を変えられます。
