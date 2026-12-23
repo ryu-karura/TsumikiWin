@@ -965,7 +965,7 @@ pub fn Jobs() -> impl IntoView {
 }
 
 /// UNIX 秒 → 画面表示の日時（ブラウザのローカル時刻）。
-fn fmt_unix(secs: u64) -> String {
+pub(crate) fn fmt_unix(secs: u64) -> String {
     if secs == 0 {
         return "—".into();
     }
@@ -974,7 +974,7 @@ fn fmt_unix(secs: u64) -> String {
 }
 
 /// コンテナ一覧の 1 行の名前（複数名なら先頭）。
-fn container_name(r: &Value) -> String {
+pub(crate) fn container_name(r: &Value) -> String {
     r["summary"]["Names"].as_str().unwrap_or("").split(',').next().unwrap_or("").trim().to_string()
 }
 

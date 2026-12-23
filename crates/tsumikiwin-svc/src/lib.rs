@@ -131,6 +131,7 @@ pub async fn run(
     }
     let local_user = local_user(&cfg, &o)?;
     api_cfg.autostart_when = autostart_when(&cfg, &o).map(String::from);
+    api_cfg.schedule_when = schedule_when(&cfg, &o).map(String::from);
     let state = AppState::new_with(
         api_cfg,
         auth,
@@ -162,6 +163,7 @@ pub async fn run(
     });
 
     spawn_autostart(&state, &cfg, &o, logons);
+    let scheduler = spawn_schedule(&state, &cfg, &o);
 
     let handle = axum_server::Handle::new();
     let h2 = handle.clone();
@@ -174,6 +176,9 @@ pub async fn run(
     let r = axum_server::bind_rustls(addr, tls_cfg).handle(handle).serve(app.into_make_service_with_connect_info::<SocketAddr>()).await;
     // 停止処理：全セッションのトークン・プロファイルを解放
     sweep.abort();
+    if let Some(s) = scheduler {
+        s.abort();
+    }
     state.sessions.clear();
     tracing::info!("停止しました");
     r.context("HTTPS サーバがエラー終了しました")
@@ -191,6 +196,58 @@ fn autostart_when(cfg: &Config, o: &Options) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+/// この起動方法で、スケジュールがいつ動くか（画面の説明）。
+fn schedule_when(cfg: &Config, o: &Options) -> Option<&'static str> {
+    if !cfg.schedule.enabled {
+        None
+    } else if o.service {
+        Some("サービスの稼働中で、あなたが Windows にサインインしている間（画面のロック中も含む。本人の権限で実行）")
+    } else if o.no_auth {
+        Some("起動している間（開発用 --no-auth。現在のユーザーで実行）")
+    } else {
+        None
+    }
+}
+
+/// スケジュール実行を始める。実行者は自動起動と同じ（`docs/SPEC.md` 5.3 節）。
+/// トークンは予定が来たときに取り、実行が終わるまで保持する（パスワードは保存しない）。
+fn spawn_schedule(state: &Arc<AppState>, cfg: &Config, o: &Options) -> Option<tokio::task::JoinHandle<()>> {
+    use tsumikiwin_api::schedule::run_loop;
+    if !cfg.schedule.enabled {
+        tracing::info!("スケジュール実行は設定で無効です（[schedule] enabled = false）");
+        return None;
+    }
+    if o.no_auth {
+        return Some(tokio::spawn(run_loop(state.clone(), || async { vec![Arc::new(no_auth_user())] })));
+    }
+    #[cfg(windows)]
+    if o.service {
+        let group = cfg.auth.allowed_group.clone();
+        return Some(tokio::spawn(run_loop(state.clone(), move || {
+            let group = group.clone();
+            async move { tokio::task::spawn_blocking(move || signed_in_users(&group)).await.unwrap_or_default() }
+        })));
+    }
+    let _ = state;
+    None
+}
+
+/// Windows にサインインしている、許可グループのメンバー（サービスのみ）。
+#[cfg(windows)]
+fn signed_in_users(group: &str) -> Vec<Arc<winauth::UserContext>> {
+    winauth::windows::signed_in_sessions()
+        .into_iter()
+        .filter_map(|id| match winauth::windows::session_user(id, group) {
+            Ok(ctx) => Some(Arc::new(ctx)),
+            Err(winauth::AuthError::NotAllowed) => None,
+            Err(e) => {
+                tracing::debug!("端末セッション {id} のユーザーを確認できません: {e}");
+                None
+            }
+        })
+        .collect()
 }
 
 /// コンテナの自動起動を始める。実行は必ずそのユーザー本人のトークンで行う（`docs/SPEC.md` 5 章）。
@@ -284,19 +341,14 @@ impl tsumikiwin_api::DynAuth for LocalOnlyAuth {
 }
 impl tsumikiwin_api::LocalUser for LocalOnlyAuth {
     fn logon(&self, _peer: SocketAddr) -> tsumikiwin_api::BoxFuture<'_, Result<winauth::UserContext, winauth::AuthError>> {
-        Box::pin(async {
-            let me = standalone_user();
-            Ok(winauth::UserContext::new(
-                format!("noauth-{me}"),
-                me.clone(),
-                &me,
-                false,
-                false,
-                wslc_runner::Identity { account: me.clone(), token: 0, profile_dir: None },
-                Box::new(()),
-            ))
-        })
+        Box::pin(async { Ok(no_auth_user()) })
     }
+}
+
+fn no_auth_user() -> winauth::UserContext {
+    let me = standalone_user();
+    let identity = wslc_runner::Identity { account: me.clone(), token: 0, profile_dir: None };
+    winauth::UserContext::new(format!("noauth-{me}"), me.clone(), &me, false, false, identity, Box::new(()))
 }
 
 /// サービス（LocalSystem）で、接続してきたプロセスの持ち主を特定する（`winauth::windows::peer_user`）。

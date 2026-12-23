@@ -785,3 +785,224 @@ async fn configure_runs_one_at_a_time() {
     assert_eq!(actions(&a, &sid).await.iter().filter(|c| c.contains("container remove")).count(), 1);
     assert_eq!(post().await.status, StatusCode::OK, "終わった後は、また変更できる");
 }
+
+fn scenario(steps: Value) -> Value {
+    json!({ "name": "夜間", "enabled": true, "steps": steps, "when": { "kind": "interval", "minutes": 60 } })
+}
+/// コンテナごとに同じ手順を並べる。
+fn schedule(op: &str, containers: &[&str], command: &str) -> Value {
+    scenario(containers.iter().map(|c| json!({ "op": op, "container": c, "command": command })).collect())
+}
+
+/// 実行が終わるまで待って、最後の実行記録を返す。
+async fn last_run(a: &axum::Router, sid: &str, id: i64) -> Value {
+    for _ in 0..200 {
+        let r = call(a, "GET", &format!("/api/schedules/{id}/runs"), Some(sid), None, None).await;
+        if r.body["runs"][0].is_object() && r.body["runs"][0]["outcome"] != "running" {
+            return r.body["runs"][0].clone();
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("終わらない");
+}
+
+#[tokio::test]
+async fn schedule_is_validated_and_private() {
+    let a = app();
+    let (sid, csrf) = login(&a, "rt", false).await;
+    assert_eq!(
+        call(&a, "POST", "/api/schedules", Some(&sid), None, Some(schedule("stop", &["web"], ""))).await.status,
+        StatusCode::FORBIDDEN
+    );
+    let mut past = schedule("stop", &["web"], "");
+    past["when"] = json!({ "kind": "once", "at": "2020-01-01T00:00" });
+    for bad in [
+        schedule("stop", &[], ""),
+        schedule("stop", &["--all"], ""),
+        schedule("exec", &["web"], " "),
+        schedule("exec", &["web"], "a\nb"),
+        past,
+    ] {
+        let r = call(&a, "POST", "/api/schedules", Some(&sid), Some(&csrf), Some(bad)).await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{:?}", r.body);
+    }
+    let r = call(&a, "POST", "/api/schedules", Some(&sid), Some(&csrf), Some(schedule("stop", &["web"], ""))).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    let path = format!("/api/schedules/{}", r.body["id"]);
+
+    // ほかのユーザーからは見えず、操作できない
+    let (o, oc) = login(&a, "bob", false).await;
+    assert_eq!(call(&a, "GET", "/api/schedules", Some(&o), None, None).await.body["items"], json!([]));
+    assert_eq!(call(&a, "GET", &format!("{path}/runs"), Some(&o), None, None).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(call(&a, "POST", &format!("{path}/run"), Some(&o), Some(&oc), None).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(call(&a, "PUT", &path, Some(&o), Some(&oc), Some(schedule("start", &["web"], ""))).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(call(&a, "DELETE", &path, Some(&o), Some(&oc), None).await.status, StatusCode::NOT_FOUND);
+    // 管理者モードでは使えない
+    let (ad, ac) = login(&a, "root-admin", true).await;
+    assert_eq!(
+        call(&a, "POST", "/api/schedules", Some(&ad), Some(&ac), Some(schedule("stop", &["web"], ""))).await.status,
+        StatusCode::CONFLICT
+    );
+
+    // 無効にすると次回の予定が消える
+    let mut off = schedule("stop", &["web"], "");
+    off["enabled"] = json!(false);
+    call(&a, "PUT", &path, Some(&sid), Some(&csrf), Some(off)).await;
+    assert_eq!(call(&a, "GET", "/api/schedules", Some(&sid), None, None).await.body["items"][0]["next_run"], Value::Null);
+    assert_eq!(call(&a, "DELETE", &path, Some(&sid), Some(&csrf), None).await.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn schedule_run_now_records_results_and_can_be_cancelled() {
+    let a = app();
+    let (sid, csrf) = login(&a, "rt", false).await;
+    let add = async |b: Value| call(&a, "POST", "/api/schedules", Some(&sid), Some(&csrf), Some(b)).await.body["id"].as_i64().unwrap();
+    let post = async |id: i64, op: &str| call(&a, "POST", &format!("/api/schedules/{id}/{op}"), Some(&sid), Some(&csrf), None).await.status;
+
+    // web は実行中、db は停止中、none は無い
+    let id = add(schedule("exec", &["web", "db", "none"], "echo a && ls")).await;
+    assert_eq!(post(id, "run").await, StatusCode::OK);
+    let r = last_run(&a, &sid, id).await;
+    assert_eq!(r["outcome"], "failure");
+    assert_eq!((&r["items"][0]["state"], &r["items"][0]["output"]), (&json!("ok"), &json!("exec: echo a && ls")));
+    assert!(r["items"][1]["message"].as_str().unwrap().contains("停止中"));
+    // 失敗の後は実行しない
+    assert_eq!(r["items"][2]["state"], "skipped");
+
+    let id = add(schedule("exec", &["web"], "exit 3")).await;
+    post(id, "run").await;
+    assert_eq!(last_run(&a, &sid, id).await["items"][0]["exit_code"], 3);
+
+    let id = add(schedule("start", &["web", "db"], "")).await;
+    post(id, "run").await;
+    assert_eq!(last_run(&a, &sid, id).await["outcome"], "success");
+
+    let id = add(schedule("exec", &["web"], "hang")).await;
+    assert_eq!(post(id, "run").await, StatusCode::OK);
+    assert_eq!(post(id, "run").await, StatusCode::CONFLICT);
+    assert_eq!(post(id, "cancel").await, StatusCode::OK);
+    assert_eq!(last_run(&a, &sid, id).await["outcome"], "cancelled");
+}
+
+#[tokio::test]
+async fn schedule_tick_runs_due_and_handles_missed() {
+    use tsumikiwin_api::schedule::tick;
+    let runner = Runner::new(StdSpawner, env!("CARGO_BIN_EXE_fake-wslc"), 4);
+    let store = Arc::new(Store::memory().unwrap());
+    let st = AppState::new(ApiConfig::default(), Arc::new(DevAuthenticator), Arc::new(runner), store.clone(), Arc::new(TracingAudit), None);
+    let user = Arc::new(winauth::current_user());
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+    let add = |due: i64, catch_up: bool| {
+        let mut s = schedule("stop", &["web"], "");
+        s["catch_up"] = json!(catch_up);
+        store.add_schedule(&user.sid, &s.to_string(), Some(due)).unwrap()
+    };
+    let (future, on_time, missed, caught) = (add(now + 60, false), add(now - 5, false), add(now - 7300, false), add(now - 7300, true));
+    assert!(store.schedule_due(now));
+    tick(&st, &user, now);
+    assert!(!store.schedule_due(now)); // すべて次回に進んだ
+    tick(&st, &user, now); // 2 重には実行しない
+    for _ in 0..200 {
+        if [on_time, caught].iter().all(|i| store.schedule_runs(*i, 9).iter().any(|r| r.outcome == "success")) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let outcomes = |i| store.schedule_runs(i, 9).into_iter().map(|r| r.outcome).collect::<Vec<_>>();
+    assert!(outcomes(future).is_empty());
+    assert_eq!(outcomes(on_time), ["success"]);
+    assert_eq!(outcomes(missed), ["skipped"]);
+    assert_eq!(outcomes(caught), ["success"]);
+}
+
+/// 今すぐ実行して、終わるまで待つ（直前の記録と区別するため、件数が増えるのを待つ）。
+async fn run_scenario(a: &axum::Router, sid: &str, csrf: &str, id: i64) -> Value {
+    let r = call(a, "POST", &format!("/api/schedules/{id}/run"), Some(sid), Some(csrf), None).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    for _ in 0..200 {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        let l = call(a, "GET", "/api/schedules", Some(sid), None, None).await;
+        let me = l.body["items"].as_array().unwrap().iter().find(|i| i["id"] == id).unwrap().clone();
+        if me["running"] == false && me["last"].is_object() {
+            return me["last"].clone();
+        }
+    }
+    panic!("終わらない");
+}
+fn states(run: &Value) -> Vec<&str> {
+    run["items"].as_array().unwrap().iter().map(|i| i["state"].as_str().unwrap()).collect()
+}
+
+#[tokio::test]
+async fn scenario_backs_up_and_always_starts_the_database() {
+    let a = app();
+    let (sid, csrf) = login(&a, "rt", false).await;
+    let add = async |b: Value| {
+        let r = call(&a, "POST", "/api/schedules", Some(&sid), Some(&csrf), Some(b)).await;
+        assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+        r.body["id"].as_i64().unwrap()
+    };
+    let steps = |volume: &str, image: &str| {
+        scenario(json!([
+            { "op": "stop", "container": "db" },
+            { "op": "confirm", "container": "db", "running": false, "timeout_min": 1 },
+            { "op": "backup", "volume": volume, "dir": "C:\\backup", "keep": 7, "image": image },
+            { "op": "start", "container": "db", "run": "always" },
+        ]))
+    };
+    let r = run_scenario(&a, &sid, &csrf, add(steps("data", "")).await).await;
+    assert_eq!((r["outcome"].as_str().unwrap(), states(&r)), ("success", vec!["ok"; 4]), "{r}");
+    // 書き出したファイルはインポートの候補になる
+    assert!(r["items"][2]["message"].as_str().unwrap().starts_with("C:\\backup\\data-"), "{r}");
+
+    // バックアップに失敗しても、データベースは起動する。無いボリュームは空のバックアップを作らずに失敗する
+    for (volume, image) in [("data", "bad-image"), ("none", "")] {
+        let r = run_scenario(&a, &sid, &csrf, add(steps(volume, image)).await).await;
+        assert_eq!((r["outcome"].as_str().unwrap(), states(&r)), ("failure", vec!["ok", "ok", "failed", "ok"]), "{r}");
+        assert!(r["message"].as_str().unwrap().starts_with("手順 3"), "{r}");
+    }
+
+    // 取り消しても、後片付けは行う
+    let id = add(scenario(json!([
+        { "op": "exec", "container": "web", "command": "hang" },
+        { "op": "exec", "container": "web", "command": "ls" },
+        { "op": "start", "container": "db", "run": "always" },
+    ])))
+    .await;
+    call(&a, "POST", &format!("/api/schedules/{id}/run"), Some(&sid), Some(&csrf), None).await;
+    call(&a, "POST", &format!("/api/schedules/{id}/cancel"), Some(&sid), Some(&csrf), None).await;
+    let r = last_run(&a, &sid, id).await;
+    assert_eq!(r["outcome"], "cancelled");
+    assert_eq!(states(&r)[1..], ["skipped", "ok"]);
+}
+
+#[tokio::test]
+async fn scenario_runs_only_when_the_checked_output_changed() {
+    let a = app();
+    let (sid, csrf) = login(&a, "rt", false).await;
+    let steps = |check: &str, reload: &str| {
+        scenario(json!([
+            { "op": "check", "container": "web", "command": check },
+            { "op": "exec", "container": "web", "command": reload, "run": "changed" },
+        ]))
+    };
+    let r = call(&a, "POST", "/api/schedules", Some(&sid), Some(&csrf), Some(steps("cert", "exit 1"))).await;
+    let id = r.body["id"].as_i64().unwrap();
+    let put = async |b: Value| call(&a, "PUT", &format!("/api/schedules/{id}"), Some(&sid), Some(&csrf), Some(b)).await.status;
+    // リロードに失敗したら覚えず、次回もやり直す
+    for _ in 0..2 {
+        assert_eq!(states(&run_scenario(&a, &sid, &csrf, id).await), ["ok", "failed"]);
+    }
+    assert_eq!(put(steps("cert", "reload")).await, StatusCode::OK);
+    assert_eq!(states(&run_scenario(&a, &sid, &csrf, id).await), ["ok", "ok"]);
+    let r = run_scenario(&a, &sid, &csrf, id).await;
+    assert_eq!((r["outcome"].as_str().unwrap(), states(&r)), ("success", vec!["ok", "skipped"]));
+    // 出力が毎回変わるコマンド
+    put(steps("now", "reload")).await;
+    for _ in 0..2 {
+        assert_eq!(states(&run_scenario(&a, &sid, &csrf, id).await), ["ok", "ok"]);
+    }
+    // 前に確認の手順が無ければ登録できない
+    let bad = scenario(json!([{ "op": "start", "container": "web", "run": "changed" }]));
+    assert_eq!(put(bad).await, StatusCode::BAD_REQUEST);
+}

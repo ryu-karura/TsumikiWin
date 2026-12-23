@@ -51,7 +51,7 @@ cargo clippy -p tsumikiwin-ui --target wasm32-unknown-unknown
 - サービス（LocalSystem）のまま `wslc` を実行しない。必ずログインユーザーのトークンで起動する
 - 状態を変える API には CSRF 検査を付ける。Host / Origin 検査を外さない
 - 実行権限は **ログイン中の本人のトークン** だけ。別アカウント・SYSTEM・NetworkService で `wslc` を実行しない。管理者モードは同じユーザーの昇格トークンに限る（`docs/SPEC.md` 5 章）
-- 認証の経路（サービス・単体・`--console`・`--no-auth`）を変えるときは `docs/SPEC.md` 5.2 節の表（コンテナの自動起動の実行者は 5.3 節）を同じコミットで直す
+- 認証の経路（サービス・単体・`--console`・`--no-auth`）を変えるときは `docs/SPEC.md` 5.2 節の表（自動起動とスケジュールの実行者は 5.3 節）を同じコミットで直す
 - `--no-auth` は開発専用。サービスやループバック以外で起動できないこと、管理者モードを受け付けないこと、別アカウントを拒否することを外さない
 
 ## 保存先とログ
@@ -84,7 +84,7 @@ cargo clippy -p tsumikiwin-ui --target wasm32-unknown-unknown
 | 起動・ログイン・サービス登録など利用者の操作 | `README.md`、`docs/SPEC.md`、`docs/dist-readme.txt` の 3 つとも |
 | 認証・実行権限 | `docs/SPEC.md` 5 章と、2 章のモードの表 |
 | 保存先・ログ・`config.toml` | `docs/STORAGE.md`、`README.md`、`docs/dist-readme.txt` |
-| 画面の見た目・配置・部品 | `docs/DESIGN_FRONTEND.md`。接続図を変えたら、`README.md` に載せた `design/screenshots/real-map-blocks.png`（積み木）と `real-map.png`（線の図）も撮り直す |
+| 画面の見た目・配置・部品 | `docs/DESIGN_FRONTEND.md`。接続図を変えたら、`README.md` に載せた `design/screenshots/real-map-blocks.png`（積み木）と `real-map.png`（線の図）を、スケジュールの編集画面を変えたら `real-schedule-backup.png` と `real-schedule-cert.png` も撮り直す |
 | wslc の実機での確認結果 | `docs/FACTS.md`（該当する行を書き換える）、`docs/PLAN.md` |
 | リリース・配布物・CI（`.github/workflows/`） | `README.md`、`docs/SPEC.md` 7 章 |
 | 文書の追加・改名・削除 | `README.md` の文書一覧、上の分担表、各 `AGENTS.md`、`.github/copilot-instructions.md` |

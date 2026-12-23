@@ -5,6 +5,7 @@ mod charts;
 mod console;
 mod map;
 mod pages;
+mod schedule;
 
 use api::call;
 use leptos::prelude::*;
@@ -19,6 +20,7 @@ pub enum Page {
     Images,
     Volumes,
     Networks,
+    Schedule,
     Jobs,
     Service,
     Settings,
@@ -34,6 +36,7 @@ impl Page {
             Page::Images => "images",
             Page::Volumes => "volumes",
             Page::Networks => "networks",
+            Page::Schedule => "schedule",
             Page::Jobs => "jobs",
             Page::Service => "service",
             Page::Settings => "settings",
@@ -202,6 +205,7 @@ fn Shell(user: User, on_logout: impl Fn() + 'static + Copy + Send + Sync) -> imp
         Page::Images => "イメージ",
         Page::Volumes => "ボリューム",
         Page::Networks => "ネットワーク",
+        Page::Schedule => "スケジュール",
         Page::Jobs => "ジョブ・操作ログ",
         Page::Service => "サービス",
         Page::Settings => "設定",
@@ -229,6 +233,7 @@ fn Shell(user: User, on_logout: impl Fn() + 'static + Copy + Send + Sync) -> imp
                 {nav(Page::Volumes, "▤", "ボリューム")}
                 {nav(Page::Networks, "⌘", "ネットワーク")}
                 <div class="navlabel">"OPERATIONS"</div>
+                {nav(Page::Schedule, "◴", "スケジュール")}
                 {nav(Page::Jobs, "◷", "ジョブ・操作ログ")}
                 {nav(Page::Service, "⏻", "サービス")}
                 {nav(Page::Settings, "⚙", "設定")}
@@ -256,6 +261,7 @@ fn Shell(user: User, on_logout: impl Fn() + 'static + Copy + Send + Sync) -> imp
                         Page::Images => view! { <pages::Images /> }.into_any(),
                         Page::Volumes => view! { <pages::Resources kind="volumes" title="ボリューム" /> }.into_any(),
                         Page::Networks => view! { <pages::Resources kind="networks" title="ネットワーク" /> }.into_any(),
+                        Page::Schedule => view! { <schedule::Schedule /> }.into_any(),
                         Page::Jobs => view! { <pages::Jobs /> }.into_any(),
                         Page::Service => view! { <pages::Service elevated=elevated /> }.into_any(),
                         Page::Settings => view! { <pages::Settings account=set_acct.clone() session=set_sess.clone() elevated=elevated on_open_service=move || go(Page::Service) /> }.into_any(),

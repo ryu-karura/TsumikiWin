@@ -104,6 +104,74 @@ await step("コンテナ一覧に起動方法が出て、手動に戻せる", as
   assert.deepEqual((await r.json()).containers, ["web"]);
 });
 
+const noOverflow = () => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
+
+await step("見本からバックアップの手順を登録して実行でき、手順ごとの記録が残る", async () => {
+  await page.click("a.navitem:has-text('スケジュール')");
+  assert.match(await page.locator("#schedule-when").innerText(), /単体モード/);
+  await page.click("#schedule-add");
+  await page.click("#sample-backup");
+  const rows = page.locator(".sched-row");
+  assert.equal(await rows.count(), 4);
+  await page.click("#sched-save");
+  await page.waitForSelector(".dialog .msg.ng:has-text('手順 1')"); // コンテナが空
+  for (const i of [0, 1, 3]) await rows.nth(i).locator("[data-f=container]").fill("db");
+  assert.equal(await rows.nth(3).locator("[data-f=run]").inputValue(), "always");
+  await rows.nth(2).locator("[data-f=volume]").fill("data");
+  await rows.nth(2).locator("[data-f=dir]").fill("C:\\backup");
+  await page.fill("#sched-time", "03:30");
+  await page.setViewportSize({ width: 420, height: 900 });
+  assert.equal(await noOverflow(), true);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.click("#sched-save");
+  const row = page.locator(".sched[data-name='データベースのバックアップ']");
+  await row.waitFor();
+  assert.match(await row.innerText(), /毎日 03:30[\s\S]*db の停止を確認[\s\S]*必ず、db を起動/);
+  await row.locator("button:has-text('今すぐ実行')").click();
+  await row.locator(".badge.run:has-text('成功')").waitFor();
+  await row.locator("button:has-text('記録')").click();
+  await page.waitForSelector(".sched-history .mark");
+  assert.match(await page.locator(".sched-history").innerText(), /C:\\backup\\data-\d{8}-\d{6}\.tar に書き出しました/);
+  await page.click(".sched-history button:has-text('閉じる')");
+  await page.setViewportSize({ width: 760, height: 900 });
+  assert.equal(await noOverflow(), true);
+  await page.setViewportSize({ width: 1440, height: 900 });
+});
+
+await step("証明書の見本は、変化が無い 2 回目にはリロードしない", async () => {
+  await page.click("#schedule-add");
+  await page.click("#sample-cert");
+  for (const i of [0, 1]) await page.locator(".sched-row").nth(i).locator("[data-f=container]").fill("web");
+  await page.click("#sched-save");
+  const row = page.locator(".sched[data-name='証明書の更新を反映']");
+  await row.locator("button:has-text('今すぐ実行')").click();
+  await row.locator(":text('2 件の手順が終わりました')").waitFor();
+  await row.locator("button:has-text('今すぐ実行')").click();
+  await row.locator(":text('変化が無いため省略')").waitFor();
+});
+
+await step("スケジュールの手順を並べ替え・削除でき、無効化・削除できる", async () => {
+  const row = page.locator(".sched[data-name='データベースのバックアップ']");
+  await row.locator("button:has-text('編集')").click();
+  const rows = page.locator(".sched-row");
+  assert.equal(await rows.nth(2).locator("[data-f=dir]").inputValue(), "C:\\backup");
+  await rows.nth(1).locator("[aria-label='手順を外す']").click();
+  await rows.nth(2).locator("[aria-label='手順を前へ']").click();
+  assert.equal(await rows.nth(1).locator("[data-f=op]").inputValue(), "start");
+  await page.selectOption("#sched-kind", "interval");
+  await page.fill("#sched-minutes", "120");
+  await page.click("#sched-save");
+  await page.locator(".sched:has-text('2 時間ごと')").waitFor();
+  assert.equal(await row.locator(".sched-steps li").count(), 3);
+  await row.locator("button.pill.on").click();
+  await page.locator(".sched.off:has-text('予定なし')").waitFor();
+  for (const n of [1, 0]) {
+    page.once("dialog", (d) => d.accept());
+    await page.locator(".sched button.danger").first().click();
+    await page.waitForFunction((n) => document.querySelectorAll(".sched").length === n, n);
+  }
+});
+
 await step("イメージから作成のみができ、設定が履歴に残る", async () => {
   await page.click("a.navitem:has-text('イメージ')");
   await page.locator("tbody tr", { hasText: "nginx" }).locator("button:has-text('コンテナ作成')").click();

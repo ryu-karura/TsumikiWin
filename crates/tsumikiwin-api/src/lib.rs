@@ -8,6 +8,7 @@ mod jobs;
 mod map;
 mod metrics;
 mod recreate;
+pub mod schedule;
 pub mod session;
 pub mod store;
 mod ws;
@@ -96,6 +97,8 @@ pub struct ApiConfig {
     pub autostart_retry: Vec<Duration>,
     /// 自動起動がいつ行われるか（設定画面の説明）。`None` はこの起動方法では自動では行わない
     pub autostart_when: Option<String>,
+    /// スケジュールがいつ動くか（画面の説明）。`None` はこの起動方法では自動では行わない
+    pub schedule_when: Option<String>,
     /// ユーザー名とパスワードで別のユーザーとして接続できるか（単体モード・`--no-auth` は不可）
     pub other_user: bool,
 }
@@ -115,6 +118,7 @@ impl Default for ApiConfig {
             metrics_capacity: 360,
             autostart_retry: vec![Duration::from_secs(10), Duration::from_secs(30)],
             autostart_when: None,
+            schedule_when: None,
             other_user: true,
         }
     }
@@ -235,6 +239,7 @@ pub struct AppState {
     pub jobs: JobStore,
     pub metrics: metrics::MetricsStore,
     pub autostart: autostart::AutostartState,
+    pub schedule: schedule::ScheduleState,
     pub console: console::ConsoleStore,
     pub configuring: map::Configuring,
     pub assets: Option<Arc<dyn StaticAssets>>,
@@ -276,6 +281,7 @@ impl AppState {
             jobs: JobStore::default(),
             metrics: Default::default(),
             autostart: Default::default(),
+            schedule: Default::default(),
             console: Default::default(),
             configuring: Default::default(),
             cfg,
@@ -341,6 +347,11 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/console", get(h::console_get).delete(h::console_clear))
         .route("/autostart", get(h::autostart_get).put(h::autostart_put))
         .route("/autostart/run", post(h::autostart_run))
+        .route("/schedules", get(schedule::list).post(schedule::create))
+        .route("/schedules/{id}", axum::routing::put(schedule::update).delete(schedule::remove))
+        .route("/schedules/{id}/run", post(schedule::run_now))
+        .route("/schedules/{id}/cancel", post(schedule::cancel))
+        .route("/schedules/{id}/runs", get(schedule::runs))
         .route("/settings/user", get(h::settings_get).put(h::settings_put))
         .route("/settings/wslc", get(h::settings_wslc_unsupported).put(h::settings_wslc_unsupported))
         .route("/service/status", get(h::service_status))

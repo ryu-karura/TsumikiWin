@@ -75,6 +75,10 @@ pub async fn start(o: &Options) -> Result<Running> {
         api_cfg.autostart_when = Some("このアプリ（単体モード）の起動時（現在の Windows ユーザーの権限で実行）".into());
     }
 
+    if cfg.schedule.enabled {
+        api_cfg.schedule_when = Some("このアプリ（単体モード）が起動している間（現在の Windows ユーザーの権限で実行）".into());
+    }
+
     let token = random_token();
     let audit: Arc<dyn AuditSink> = Arc::new(TracingAudit);
     let state = AppState::new_with(
@@ -96,6 +100,10 @@ pub async fn start(o: &Options) -> Result<Running> {
             tsumikiwin_api::autostart::run_for(&st, &me.sid, &me.account, &me.identity, tsumikiwin_api::autostart::Trigger::AppStart).await;
         });
     }
+    let scheduler = cfg
+        .schedule
+        .enabled
+        .then(|| tokio::spawn(tsumikiwin_api::schedule::run_loop(state.clone(), || async { vec![Arc::new(winauth::current_user())] })));
     let app = router(state.clone()).into_make_service_with_connect_info::<SocketAddr>();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.context("待受ポートを開けません")?;
     let addr = listener.local_addr()?;
@@ -118,6 +126,9 @@ pub async fn start(o: &Options) -> Result<Running> {
             })
             .await;
         sweep.abort();
+        if let Some(s) = scheduler {
+            s.abort();
+        }
         st.sessions.clear();
     });
     tracing::info!("単体モードで待受開始: http://{addr}/");

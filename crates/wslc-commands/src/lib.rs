@@ -300,6 +300,13 @@ pub fn container_exec(id: &str, shell: &str) -> Result<WslcCommand, CommandError
     Ok(WslcCommand::new(CommandKind::Interactive, Args::of(&["container", "exec", "--interactive", "--tty", id, shell]).0))
 }
 
+/// コンテナの中でコマンドを 1 行実行する（スケジュール実行）。コンテナの `/bin/sh -c` に 1 つの引数として渡し、Windows 側のシェルは通さない。
+pub fn container_exec_line(id: &str, line: &str) -> Result<WslcCommand, CommandError> {
+    check_ref("コンテナ ID", id)?;
+    check_free("コマンド", line.trim())?;
+    Ok(WslcCommand::new(CommandKind::Job { build: false }, Args::of(&["container", "exec", id, "/bin/sh", "-c", line.trim()]).0))
+}
+
 pub fn container_export(id: &str, output: &str) -> Result<WslcCommand, CommandError> {
     check_ref("コンテナ ID", id)?;
     check_free("出力先", output)?;
@@ -535,6 +542,38 @@ pub fn volume_export(name: &str, output: &str, image: &str) -> Result<WslcComman
     a.opt("--volume", &format!("{name}:/tsw-volume:ro")).opt("--volume", &format!("{dir}:/tsw-backup"));
     a.s(image).s("tar").s("-cf").s(format!("/tsw-backup/{file}")).s("-C").s("/tsw-volume").s(".");
     Ok(WslcCommand::new(CommandKind::Job { build: false }, a.0))
+}
+
+/// ボリュームのバックアップ（スケジュール実行）。`<フォルダ>/<ボリューム>-<日時>.tar` に書き出す。
+///
+/// - 途中のファイルは `.part` とし、`tar` が成功したときだけ名前を変える（不完全なものを残さない・世代に数えない）
+/// - 同じ秒に同じ出力先へ重ねて実行されたら、後のほうを失敗にする（`.part` を排他的に作る。既にあるファイルは上書きしない）
+/// - `keep` が 1 以上なら、書き出しに成功した後、同じボリュームのバックアップのうち新しい `keep` 個以外を消す。
+///   消すのはこの関数が付ける名前と一致するファイルだけ。補助コンテナ（利用者本人の権限）の中で行う
+/// - `stamp` は `YYYYMMDD-HHMMSS`。戻り値は（コマンド、書き出すファイルのパス）
+pub fn volume_backup(name: &str, dir: &str, stamp: &str, keep: u32, image: &str) -> Result<(WslcCommand, String), CommandError> {
+    check_name("ボリューム名", name)?;
+    check_name("日時", stamp)?;
+    check_ref("補助イメージ", image)?;
+    let sep = if dir.starts_with('/') { '/' } else { '\\' };
+    let path = format!("{}{sep}{name}-{stamp}.tar", dir.trim_end_matches(['\\', '/']));
+    let (dir, file) = split_file_path("出力先", &path)?;
+    // name・stamp は英数字と `_.-` だけなので、シェルで特別な意味を持たない
+    let mut script = format!(
+        "f=/tsw-backup/{file}; (set -C; : > $f.part) || exit 1; \
+         [ ! -e $f ] && tar -cf $f.part -C /tsw-volume . && mv $f.part $f || {{ rm -f $f.part; exit 1; }}; ls -l $f"
+    );
+    if keep > 0 {
+        let re = format!("^{}-[0-9]{{8}}-[0-9]{{6}}[.]tar$", name.replace('.', "[.]"));
+        script += &format!(
+            "; cd /tsw-backup && ls | grep -E '{re}' | sort -r | tail -n +{} | while read o; do rm -- $o && echo removed $o; done",
+            u64::from(keep) + 1
+        );
+    }
+    let mut a = Args::of(&["container", "run", "--rm"]);
+    a.opt("--volume", &format!("{name}:/tsw-volume:ro")).opt("--volume", &format!("{dir}:/tsw-backup"));
+    a.s(image).s("/bin/sh").s("-c").s(script);
+    Ok((WslcCommand::new(CommandKind::Job { build: false }, a.0), path))
 }
 
 /// tar をボリュームに展開する（同名のファイルは上書き）。
@@ -773,6 +812,15 @@ mod tests {
     }
 
     #[test]
+    fn exec_line_is_one_argument() {
+        let c = container_exec_line("db", " pg_dump \"a b\" > /x; echo $? ").unwrap();
+        assert_eq!(strs(&c), ["container", "exec", "db", "/bin/sh", "-c", "pg_dump \"a b\" > /x; echo $?"]);
+        for (id, line) in [("--all", "ls"), ("", "ls"), ("db", " "), ("db", "a\nb")] {
+            assert!(container_exec_line(id, line).is_err(), "{id:?} {line:?}");
+        }
+    }
+
+    #[test]
     fn logs_follow_is_stream() {
         let c = container_logs("a", true, 1000, true).unwrap();
         assert_eq!(c.kind, CommandKind::Stream);
@@ -816,6 +864,57 @@ mod tests {
         assert_eq!(strs(&network_connect("n", "c", false).unwrap()), ["network", "disconnect", "n", "c"]);
         assert!(volume_create("bad name").is_err());
         assert_eq!(strs(&container_cp("-x", "c:/y").unwrap())[..3], ["container", "cp", "--"]);
+    }
+
+    #[test]
+    fn volume_backup_args() {
+        let (c, path) = volume_backup("db.data", "C:\\backup\\", "20261223-030000", 0, HELPER_IMAGE).unwrap();
+        assert_eq!(path, "C:\\backup\\db.data-20261223-030000.tar");
+        let s = strs(&c);
+        assert_eq!(s[..7], ["container", "run", "--rm", "--volume", "db.data:/tsw-volume:ro", "--volume", "C:\\backup:/tsw-backup"]);
+        assert_eq!(s[7..10], ["alpine:latest", "/bin/sh", "-c"]);
+        assert!(!s[10].contains("removed"));
+        assert_eq!(volume_backup("d", "C:\\", "1", 0, "a").unwrap().1, "C:\\d-1.tar");
+        for (name, dir) in [("a b", "/x"), ("-a", "/x"), ("a;b", "/x"), ("a", "x"), ("a", ""), ("a", "/x\ny")] {
+            assert!(volume_backup(name, dir, "1", 0, HELPER_IMAGE).is_err(), "{name:?} {dir:?}");
+        }
+    }
+
+    /// 補助コンテナで動かすスクリプトを、実際のシェルで確かめる。
+    #[cfg(unix)]
+    #[test]
+    fn volume_backup_script_keeps_generations() {
+        let root = std::env::temp_dir().join(format!("tswgen-{}", std::process::id()));
+        let (vol, out) = (root.join("vol"), root.join("out"));
+        std::fs::create_dir_all(&vol).unwrap();
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(vol.join("a.txt"), "x").unwrap();
+        let old = ["db-20260101-000000.tar", "db-20260102-000000.tar", "db-20260103-000000.tar"];
+        for n in old.iter().chain(&["db-memo.tar", "dbx-20260101-000000.tar"]) {
+            std::fs::write(out.join(n), "").unwrap();
+        }
+        let run = |vol: &std::path::Path, stamp: &str| {
+            let (c, _) = volume_backup("db", "/x", stamp, 2, HELPER_IMAGE).unwrap();
+            let script = strs(&c)[10].replace("/tsw-volume", vol.to_str().unwrap()).replace("/tsw-backup", out.to_str().unwrap());
+            std::process::Command::new("sh").arg("-c").arg(script).output().unwrap().status.success()
+        };
+        let files = || {
+            let mut v: Vec<_> = std::fs::read_dir(&out).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+            v.sort();
+            v
+        };
+        // 失敗したときは、途中のファイルを残さず、古い世代も消さない
+        assert!(!run(&root.join("none"), "20260104-000000"));
+        assert_eq!(files().len(), 5);
+        assert!(run(&vol, "20260104-000000"));
+        assert_eq!(files(), ["db-20260103-000000.tar", "db-20260104-000000.tar", "db-memo.tar", "dbx-20260101-000000.tar"]);
+        // 同じ名前のバックアップがある・書き出し中のときは失敗し、どちらのファイルにも触れない
+        assert!(!run(&vol, "20260104-000000"));
+        assert!(std::fs::metadata(out.join("db-20260104-000000.tar")).unwrap().len() > 0);
+        std::fs::write(out.join("db-20260105-000000.tar.part"), "writing").unwrap();
+        assert!(!run(&vol, "20260105-000000"));
+        assert_eq!(std::fs::read(out.join("db-20260105-000000.tar.part")).unwrap(), b"writing");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
