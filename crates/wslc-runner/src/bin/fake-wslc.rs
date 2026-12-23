@@ -3,6 +3,7 @@
 //! - ID が `bad` で始まる対象は失敗（stderr に理由、終了コード 1）。それ以外は ID を stdout に出す
 //! - `hang` を含む引数があれば無期限に待つ
 //! - `utf16` を含む引数があれば UTF-16LE（BOM 付き）で出力する
+//! - コンテナは実行中の `web` と停止中の `db`。状態は持たない（操作しても変わらない）
 //! - `big` を含む引数があれば大量の出力を続ける
 
 use std::io::{Read, Write};
@@ -17,6 +18,33 @@ fn out(args: &[String], s: &str) {
         let _ = o.write_all(s.as_bytes());
     }
     let _ = o.flush();
+}
+
+/// 停止中の `db`（ID `bbbb2222`）と、それ以外（実行中の `web`）。互いのポートを環境変数で指す。
+fn inspect(id: &str) -> String {
+    if id == "bbbb2222" || id == "db" {
+        format!(
+            concat!(
+                "[{{\"Id\":\"{}\",\"Name\":\"/db\",\"State\":{{\"Running\":false}},",
+                "\"Config\":{{\"Image\":\"postgres\",\"Env\":[\"PATH=/usr/bin\",\"HOOK=http://web:80/hook\"],\"ExposedPorts\":{{\"5432/tcp\":{{}}}}}},",
+                "\"HostConfig\":{{\"RestartPolicy\":{{\"Name\":\"always\"}},\"Memory\":536870912}},",
+                "\"Mounts\":[{{\"Type\":\"volume\",\"Name\":\"data\",\"Destination\":\"/var/lib/postgresql/data\",\"RW\":true}}],",
+                "\"NetworkSettings\":{{\"Networks\":{{\"backend\":{{}}}}}}}}]\n"
+            ),
+            id
+        )
+    } else {
+        format!(
+            concat!(
+                "[{{\"Id\":\"{}\",\"Name\":\"/web\",\"State\":{{\"Running\":true}},",
+                "\"Config\":{{\"Image\":\"nginx\",\"Env\":[\"A=1\",\"DATABASE_URL=postgres://app:himitsu@db:5432/app\"]}},",
+                "\"HostConfig\":{{\"PortBindings\":{{\"80/tcp\":[{{\"HostPort\":\"8080\"}}]}}}},",
+                "\"Mounts\":[{{\"Type\":\"bind\",\"Source\":\"C:\\\\work\\\\site\",\"Destination\":\"/usr/share/nginx/html\",\"RW\":false}}],",
+                "\"NetworkSettings\":{{\"Networks\":{{\"backend\":{{}},\"bridge\":{{}}}}}}}}]\n"
+            ),
+            id
+        )
+    }
 }
 
 fn main() {
@@ -63,8 +91,19 @@ fn main() {
             "{\"ID\":\"sha256:1\",\"Repository\":\"nginx\",\"Tag\":\"latest\",\"Containers\":\"1\"}\n{\"ID\":\"sha256:2\",\"Repository\":\"<none>\",\"Tag\":\"<none>\",\"Containers\":\"0\"}\n",
         ),
         ["volume", "list", ..] => out(&args, "{\"Name\":\"data\",\"Driver\":\"local\"}\n"),
-        ["network", "list", ..] => out(&args, "{\"Name\":\"bridge\",\"Driver\":\"bridge\"}\n"),
-        ["container", "inspect", .., id] => out(&args, &format!("[{{\"Id\":\"{id}\",\"Name\":\"/web\",\"Config\":{{\"Image\":\"nginx\",\"Env\":[\"A=1\"]}},\"HostConfig\":{{\"PortBindings\":{{\"80/tcp\":[{{\"HostPort\":\"8080\"}}]}}}},\"Mounts\":[]}}]\n")),
+        ["network", "list", ..] => out(&args, "{\"Name\":\"bridge\",\"Driver\":\"bridge\"}\n{\"Name\":\"backend\",\"Driver\":\"bridge\"}\n"),
+        ["container", "inspect", .., id] => out(&args, &inspect(id)),
+        // 存在しないイメージ（missing で始まる）は、実物と同じく空の配列と終了コード 1
+        ["image", "inspect", .., img] if img.starts_with("missing") => {
+            out(&args, "[]\n");
+            std::process::exit(1);
+        }
+        ["image", "inspect", .., img] => out(&args, &format!("[{{\"Id\":\"{img}\",\"Config\":{{\"Env\":[\"PATH=/usr/bin\"]}}}}]\n")),
+        ["container", "create", ..] if a.contains(&"bad-image") => {
+            eprintln!("Error: cannot create container");
+            std::process::exit(1);
+        }
+        ["container", "create", ..] => out(&args, "cccc3333\n"),
         ["container", "logs", ..] => out(&args, "line1\nline2\nline3\n"),
         ["image", "pull", .., img] => out(&args, &format!("pulling {img}\ndone\n")),
         ["registry", "login", ..] => {

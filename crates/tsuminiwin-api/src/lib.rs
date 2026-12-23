@@ -5,6 +5,7 @@ pub mod console;
 mod handlers;
 mod http;
 mod jobs;
+mod map;
 mod metrics;
 mod recreate;
 pub mod session;
@@ -235,6 +236,7 @@ pub struct AppState {
     pub metrics: metrics::MetricsStore,
     pub autostart: autostart::AutostartState,
     pub console: console::ConsoleStore,
+    pub configuring: map::Configuring,
     pub assets: Option<Arc<dyn StaticAssets>>,
     pub service: Option<Arc<dyn ServiceControl>>,
     /// 単体モードの起動トークン。`/launch?k=<token>` を開いた画面だけが「現在のユーザーで接続」できる（ローカルの他ユーザーには推測できない値）
@@ -275,6 +277,7 @@ impl AppState {
             metrics: Default::default(),
             autostart: Default::default(),
             console: Default::default(),
+            configuring: Default::default(),
             cfg,
             auth,
             exec,
@@ -305,6 +308,9 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/containers/prune", post(h::containers_prune))
         .route("/containers/{id}", get(h::container_inspect))
         .route("/containers/{id}/recreate", get(h::container_recreate_spec))
+        .route("/containers/{id}/configure", post(map::configure))
+        .route("/map", get(map::get))
+        .route("/map/links", axum::routing::put(map::put_links))
         .route("/templates", get(h::templates_get).put(h::templates_put).delete(h::templates_delete))
         .route("/containers/{id}/logs", get(ws::container_logs))
         .route("/containers/{id}/exec", get(ws::container_exec))

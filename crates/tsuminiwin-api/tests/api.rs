@@ -635,3 +635,113 @@ async fn autostart_delays_are_saved_and_limited() {
     call(&a, "PUT", "/api/autostart", Some(&sid), Some(&csrf), Some(json!({ "containers": ["web"] }))).await;
     assert_eq!(call(&a, "GET", "/api/autostart", Some(&sid), None, None).await.body["delays"]["web"], 5);
 }
+
+/// 記録された wslc コマンド（操作だけ）。
+async fn actions(a: &axum::Router, sid: &str) -> Vec<String> {
+    let c = call(a, "GET", "/api/console", Some(sid), None, None).await;
+    let list = c.body["entries"].as_array().unwrap().iter().filter(|e| e["kind"] == "action");
+    let mut v: Vec<(u64, String)> = list.map(|e| (e["id"].as_u64().unwrap(), e["command"].as_str().unwrap().to_string())).collect();
+    v.sort();
+    v.into_iter().map(|x| x.1).collect()
+}
+
+#[tokio::test]
+async fn map_shows_relations_without_env_values() {
+    let a = app();
+    let (sid, csrf) = login(&a, "rt", false).await;
+    let m = call(&a, "GET", "/api/map", Some(&sid), None, None).await;
+    assert_eq!(m.status, StatusCode::OK, "{:?}", m.body);
+    let (web, db) = (&m.body["containers"][0], &m.body["containers"][1]);
+    assert_eq!(web["image"], "nginx:latest");
+    assert_eq!(web["nets"], json!(["backend", "bridge"]));
+    assert_eq!(web["ports"], json!([{ "host": "8080", "to": "80" }]));
+    assert_eq!(web["mounts"], json!([{ "src": "C:\\work\\site", "dst": "/usr/share/nginx/html", "ro": true }]));
+    assert_eq!(web["links"], json!([{ "to": "db", "port": 5432, "by": "DATABASE_URL" }]));
+    assert_eq!(db["listen"], json!(["5432"]));
+    assert_eq!(db["mem"], "512m");
+    // イメージの環境変数は出さず、値はどれも返さない
+    assert_eq!(db["env"], json!([{ "name": "HOOK" }]));
+    assert!(!m.body.to_string().contains("himitsu"));
+    // コンテナごとの inspect はコンソールに記録しない
+    let c = call(&a, "GET", "/api/console", Some(&sid), None, None).await;
+    assert!(!c.body.to_string().contains("inspect"));
+
+    let put = |to: &str, port: u32| json!({ "container": "web", "links": [{ "to": to, "port": port }] });
+    assert_eq!(call(&a, "PUT", "/api/map/links", Some(&sid), None, Some(put("db", 1))).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(call(&a, "PUT", "/api/map/links", Some(&sid), Some(&csrf), Some(put("db", 0))).await.status, StatusCode::BAD_REQUEST);
+    assert_eq!(call(&a, "PUT", "/api/map/links", Some(&sid), Some(&csrf), Some(put("db", 9000))).await.status, StatusCode::OK);
+    let m = call(&a, "GET", "/api/map", Some(&sid), None, None).await;
+    assert_eq!(m.body["containers"][0]["links"][1], json!({ "to": "db", "port": 9000, "by": "" }));
+    let (other, _) = login(&a, "bob", false).await;
+    let m = call(&a, "GET", "/api/map", Some(&other), None, None).await;
+    assert_eq!(m.body["containers"][0]["links"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn configure_networks_without_recreating() {
+    let a = app();
+    let (sid, csrf) = login(&a, "rt", false).await;
+    let body = json!({ "networks": ["backend"] });
+    assert_eq!(call(&a, "POST", "/api/containers/web/configure", Some(&sid), None, Some(body.clone())).await.status, StatusCode::FORBIDDEN);
+    let r = call(&a, "POST", "/api/containers/web/configure", Some(&sid), Some(&csrf), Some(body)).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(actions(&a, &sid).await, ["wslc network disconnect bridge web"]);
+    // 接続に失敗したら、切断はしない
+    let r = call(&a, "POST", "/api/containers/web/configure", Some(&sid), Some(&csrf), Some(json!({ "networks": ["bad-net"] }))).await;
+    assert_eq!((r.status, &r.body["applied"]), (StatusCode::MULTI_STATUS, &json!(true)));
+    assert_eq!(actions(&a, &sid).await.len(), 2);
+}
+
+#[tokio::test]
+async fn configure_recreates_and_restores_on_failure() {
+    let a = app();
+    let (sid, csrf) = login(&a, "rt", false).await;
+    let post = |body: Value| call(&a, "POST", "/api/containers/web/configure", Some(&sid), Some(&csrf), Some(body));
+    // 不正な設定・無いイメージでは、元のコンテナに触れない
+    for patch in [json!({ "ports": ["x"] }), json!({ "image": "missing:1" }), json!({ "env": [{ "name": "NEW" }] })] {
+        let r = post(json!({ "patch": patch })).await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{:?}", r.body);
+    }
+    assert!(actions(&a, &sid).await.is_empty());
+
+    let r = post(json!({ "patch": { "memory": "1g", "env": [{ "name": "DATABASE_URL" }] } })).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    let log = actions(&a, &sid).await;
+    assert!(log[0].starts_with("wslc container stop") && log[1] == "wslc container remove --force web", "{log:?}");
+    assert!(log[2].contains("--memory 1g") && log[2].contains("DATABASE_URL=***") && !log[2].contains("A="), "{log:?}");
+    assert_eq!(log[3], "wslc container start web");
+
+    let r = post(json!({ "patch": { "image": "bad-image" } })).await;
+    assert_eq!((r.status, &r.body["applied"]), (StatusCode::UNPROCESSABLE_ENTITY, &json!(false)));
+    assert!(r.body["error"].as_str().unwrap().contains("元の設定で作り直しました"), "{:?}", r.body);
+    let log = actions(&a, &sid).await;
+    assert!(log[log.len() - 2].contains("container create") && log[log.len() - 2].contains("nginx"), "{log:?}");
+}
+
+#[tokio::test]
+async fn configure_does_not_log_env_values() {
+    let a = app();
+    let (sid, csrf) = login(&a, "rt", false).await;
+    for body in [json!({ "networks": ["backend"] }), json!({ "patch": { "memory": "1g" } })] {
+        let r = call(&a, "POST", "/api/containers/web/configure", Some(&sid), Some(&csrf), Some(body)).await;
+        assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    }
+    let log = call(&a, "GET", "/api/console", Some(&sid), None, None).await.body.to_string();
+    assert!(log.contains("container create") && !log.contains("himitsu"), "{log}");
+}
+
+#[tokio::test]
+async fn configure_runs_one_at_a_time() {
+    let a = app();
+    let (sid, csrf) = login(&a, "rt", false).await;
+    let post = || {
+        let body = json!({ "patch": { "memory": "1g" } });
+        call(&a, "POST", "/api/containers/web/configure", Some(&sid), Some(&csrf), Some(body))
+    };
+    let (x, y) = tokio::join!(post(), post());
+    let mut got = [x.status, y.status];
+    got.sort();
+    assert_eq!(got, [StatusCode::OK, StatusCode::CONFLICT]);
+    assert_eq!(actions(&a, &sid).await.iter().filter(|c| c.contains("container remove")).count(), 1);
+    assert_eq!(post().await.status, StatusCode::OK, "終わった後は、また変更できる");
+}

@@ -4,21 +4,39 @@
 [![配布物ビルド（MSVC）](https://github.com/ryu-karura/TsuminiWin/actions/workflows/build-binaries.yml/badge.svg?branch=main)](https://github.com/ryu-karura/TsuminiWin/actions/workflows/build-binaries.yml?query=branch%3Amain)
 [![脆弱性検査](https://github.com/ryu-karura/TsuminiWin/actions/workflows/advisories.yml/badge.svg?branch=main)](https://github.com/ryu-karura/TsuminiWin/actions/workflows/advisories.yml?query=branch%3Amain)
 
-CI のバッジは、`main` の fmt・clippy・テスト（Linux / Windows）、Web UI の E2E、ライセンス検査がすべて成功したときに passing になります。バッジを押すと実行ごとの結果を確認できます。
-
-WSL 標準のコンテナ CLI `wslc.exe` を、Docker Desktop のような GUI で扱う Windows 向け管理ツールです。実装言語は Rust です。
+　WSL 標準のコンテナ CLI `wslc.exe` を画面で操作する、Windows 向けの管理ツールです。
+コンテナを積み木に見立て、どのネットワークの上にあり、どのコンテナのどのポートへつながり、どこに保存しているかを 1 枚の図で示します。図の中のコンテナを選ぶと、そのまま設定を変えられます。
 
 - ライセンス：MIT（`LICENSE`）。依存ライブラリの表記は `THIRD-PARTY-NOTICES.html`（リリース物に同梱）
 - 0.x は先行版（pre-release）です。サービスとしての導入は実機で検証中です
 
 > 「WSL」「Windows」は Microsoft Corporation、「Docker」は Docker, Inc. の商標です。TsuminiWin はこれらの会社とは無関係の独立したソフトウェアです。
 
+## 画面
+
+### 接続図：積み木
+
+![積み木の接続図。ネットワークの板の上にコンテナの積み木が並び、紫の矢印が接続先のポートを指している](design/screenshots/real-map-blocks.png)
+
+- 積み木がコンテナ（色と形がイメージ）、板がネットワーク、丸太がボリューム、平たい木が PC のフォルダです
+- 紫の矢印は接続先で、相手のポート番号が付きます。環境変数からの推定と、自分で登録した接続先を示します（実際の通信の記録ではありません）
+- タブはネットワークごとに分かれます。同じコンテナが参加してつながっているネットワークは、1 つのタブにまとまります
+- 使っていないイメージ・ボリューム・ネットワークは「おもちゃ箱」に入ります
+
+### 接続図：線の図
+
+![線の図の接続図。左のイメージ、中央のネットワークの枠とコンテナ、右の保存先が線で結ばれている](design/screenshots/real-map.png)
+
+- 左上のボタンで切り替えます。すべてのネットワークを 1 画面で見渡せるので、コンテナが多いときに向きます
+
+画像のデータは見本です。このほかに、ホーム、コンテナ・イメージ・ボリューム・ネットワークの一覧、ジョブ・操作ログ、サービス、設定の画面があります。
+
 ## 使い方
 
 GitHub Releases の `TsuminiWin-v<版>-windows-x64.zip` を展開し、`tsuminiwin.exe` を起動します（インストーラーはありません）。
 
 - **すぐ使う（単体モード）**：サービス未登録ならアプリだけで動きます。起動するとログイン画面が出るので「現在のユーザーで接続」を押します（ユーザー名・パスワードは不要）。今の Windows ユーザーの権限で `wslc` を操作します
-- **サービスとして使う（サービス連携モード）**：画面の「設定」またはトレイメニューから登録します（UAC の確認が出る）。管理者の `tsuminiwin-svc.exe install` でも同じです。以後は `https://localhost:47800/` を Windows アカウントでログインして使います
+- **サービスとして使う（サービス連携モード）**：画面の「サービス」またはトレイメニューから登録します（UAC の確認が出る）。管理者の `tsuminiwin-svc.exe install` でも同じです。以後は `https://localhost:47800/` を開き、「現在のユーザー」（パスワード不要）か「別のユーザー」（Windows アカウントとパスワード）で接続して使います
 - 閉じる・最小化でタスクトレイに格納します。撤去はトレイの「サービスの登録を解除…」または管理者の `tsuminiwin-svc.exe uninstall`
 
 ## 設定・データ・ログの保存先
@@ -38,11 +56,11 @@ GitHub Releases の `TsuminiWin-v<版>-windows-x64.zip` を展開し、`tsuminiw
 
 | 文書 | 内容 |
 |---|---|
-| [`docs/SPEC.md`](docs/SPEC.md) | 初期仕様（動作モード、機能、構成、セキュリティ、配布、未実装） |
+| [`docs/SPEC.md`](docs/SPEC.md) | 仕様（動作モード、機能、構成、セキュリティ、配布） |
 | [`docs/STORAGE.md`](docs/STORAGE.md) | 保存先、ログ（アプリ・wslc コマンド）、`config.toml` |
 | [`docs/FACTS.md`](docs/FACTS.md) | 実機の `wslc` で確かめた事実 |
-| [`docs/PLAN.md`](docs/PLAN.md) | 実装計画と進み具合 |
-| [`docs/DESIGN_COMPARISON.md`](docs/DESIGN_COMPARISON.md) | デザイン提案書との比較、モックの確認結果 |
+| [`docs/PLAN.md`](docs/PLAN.md) | 未実装・未確認の一覧 |
+| [`docs/DESIGN_FRONTEND.md`](docs/DESIGN_FRONTEND.md) | 画面のデザイン方針（配色、配置、部品、文言） |
 | [`docs/dist-readme.txt`](docs/dist-readme.txt) | 配布 ZIP に入れる `README.txt` |
 | [`AGENTS.md`](AGENTS.md) | AI エージェント（Claude Code・GitHub Copilot）向けの作業指示 |
 
@@ -65,7 +83,7 @@ cargo run -p tsuminiwin-svc --features dev-auth -- --console --dev-auth \
 # https://localhost:47800/  アカウント: 任意 / パスワード: dev
 ```
 
-ビルドとリリースは `.github/workflows/build-binaries.yml`（MSVC のランナーで ZIP を作成）と `.github/workflows/release.yml`（現在は手動実行のみ）です。
+ビルドとリリースは `.github/workflows/build-binaries.yml`（MSVC のランナーで ZIP を作成）と `.github/workflows/release.yml` です。リリースは、`main` への push で `Cargo.toml` か `release.yml` が変わり、バージョンに対応するタグが無いときに自動で作成します（`v*` タグの push と手動実行でも動きます）。
 
 ## コントリビューション
 

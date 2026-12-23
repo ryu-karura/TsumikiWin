@@ -23,7 +23,7 @@ use zeroize::Zeroizing;
 type St = State<Arc<AppState>>;
 type R<T = Response> = Result<T, ApiError>;
 
-fn audit(state: &AppState, s: &Session, action: &str, target: &str, result: &str) {
+pub(crate) fn audit(state: &AppState, s: &Session, action: &str, target: &str, result: &str) {
     state.audit.record(AuditEvent {
         event_id: 1100,
         user: s.user.account.clone(),
@@ -34,7 +34,7 @@ fn audit(state: &AppState, s: &Session, action: &str, target: &str, result: &str
 }
 
 /// wslc を実行（並行数制限つき）。
-async fn exec(state: &AppState, s: &Session, cmd: WslcCommand) -> R<CommandResult> {
+pub(crate) async fn exec(state: &AppState, s: &Session, cmd: WslcCommand) -> R<CommandResult> {
     let _p = s.limiter.acquire().await.map_err(|_| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "停止中です"))?;
     // 画面下のコンソールに記録する
     let key = crate::console::key_of(s);
@@ -56,7 +56,7 @@ fn status_for(o: &Outcome) -> StatusCode {
 }
 
 /// 操作系の共通レスポンス。
-fn op_response(r: &CommandResult, extra: Option<Value>) -> Response {
+pub(crate) fn op_response(r: &CommandResult, extra: Option<Value>) -> Response {
     let mut body = json!({
         "ok": r.outcome.is_ok(),
         "outcome": r.outcome.as_str(),

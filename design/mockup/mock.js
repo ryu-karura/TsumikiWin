@@ -1,5 +1,5 @@
 // モックアップ用の画面切替のみ。データはすべてダミー（API・Rust には接続しない）
-const titles = { home:'ホーム', containers:'コンテナ', images:'イメージ', volumes:'ボリューム', networks:'ネットワーク', builds:'ビルド', jobs:'ジョブ・操作ログ', registry:'レジストリ', service:'サービス', settings:'設定' };
+const titles = { home:'ホーム', map:'接続図', containers:'コンテナ', images:'イメージ', volumes:'ボリューム', networks:'ネットワーク', builds:'ビルド', jobs:'ジョブ・操作ログ', registry:'レジストリ', service:'サービス', settings:'設定' };
 function route() {
   const h = (location.hash || '#login').slice(1);
   const login = h === 'login';

@@ -27,8 +27,8 @@ TsuminiWin が起動時に作るファイルの場所と中身。実装は `crat
 <ルート>\
   config.toml                         設定（無ければ既定値で動く。自動では作らない）
   data\
-    tsuminiwin.db                     データベース（ユーザー別設定、コンテナの自動起動の対象と順番、ジョブ履歴、エクスポート先の履歴、実行テンプレート。テンプレートの環境変数は、保存を選んだ場合だけ平文で持つ）
-    tls\cert.pem, key.pem             自己署名証明書（サービスのみ。config で別の証明書を指定しなければ初回に生成）
+    tsuminiwin.db                     データベース（ユーザー別設定、コンテナの自動起動の対象・順番・待ち時間、ジョブ履歴、エクスポート先の履歴、実行テンプレート、接続図に登録した接続先。テンプレートの環境変数は、保存を選んだ場合だけ平文で持つ）
+    tls\cert.pem, key.pem             自己署名証明書（サービスと --console。単体モードでは作らない。config で別の証明書を指定しなければ初回に生成）
   logs\
     app\<名前>.YYYY-MM-DD.log         アプリログ
     wslc\wslc.YYYY-MM-DD.log          wslc コマンドログ
@@ -96,7 +96,7 @@ TsuminiWin が実行した `wslc` のコマンドを、1 回の実行につき 1
 無い項目は既定値。解析できない・値が不正なときは、全体を既定値にして起動し、アプリログに警告を出す。
 
 ```toml
-[server]                       # サービスのみ
+[server]                       # サービスと --console
 bind = "127.0.0.1:47800"       # ループバック以外で待ち受けるには tls_cert / tls_key が必須
 allowed_hosts = ["localhost", "127.0.0.1"]
 tls_cert = ""                  # 空なら data\tls\ に自己署名を生成
@@ -106,7 +106,7 @@ tls_key = ""
 path = 'C:\Program Files\WSL\wslc.exe'   # 無ければ PATH から探す
 max_parallel_per_user = 4
 
-[auth]                         # サービスのみ
+[auth]                         # サービスと --console
 allowed_group = "TsuminiWinUsers"
 logon_type = "interactive"     # interactive または batch
 idle_timeout_min = 30

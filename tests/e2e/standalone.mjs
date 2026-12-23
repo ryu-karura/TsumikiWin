@@ -71,13 +71,19 @@ await step("設定からサービス管理を開ける。未登録で、Windows 
   await page.waitForSelector("#autostart-list li");
 });
 
+// 画面は保存の完了より先に変わるため、保存と取り直しが終わるまで待つ
+const saveAutostart = async (selector) => {
+  const done = (method) => page.waitForResponse((r) => r.url().endsWith("/api/autostart") && r.request().method() === method);
+  await Promise.all([done("PUT"), done("GET"), page.click(selector)]);
+};
+
 await step("設定でコンテナを自動起動にでき、起動順を変えられる", async () => {
   await page.waitForSelector("#autostart-list li[data-name='db']");
   assert.match(await page.locator("#autostart-when").innerText(), /単体モード/);
-  await page.click("li[data-name='db'] .seg button:has-text('自動')");
-  await page.click("li[data-name='web'] .seg button:has-text('自動')");
+  await saveAutostart("li[data-name='db'] .seg button:has-text('自動')");
+  await saveAutostart("li[data-name='web'] .seg button:has-text('自動')");
   await page.waitForFunction(() => document.querySelector("#auto-count")?.textContent === "2");
-  await page.click("li[data-name='web'] button[aria-label='先に起動']");
+  await saveAutostart("li[data-name='web'] button[aria-label='先に起動']");
   await page.waitForFunction(() => document.querySelector("#autostart-list li")?.dataset.name === "web");
   const r = await ctx.request.get(`${origin}/api/autostart`);
   assert.deepEqual((await r.json()).containers, ["web", "db"]);
@@ -92,7 +98,7 @@ await step("自動起動を今すぐ実行すると結果が出る", async () =>
 await step("コンテナ一覧に起動方法が出て、手動に戻せる", async () => {
   await page.click("a.navitem:has-text('コンテナ')");
   await page.waitForSelector("tr:has-text('db') button.pill.on");
-  await page.click("tr:has-text('db') button.pill");
+  await saveAutostart("tr:has-text('db') button.pill");
   await page.waitForSelector("tr:has-text('db') button.pill:not(.on)");
   const r = await ctx.request.get(`${origin}/api/autostart`);
   assert.deepEqual((await r.json()).containers, ["web"]);
@@ -142,6 +148,102 @@ await step("コンソールの表示は再読み込み後も保たれ、閉じ�
   assert.equal(await page.locator("#console-toggle").getAttribute("aria-pressed"), "false");
   await page.click("#console-toggle");
   await page.waitForSelector("#console");
+});
+
+await step("接続図は積み木で出て、選ぶ・変えることができる", async () => {
+  await page.click("a.navitem:has-text('接続図')");
+  await page.waitForSelector(".btag[data-key='ct|web']");
+  assert.equal(await page.locator(".btag:not(.guest)").count(), 2);
+  assert.match(await page.locator(".btag[data-key='ct|web']").first().innerText(), /localhost:8080 → 80[\s\S]*db:5432 に届かない（相手が停止中）/);
+  await page.waitForFunction(() => document.querySelectorAll("#map-stage .bfloor .link").length === 1);
+  await page.locator(".btag[data-key='ct|web']").first().click();
+  assert.match(await page.locator("#map-detail").innerText(), /設定を変更/);
+  // 編集中は、板のクリックでネットワークを付け外しできる。図にもすぐ反映する
+  await page.click("#map-edit");
+  const nets = () => page.locator("#map-detail input[data-net]:checked").count();
+  const before = await nets();
+  await page.locator(".btray[data-key='net|bridge'] text").dispatchEvent("click");
+  assert.equal(await nets(), before - 1);
+  // つながるネットワークは 1 つのタブ。つながりが切れると分かれ、編集中のコンテナのタブを開いたままにする
+  const tabs = () => page.locator("#map-tabs [role=tab]").count();
+  const joined = await tabs();
+  for (const box of await page.locator("#map-detail input[data-net]:checked").all()) await box.uncheck();
+  assert.match(await page.locator("#map-tabs [aria-selected=true]").innerText(), /ネットワークなし/);
+  assert.equal(await page.locator(".btag[data-key='ct|web']").count(), 1);
+  assert.ok((await tabs()) > joined);
+  await page.click("#map-cancel");
+  await page.keyboard.press("Escape");
+  // 見せ方の選択は、画面を移っても残る
+  await page.click("#map-lines");
+  await page.waitForSelector(".mcard");
+  await page.click("a.navitem:has-text('ホーム')");
+});
+
+await step("接続図の線の図につながりと通信先のポートが出る", async () => {
+  await page.click("a.navitem:has-text('接続図')");
+  await page.waitForSelector(".mcard[data-key='ct|web']");
+  assert.equal(await page.locator(".mcard").count(), 2);
+  assert.match(await page.locator(".mcard[data-key='ct|web']").innerText(), /localhost:8080 → 80/);
+  // db は停止中なので web からは届かない。web は実行中なので db の設定から推定した線が出る
+  assert.match(await page.locator(".mcard[data-key='ct|web']").innerText(), /db:5432 に届かない（相手が停止中）/);
+  await page.waitForFunction(() => document.querySelectorAll("#map-wires .link").length === 1);
+  assert.equal(await page.locator("#map-wires .store").count(), 2);
+  await page.click(".mcard[data-key='ct|db']");
+  assert.match(await page.locator("#map-detail").innerText(), /web:80.*HOOK から推定/s);
+  assert.ok(!(await page.content()).includes("himitsu"), "環境変数の値は画面に出さない");
+});
+
+await step("接続図で設定を変え、確認してから反映できる", async () => {
+  await page.click(".mcard[data-key='ct|db'].sel"); // 選択を外す
+  await page.click(".mcard[data-key='ct|web']");
+  await page.click("#map-edit");
+  assert.equal(await page.locator("#map-review").isDisabled(), true);
+  // ネットワークだけなら作り直さない。図にはすぐ反映する
+  await page.uncheck("#map-detail input[data-net='bridge']");
+  assert.match(await page.locator(".ffoot").innerText(), /作り直さずに/);
+  assert.match(await page.locator(".mnet[data-net='bridge']").innerText(), /未使用/);
+  // 不正な入力では進めない。入力中に入力欄のフォーカスを失わない
+  const host = page.locator("#map-ports input").first();
+  await host.fill("99999");
+  assert.equal(await page.locator("#map-review").isDisabled(), true);
+  await host.fill("");
+  await host.pressSequentially("8081");
+  assert.match(await page.locator(".mcard[data-key='ct|web']").innerText(), /localhost:8081/);
+  await page.click(".mnode[data-key='store|data']"); // 図のクリックで保存先を付ける
+  assert.equal(await page.locator("#map-mounts .frow").count(), 2);
+  await page.click("#map-review");
+  assert.match(await page.locator("#map-confirm").innerText(), /作り直します[\s\S]*失われます/);
+  await page.click("#map-apply");
+  await page.waitForSelector(".msg.ok:has-text('変更を反映しました')");
+  assert.equal(await page.locator("#map-review").count(), 0);
+  const log = await (await ctx.request.get(`${origin}/api/console`)).json();
+  const create = log.entries.map((e) => e.command).find((c) => c.includes("container create"));
+  assert.match(create, /--publish 8081:80 .*data:\/data/);
+  assert.match(create, /DATABASE_URL=\*\*\*/);
+});
+
+await step("接続図で接続先を登録できる", async () => {
+  await page.click("#map-edit");
+  await page.click("#map-links button:has-text('接続先を登録')");
+  await page.selectOption("#map-links select", "db");
+  await page.fill("#map-links input", "9000");
+  await page.click("#map-review");
+  await page.click("#map-apply");
+  await page.waitForFunction(() => document.querySelector("#map-detail")?.textContent.includes("→ db:9000"));
+  const m = await (await ctx.request.get(`${origin}/api/map`)).json();
+  assert.equal(m.containers[0].links.length, 2);
+});
+
+await step("狭い画面でも接続図が横にはみ出さない", async () => {
+  for (const view of ["#map-lines", "#map-blocks"]) {
+    await page.click(view);
+    for (const width of [1101, 760]) {
+      await page.setViewportSize({ width, height: 900 });
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), 0, `${view} 幅 ${width}`);
+    }
+    await page.setViewportSize({ width: 1440, height: 900 });
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
 });
 
 await step("狭い画面でも設定ページが横にはみ出さない", async () => {
