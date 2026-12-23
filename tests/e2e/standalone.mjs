@@ -474,6 +474,27 @@ await step("狭い画面でも設定ページが横にはみ出さない", async
   await page.setViewportSize({ width: 1440, height: 900 });
 });
 
+await step("Redmine の見本を選ぶと、設定と手順が入り、作成できる", async () => {
+  await page.click("a.navitem:has-text('コンテナ')");
+  await page.click("button:has-text('コンテナ実行')");
+  await page.selectOption("#template-select", "s:redmine-web");
+  assert.equal(await page.inputValue("#run-name"), "redmine-web");
+  assert.match(await page.inputValue("#run-env"), /REDMINE_DB_HOST=redmine-db/);
+  await page.selectOption("#template-select", "s:redmine-db");
+  assert.equal(await page.inputValue("#template-select"), "s:redmine-db");
+  assert.equal(await page.inputValue("#run-image"), "localhost/redmine-db:18-3.6");
+  assert.equal(await page.locator(".sample-note li").count(), 5);
+  assert.equal(await page.locator("input[data-secret=db_password]").isChecked(), true);
+  if (process.env.SHOT_SAMPLE) await page.screenshot({ path: process.env.SHOT_SAMPLE });
+  await page.setViewportSize({ width: 760, height: 900 });
+  assert.equal(await page.evaluate(() => { const d = document.querySelector(".dialog"); return d.scrollWidth - d.clientWidth; }), 0);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.click("#create-submit");
+  await page.waitForFunction(() => !document.querySelector(".dialog"));
+  const log = await (await ctx.request.get(`${origin}/api/console`)).json();
+  assert.ok(log.entries.some((e) => /container create .*redmine_pgdata:\/var\/lib\/postgresql/.test(e.command)));
+});
+
 await step("ログアウトするとログイン画面に戻り、再び接続できる", async () => {
   await page.click("button:has-text('ログアウト')");
   await page.click("button.primary:not([disabled])");

@@ -9,6 +9,7 @@ Web UI。Leptos 0.8 の CSR を wasm32 にビルドし（`trunk build`）、`tsu
 - `src/pages.rs`：各画面（ホーム、コンテナ、イメージ、ボリューム、ネットワーク、ジョブ、サービス、設定）
 - `src/image_build.rs`：イメージのビルドのダイアログ（シークレットの入力）
 - `src/secrets.rs`：共通のシークレットの画面と、コンテナの作成での選択（接頭辞と置き場所は `wslc-commands` と同じ値にする）
+- `src/samples.rs`：コンテナの作成の見本（Redmine の 2 コンテナ。設定と手順の文）
 - `src/map.rs`：接続図（データ、設定の変更、線の図）。線の図の線は描画の後に要素の位置を測って SVG で描く。入力欄は行の増減のときだけ作り直す
 - `src/map/layout.rs`：積み木の図のタブの組分け・配置・線の通り道の計算（画面に触れない。テストあり）。`src/map/blocks.rs`：その描画
 - `src/schedule.rs`：スケジュール（一覧、編集、実行の記録）
