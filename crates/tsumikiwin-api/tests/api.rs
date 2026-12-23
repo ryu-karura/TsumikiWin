@@ -625,6 +625,46 @@ async fn recreate_and_templates() {
 }
 
 #[tokio::test]
+async fn run_history_keeps_successful_runs_without_env_values() {
+    let a = app();
+    let (sid, csrf) = login(&a, "rt", false).await;
+    let run = |b: Value| {
+        let (a, sid, csrf) = (a.clone(), sid.clone(), csrf.clone());
+        async move { call(&a, "POST", "/api/containers", Some(&sid), Some(&csrf), Some(b)).await }
+    };
+    let history = |sid: String| {
+        let a = a.clone();
+        async move { call(&a, "GET", "/api/run-history", Some(&sid), None, None).await.body }
+    };
+    let spec = |pw: &str| json!({ "image": "nginx", "name": "web", "env": [format!("PW={pw}"), "EMPTY="] });
+    assert_eq!(run(spec("himitsu=1")).await.status, StatusCode::OK);
+    // 値だけ違う設定は、同じ 1 件になる
+    assert_eq!(run(spec("betsu")).await.status, StatusCode::OK);
+    let h = history(sid.clone()).await;
+    assert_eq!(h.as_array().unwrap().len(), 1, "{h}");
+    assert_eq!((&h[0]["spec"]["env"], &h[0]["masked"]), (&json!(["PW=", "EMPTY="]), &json!(["PW"])));
+    assert!(!h.to_string().contains("himitsu"));
+    // 作成だけでも残す。失敗は残さない
+    assert_eq!(run(json!({ "image": "redis", "create_only": true })).await.status, StatusCode::OK);
+    assert!(!run(json!({ "image": "bad-image", "create_only": true })).await.status.is_success());
+    let h = history(sid.clone()).await;
+    assert_eq!(h.as_array().unwrap().len(), 2);
+    let (other, _) = login(&a, "bob", false).await;
+    assert_eq!(history(other).await, json!([]));
+
+    let del = |csrf: Option<String>, b: Value| {
+        let (a, sid) = (a.clone(), sid.clone());
+        async move { call(&a, "DELETE", "/api/run-history", Some(&sid), csrf.as_deref(), Some(b)).await.status }
+    };
+    assert_eq!(del(None, json!({ "all": true })).await, StatusCode::FORBIDDEN);
+    assert_eq!(del(Some(csrf.clone()), json!({})).await, StatusCode::BAD_REQUEST);
+    assert_eq!(del(Some(csrf.clone()), json!({ "id": h[0]["id"] })).await, StatusCode::OK);
+    assert_eq!(history(sid.clone()).await.as_array().unwrap().len(), 1);
+    assert_eq!(del(Some(csrf.clone()), json!({ "all": true })).await, StatusCode::OK);
+    assert_eq!(history(sid.clone()).await, json!([]));
+}
+
+#[tokio::test]
 async fn autostart_delays_are_saved_and_limited() {
     let a = app();
     let (sid, csrf) = login(&a, "rt", false).await;

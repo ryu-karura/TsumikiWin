@@ -104,6 +104,67 @@ await step("コンテナ一覧に起動方法が出て、手動に戻せる", as
   assert.deepEqual((await r.json()).containers, ["web"]);
 });
 
+await step("イメージから作成のみができ、設定が履歴に残る", async () => {
+  await page.click("a.navitem:has-text('イメージ')");
+  await page.locator("tbody tr", { hasText: "nginx" }).locator("button:has-text('コンテナ作成')").click();
+  assert.equal(await page.inputValue("#run-image"), "nginx:latest");
+  await page.fill("#run-name", "from-image");
+  await page.fill("#run-env", "PW=himitsu\nMODE=dev");
+  await page.click("#create-submit");
+  await page.waitForSelector(".msg.ok");
+  const log = await (await ctx.request.get(`${origin}/api/console`)).json();
+  assert.ok(log.entries.some((e) => /container create .*--name from-image .*nginx:latest/.test(e.command)));
+});
+
+await step("履歴から入力でき、値の無い環境変数は確認のうえ指定しない", async () => {
+  await page.locator("tbody tr", { hasText: "nginx" }).locator("button:has-text('コンテナ作成')").click();
+  await page.waitForFunction(() => document.querySelectorAll("#history-select option").length === 2);
+  await page.selectOption("#history-select", { index: 1 });
+  assert.equal(await page.inputValue("#run-name"), "from-image");
+  assert.equal(await page.inputValue("#run-env"), "PW=\nMODE=");
+  assert.match(await page.locator("#masked-note").innerText(), /PW, MODE/);
+  await page.fill("#run-env", "PW=\nMODE=prod");
+  let asked = "";
+  page.once("dialog", (d) => { asked = d.message(); d.accept(); });
+  await page.click("#run-submit");
+  await page.waitForFunction(() => !document.querySelector(".dialog"));
+  assert.match(asked, /（PW）/);
+  const log = await (await ctx.request.get(`${origin}/api/console`)).json();
+  const run = log.entries.map((e) => e.command).find((c) => /container run .*from-image/.test(c));
+  assert.match(run, /MODE=\*\*\*/);
+  assert.ok(!run.includes("PW="));
+});
+
+await step("履歴をテンプレートに保存して選べ、イメージ欄は変わらない。履歴は消せる", async () => {
+  await page.locator("tbody tr", { hasText: "nginx" }).locator("button:has-text('コンテナ作成')").click();
+  await page.waitForFunction(() => document.querySelectorAll("#history-select option").length === 3);
+  await page.selectOption("#history-select", { index: 1 });
+  await page.fill("#run-image", "redis:7");
+  await page.fill("#template-name", "tmpl");
+  await page.click("#template-save");
+  await page.waitForFunction(() => document.querySelectorAll("#template-select option").length === 2);
+  await page.fill("#run-image", "nginx:1");
+  await page.fill("#run-name", "x");
+  await page.selectOption("#template-select", { index: 1 });
+  assert.equal(await page.inputValue("#run-name"), "from-image");
+  assert.equal(await page.inputValue("#run-image"), "nginx:1");
+  assert.equal(await page.inputValue("#history-select"), "");
+  await page.selectOption("#history-select", { index: 1 });
+  assert.equal(await page.inputValue("#template-select"), "");
+  await page.setViewportSize({ width: 760, height: 900 });
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), 0);
+  assert.equal(await page.evaluate(() => { const d = document.querySelector(".dialog"); return d.scrollWidth - d.clientWidth; }), 0);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT });
+  page.once("dialog", (d) => d.accept());
+  await page.click("#history-remove");
+  await page.waitForFunction(() => document.querySelectorAll("#history-select option").length === 2);
+  page.once("dialog", (d) => d.accept());
+  await page.click("#history-clear");
+  await page.waitForFunction(() => document.querySelectorAll("#history-select option").length === 1);
+  await page.click(".dialog button:has-text('キャンセル')");
+});
+
 await step("コンソールを開くと、実行ごとのタブにコマンドと結果が出る", async () => {
   await page.click("#console-toggle");
   await page.waitForSelector("#console");
@@ -217,7 +278,7 @@ await step("接続図で設定を変え、確認してから反映できる", as
   await page.waitForSelector(".msg.ok:has-text('変更を反映しました')");
   assert.equal(await page.locator("#map-review").count(), 0);
   const log = await (await ctx.request.get(`${origin}/api/console`)).json();
-  const create = log.entries.map((e) => e.command).find((c) => c.includes("container create"));
+  const create = log.entries.map((e) => e.command).find((c) => /container create .*--name web /.test(c));
   assert.match(create, /--publish 8081:80 .*data:\/data/);
   assert.match(create, /DATABASE_URL=\*\*\*/);
 });

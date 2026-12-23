@@ -40,6 +40,10 @@ Linux と GitHub Actions（windows-latest）のテストは偽 wslc を使う。
 - `image save` / `image load` の実行（引数は help で確認済み）
 - サービスからのファイル有無の確認
 
+### コンテナの作成
+
+- 「作成のみ」（`container create`）で作ったコンテナの、一覧での状態の表示と、その後の起動
+
 ### 作り直し
 
 - `container inspect` の項目名：`HostConfig` の `PortBindings`・`RestartPolicy`・`NanoCpus`・`Memory`・`Binds`、`Mounts`、`Config.Cmd`
