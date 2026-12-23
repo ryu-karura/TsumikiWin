@@ -17,6 +17,18 @@ pub struct ExportRecord {
     pub created_at: i64,
 }
 
+/// 実行設定の履歴 1 件。
+#[derive(Debug, Clone)]
+pub struct RunRecord {
+    pub id: i64,
+    /// UNIX ミリ秒
+    pub used_at: i64,
+    pub json: String,
+}
+
+/// 実行設定の履歴を残す件数（ユーザーごと）。
+pub const RUN_HISTORY_MAX: i64 = 50;
+
 pub struct Store {
     db: Mutex<Connection>,
 }
@@ -48,6 +60,8 @@ CREATE TABLE IF NOT EXISTS export_history (
   sid TEXT NOT NULL, kind TEXT NOT NULL, path TEXT NOT NULL, target TEXT NOT NULL, created_at INTEGER NOT NULL,
   PRIMARY KEY (sid, kind, path));
 CREATE TABLE IF NOT EXISTS run_template (sid TEXT NOT NULL, name TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (sid, name));
+CREATE TABLE IF NOT EXISTS run_history (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, sid TEXT NOT NULL, json TEXT NOT NULL, used_at INTEGER NOT NULL, UNIQUE (sid, json));
 CREATE TABLE IF NOT EXISTS autostart_delay (sid TEXT NOT NULL, name TEXT NOT NULL, sec INTEGER NOT NULL, PRIMARY KEY (sid, name));
 ";
 
@@ -139,6 +153,38 @@ impl Store {
     pub fn remove_template(&self, sid: &str, name: &str) -> rusqlite::Result<()> {
         let c = self.db.lock().unwrap();
         c.execute("DELETE FROM run_template WHERE sid = ?1 AND name = ?2", params![sid, name])?;
+        Ok(())
+    }
+
+    /// 実行設定の履歴に足す。同じ内容は 1 件にまとめて日時だけ更新し、古いものは消す。
+    pub fn add_run(&self, sid: &str, json: &str, used_at: i64) -> rusqlite::Result<()> {
+        let mut c = self.db.lock().unwrap();
+        let tx = c.transaction()?;
+        tx.execute(
+            "INSERT INTO run_history (sid, json, used_at) VALUES (?1,?2,?3) ON CONFLICT(sid, json) DO UPDATE SET used_at = excluded.used_at",
+            params![sid, json, used_at],
+        )?;
+        tx.execute(
+            "DELETE FROM run_history WHERE sid = ?1 AND id NOT IN
+             (SELECT id FROM run_history WHERE sid = ?1 ORDER BY used_at DESC, id DESC LIMIT ?2)",
+            params![sid, RUN_HISTORY_MAX],
+        )?;
+        tx.commit()
+    }
+    /// 新しい順。
+    pub fn runs(&self, sid: &str) -> Vec<RunRecord> {
+        let c = self.db.lock().unwrap();
+        let Ok(mut st) = c.prepare("SELECT id, used_at, json FROM run_history WHERE sid = ?1 ORDER BY used_at DESC, id DESC") else {
+            return vec![];
+        };
+        st.query_map(params![sid], |r| Ok(RunRecord { id: r.get(0)?, used_at: r.get(1)?, json: r.get(2)? }))
+            .map(|it| it.flatten().collect())
+            .unwrap_or_default()
+    }
+    /// `id` が無ければ、そのユーザーの履歴をすべて消す。
+    pub fn remove_runs(&self, sid: &str, id: Option<i64>) -> rusqlite::Result<()> {
+        let c = self.db.lock().unwrap();
+        c.execute("DELETE FROM run_history WHERE sid = ?1 AND (?2 IS NULL OR id = ?2)", params![sid, id])?;
         Ok(())
     }
 
@@ -249,6 +295,30 @@ mod tests {
         s.set_autostart("a", &["db".into()]).unwrap();
         assert_eq!(s.autostart("a"), ["db"]);
         assert!(s.autostart("b").is_empty());
+    }
+
+    #[test]
+    fn runs_are_merged_limited_and_per_user() {
+        let s = Store::memory().unwrap();
+        s.add_run("b", "x", 1).unwrap();
+        for i in 0..RUN_HISTORY_MAX + 5 {
+            s.add_run("a", &format!("{i}"), i).unwrap();
+        }
+        let list = s.runs("a");
+        assert_eq!(list.len() as i64, RUN_HISTORY_MAX);
+        // 同じ内容は増えず、先頭に移る
+        let last = list.last().unwrap().clone();
+        s.add_run("a", &last.json, 1000).unwrap();
+        let list = s.runs("a");
+        assert_eq!((list.len() as i64, list[0].id), (RUN_HISTORY_MAX, last.id));
+        // ほかのユーザーの履歴は消せない
+        s.remove_runs("b", Some(last.id)).unwrap();
+        assert_eq!(s.runs("a").len() as i64, RUN_HISTORY_MAX);
+        s.remove_runs("a", Some(last.id)).unwrap();
+        assert_eq!(s.runs("a").len() as i64, RUN_HISTORY_MAX - 1);
+        s.remove_runs("a", None).unwrap();
+        assert!(s.runs("a").is_empty());
+        assert_eq!(s.runs("b").len(), 1);
     }
 
     #[test]

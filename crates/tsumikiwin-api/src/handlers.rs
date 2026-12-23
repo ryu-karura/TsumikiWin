@@ -323,6 +323,9 @@ pub async fn containers_run(State(state): St, Authed(s): Authed, Json(spec): Jso
     }
     let r = exec(&state, &s, cmd).await?;
     audit(&state, &s, if spec.create_only { "container create" } else { "container run" }, &spec.spec.image, r.outcome.as_str());
+    if r.outcome.is_ok() {
+        remember_run(&state, &s, spec.spec);
+    }
     let mut data = json!({ "container_id": r.stdout.trim(), "command": display });
     if spec.replace.is_some() && !r.outcome.is_ok() {
         data["removed_original"] = json!(true);
@@ -351,6 +354,71 @@ pub async fn container_recreate_spec(State(state): St, Authed(s): Authed, axum::
     let Some(v) = list.first() else { return Err(ApiError::new(StatusCode::NOT_FOUND, "コンテナがありません")) };
     let (spec, notes) = crate::recreate::from_inspect(v);
     Ok(Json(json!({ "spec": spec, "notes": notes })).into_response())
+}
+
+// ---------- 実行設定の履歴 ----------
+
+/// 保存する設定が大きすぎないかの上限（テンプレート・履歴とも）。
+const SPEC_MAX_BYTES: usize = 64 * 1024;
+
+/// 環境変数の値を取り除き、取り除いた変数の名前を返す（自動で残す履歴に秘密を書かないため）。
+fn mask_env(spec: &mut c::RunSpec) -> Vec<String> {
+    let mut masked = Vec::new();
+    for e in &mut spec.env {
+        let name = e.split('=').next().unwrap_or_default().to_string();
+        // もともと空の値は秘密ではないので、そのまま使えるように区別する
+        if e.len() > name.len() + 1 {
+            masked.push(name.clone());
+        }
+        *e = format!("{name}=");
+    }
+    masked
+}
+
+/// 成功した実行設定を履歴に残す。残せなくても、実行そのものは成功として扱う。
+fn remember_run(state: &AppState, s: &Session, mut spec: c::RunSpec) {
+    let masked = mask_env(&mut spec);
+    let text = json!({ "spec": spec, "masked": masked }).to_string();
+    if text.len() > SPEC_MAX_BYTES {
+        tracing::warn!("実行設定が大きすぎるため、履歴に残しません");
+        return;
+    }
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
+    if let Err(e) = state.store.add_run(&s.user.sid, &text, now) {
+        tracing::warn!("実行設定の履歴の保存に失敗: {e}");
+    }
+}
+
+pub async fn run_history_get(State(state): St, Authed(s): Authed) -> Json<Value> {
+    let list: Vec<Value> = state
+        .store
+        .runs(&s.user.sid)
+        .into_iter()
+        .filter_map(|r| {
+            let v = serde_json::from_str::<Value>(&r.json).ok()?;
+            Some(json!({ "id": r.id, "used_at": r.used_at, "spec": v["spec"], "masked": v["masked"] }))
+        })
+        .collect();
+    Json(json!(list))
+}
+
+#[derive(Deserialize)]
+pub struct RunHistoryDelete {
+    #[serde(default)]
+    id: Option<i64>,
+    #[serde(default)]
+    all: bool,
+}
+
+pub async fn run_history_delete(State(state): St, Authed(s): Authed, Json(b): Json<RunHistoryDelete>) -> R {
+    // id の付け忘れで全件を消さないように、全件は all を明示したときだけ
+    if b.id.is_some() == b.all {
+        return Err(ApiError::bad("削除する履歴（id）か、すべて（all）のどちらかを指定してください"));
+    }
+    state.store.remove_runs(&s.user.sid, b.id).map_err(internal)?;
+    let target = b.id.map_or("all".to_string(), |id| id.to_string());
+    audit(&state, &s, "run history delete", &target, "success");
+    Ok(Json(json!({ "ok": true })).into_response())
 }
 
 // ---------- 実行テンプレート ----------
@@ -382,7 +450,7 @@ pub async fn templates_put(State(state): St, Authed(s): Authed, Json(b): Json<Te
         return Err(ApiError::bad("テンプレート名は 1〜64 文字で指定してください"));
     }
     let text = serde_json::to_string(&b.spec).map_err(internal)?;
-    if text.len() > 64 * 1024 {
+    if text.len() > SPEC_MAX_BYTES {
         return Err(ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "テンプレートが大きすぎます"));
     }
     let known = state.store.templates(&s.user.sid);

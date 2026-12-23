@@ -307,6 +307,35 @@ fn lines(s: &str) -> Vec<String> {
     s.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect()
 }
 
+/// タグ・ダイジェストと、Docker Hub の省略できる部分を除いたイメージ名。
+fn image_repo(image: &str) -> &str {
+    let s = image.trim().split('@').next().unwrap_or("");
+    // 最後の `/` より前の `:` はレジストリのポート
+    let s = match s.rfind(':') {
+        Some(i) if !s[i..].contains('/') => &s[..i],
+        _ => s,
+    };
+    let s = s.strip_prefix("docker.io/").unwrap_or(s);
+    s.strip_prefix("library/").unwrap_or(s)
+}
+
+/// 同じイメージ（タグ違いを含む）の設定を先頭に寄せる。それぞれの中の順番は変えない。
+fn same_image_first(mut list: Vec<Value>, image: &str) -> Vec<Value> {
+    if !image.is_empty() {
+        list.sort_by_key(|x| image_repo(x["spec"]["image"].as_str().unwrap_or("")) != image_repo(image));
+    }
+    list
+}
+
+/// 履歴の選択肢の表示（日時・イメージ・名前・ポート）。
+fn run_label(h: &Value) -> String {
+    let s = &h["spec"];
+    let mut v = vec![fmt_unix(h["used_at"].as_u64().unwrap_or(0) / 1000)];
+    v.extend([&s["image"], &s["name"]].into_iter().filter_map(Value::as_str).filter(|x| !x.is_empty()).map(String::from));
+    v.extend(s["ports"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from));
+    v.join(" ")
+}
+
 /// 作り直すときの元コンテナと、引き継いだ設定。
 #[derive(Clone)]
 pub(crate) struct Recreate {
@@ -321,10 +350,11 @@ pub(crate) fn RunDialog(
     on_close: impl Fn(bool) + 'static + Copy + Send + Sync,
     notice: RwSignal<Option<Notice>>,
     recreate: Option<Recreate>,
-    /// 最初から入れておくイメージ
+    /// 最初から入れておくイメージ。空でなければ、履歴・テンプレートを選んでもイメージ欄は変えない
     #[prop(optional)]
     initial_image: String,
 ) -> impl IntoView {
+    let fixed = StoredValue::new(initial_image.clone());
     let image = RwSignal::new(initial_image);
     let name = RwSignal::new(String::new());
     let ports = RwSignal::new(String::new());
@@ -338,6 +368,11 @@ pub(crate) fn RunDialog(
     let rm = RwSignal::new(false);
     let replace = RwSignal::new(false);
     let templates = RwSignal::new(Vec::<Value>::new());
+    let history = RwSignal::new(Vec::<Value>::new());
+    // 選択中の履歴（`h:<id>`）かテンプレート（`t:<名前>`）
+    let picked = RwSignal::new(String::new());
+    // 履歴に値を残していない環境変数の名前
+    let masked = RwSignal::new(Vec::<String>::new());
     let template_name = RwSignal::new(String::new());
     let save_env = RwSignal::new(false);
     let err = RwSignal::new(String::new());
@@ -346,7 +381,9 @@ pub(crate) fn RunDialog(
     let fill = move |s: &Value| {
         let text = |k: &str| s[k].as_str().unwrap_or("").to_string();
         let list = |k: &str| s[k].as_array().map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("\n")).unwrap_or_default();
-        image.set(text("image"));
+        if fixed.with_value(String::is_empty) {
+            image.set(text("image"));
+        }
         name.set(text("name"));
         ports.set(list("ports"));
         volumes.set(list("volumes"));
@@ -366,16 +403,28 @@ pub(crate) fn RunDialog(
         spawn_local(async move {
             let r = call("GET", "/templates", None).await;
             if r.status == 200 {
-                templates.set(r.body.as_array().cloned().unwrap_or_default());
+                templates.set(same_image_first(r.body.as_array().cloned().unwrap_or_default(), &fixed.get_value()));
             }
         });
     };
     load();
+    let load_history = move || {
+        spawn_local(async move {
+            let r = call("GET", "/run-history", None).await;
+            if r.status == 200 {
+                history.set(same_image_first(r.body.as_array().cloned().unwrap_or_default(), &fixed.get_value()));
+            }
+        });
+    };
+    load_history();
 
+    // 履歴から入力した環境変数のうち、値が空のままの行。空の値で上書きしないように、指定から外す
+    let is_unfilled = move |line: &str| line.strip_suffix('=').is_some_and(|n| masked.with_untracked(|m| m.iter().any(|x| x == n)));
+    let env_lines = move || lines(&env.get_untracked()).into_iter().filter(|l| !is_unfilled(l)).collect::<Vec<_>>();
     let body = move || {
         let opt = |s: String| if s.is_empty() { Value::Null } else { Value::String(s) };
         json!({ "image": image.get_untracked().trim(), "name": opt(name.get_untracked()), "ports": lines(&ports.get_untracked()),
-                "volumes": lines(&volumes.get_untracked()), "env": lines(&env.get_untracked()), "restart": opt(restart.get_untracked()),
+                "volumes": lines(&volumes.get_untracked()), "env": env_lines(), "restart": opt(restart.get_untracked()),
                 "command": lines(&command.get_untracked()), "cpus": opt(cpus.get_untracked()), "memory": opt(memory.get_untracked()),
                 "gpus": gpus.get_untracked(), "rm": rm.get_untracked() })
     };
@@ -383,8 +432,19 @@ pub(crate) fn RunDialog(
     let original_name = original.as_ref().map(|o| o.1.clone()).unwrap_or_default();
     let run = {
         let original = original.clone();
-        move |_| {
+        move |create_only: bool| {
+            let blank: Vec<String> =
+                lines(&env.get_untracked()).iter().filter(|l| is_unfilled(l)).map(|l| l.trim_end_matches('=').to_string()).collect();
+            if !blank.is_empty()
+                && !confirm(&format!(
+                    "値が空の環境変数（{}）は指定せずに作成します（イメージに既定値があれば使われます）。よろしいですか？",
+                    blank.join(", ")
+                ))
+            {
+                return;
+            }
             let mut b = body();
+            b["create_only"] = json!(create_only);
             if let Some((id, old)) = original.as_ref().filter(|_| replace.get_untracked()) {
                 if !confirm(&format!("コンテナ {old} を削除してから作り直します。コンテナ内だけにあるデータは失われます。よろしいですか？"))
                 {
@@ -410,12 +470,41 @@ pub(crate) fn RunDialog(
             });
         }
     };
+    let create = run.clone();
     let pick = move |e| {
-        let n = event_target_value(&e);
-        if let Some(t) = templates.get_untracked().iter().find(|t| t["name"].as_str() == Some(n.as_str())) {
-            fill(&t["spec"]);
-            template_name.set(n);
+        let v = event_target_value(&e);
+        if let Some(n) = v.strip_prefix("t:") {
+            if let Some(t) = templates.get_untracked().iter().find(|t| t["name"].as_str() == Some(n)) {
+                fill(&t["spec"]);
+                masked.set(vec![]);
+                template_name.set(n.to_string());
+            }
+        } else if let Some(h) =
+            v.strip_prefix("h:").and_then(|id| history.get_untracked().into_iter().find(|h| h["id"].as_i64() == id.parse().ok()))
+        {
+            fill(&h["spec"]);
+            masked.set(h["masked"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect());
         }
+        picked.set(v);
+    };
+    // 2 つの選択欄のうち、最後に選んだほうだけを選択状態にする
+    let picked_in = move |prefix: &str| Some(picked.get()).filter(|p| p.starts_with(prefix)).unwrap_or_default();
+    let forget = move |all: bool| {
+        let id = picked.get_untracked().strip_prefix("h:").and_then(|x| x.parse::<i64>().ok());
+        let what = if all { "実行設定の履歴をすべて" } else { "選んだ履歴を" };
+        if !confirm(&format!("{what}削除します。よろしいですか？")) {
+            return;
+        }
+        let b = if all { json!({ "all": true }) } else { json!({ "id": id }) };
+        spawn_local(async move {
+            let r = call("DELETE", "/run-history", Some(b)).await;
+            if r.ok() {
+                picked.set(String::new());
+                load_history();
+            } else {
+                err.set(r.message());
+            }
+        });
     };
     let save = move |_| {
         let mut spec = body();
@@ -452,25 +541,38 @@ pub(crate) fn RunDialog(
     let notes = recreate.as_ref().map(|r| r.notes.join("\n"));
     let title = match &original {
         Some((_, n)) => format!("{n} を設定を変えて作り直す"),
-        None => "コンテナ実行".to_string(),
+        None => "コンテナの作成・実行".to_string(),
     };
     view! {
         <div class="dialog-bg"><div class="dialog">
             <h2>{title}</h2>
             {notes.map(|n| view! { <div class="msg">{n}</div> })}
+            <label>"履歴から入力（環境変数の値は残していません）"
+                <select id="history-select" prop:value=move || picked_in("h:") on:change=pick>
+                    <option value="">{move || if history.get().is_empty() { "履歴はありません" } else { "選んでください" }}</option>
+                    {move || history.get().into_iter().map(|h| view! { <option value=format!("h:{}", h["id"])>{run_label(&h)}</option> }).collect_view()}
+                </select></label>
+            <Show when=move || !history.get().is_empty()>
+                <div class="bar"><span class="spacer"></span>
+                    <button id="history-remove" disabled=move || picked_in("h:").is_empty() on:click=move |_| forget(false)>"選んだ履歴を削除"</button>
+                    <button id="history-clear" class="danger" on:click=move |_| forget(true)>"履歴をすべて削除"</button></div>
+            </Show>
             <label>"テンプレートから入力"
-                <select id="template-select" on:change=pick>
+                <select id="template-select" prop:value=move || picked_in("t:") on:change=pick>
                     <option value="">{move || if templates.get().is_empty() { "保存したテンプレートはありません" } else { "選んでください" }}</option>
                     {move || templates.get().into_iter().map(|t| {
                         let n = t["name"].as_str().unwrap_or("").to_string();
-                        view! { <option value=n.clone()>{n.clone()}</option> }
+                        view! { <option value=format!("t:{n}")>{n.clone()}</option> }
                     }).collect_view()}
                 </select></label>
             <label>"イメージ（必須）"<input id="run-image" placeholder="nginx:latest" prop:value=move || image.get() on:input=move |e| image.set(event_target_value(&e)) /></label>
             <label>"コンテナ名"<input id="run-name" prop:value=move || name.get() on:input=move |e| name.set(event_target_value(&e)) /></label>
             <label>"ポート（ホスト:コンテナ/プロトコル、1 行 1 件）"<textarea rows="2" placeholder="8080:80/tcp" prop:value=move || ports.get() on:input=move |e| ports.set(event_target_value(&e))></textarea></label>
             <label>"ボリューム（名前またはホストパス:コンテナパス）"<textarea rows="2" prop:value=move || volumes.get() on:input=move |e| volumes.set(event_target_value(&e))></textarea></label>
-            <label>"環境変数（KEY=VALUE）"<textarea rows="2" prop:value=move || env.get() on:input=move |e| env.set(event_target_value(&e))></textarea></label>
+            <label>"環境変数（KEY=VALUE）"<textarea id="run-env" rows="2" prop:value=move || env.get() on:input=move |e| env.set(event_target_value(&e))></textarea></label>
+            <Show when=move || !masked.get().is_empty()>
+                <div class="msg" id="masked-note">{move || format!("環境変数 {} の値を入れてください。空のままなら指定しません。", masked.get().join(", "))}</div>
+            </Show>
             <label>"起動コマンド（引数を 1 行に 1 つ。空ならイメージの既定）"<textarea rows="2" placeholder="nginx\n-g\ndaemon off;" prop:value=move || command.get() on:input=move |e| command.set(event_target_value(&e))></textarea></label>
             <label>"CPU 数（例: 1.5）"<input prop:value=move || cpus.get() on:input=move |e| cpus.set(event_target_value(&e)) /></label>
             <label>"メモリ上限（例: 512m、2g）"<input prop:value=move || memory.get() on:input=move |e| memory.set(event_target_value(&e)) /></label>
@@ -498,7 +600,8 @@ pub(crate) fn RunDialog(
             <Show when=move || !err.get().is_empty()><div class="msg ng">{move || err.get()}</div></Show>
             <div class="bar"><span class="spacer"></span>
                 <button on:click=move |_| on_close(false)>"キャンセル"</button>
-                <button id="run-submit" class="primary" disabled=move || image.get().trim().is_empty() on:click=run>"実行"</button></div>
+                <button id="create-submit" title="作成だけして、起動しません" disabled=move || image.get().trim().is_empty() on:click=move |_| create(true)>"作成のみ"</button>
+                <button id="run-submit" class="primary" disabled=move || image.get().trim().is_empty() on:click=move |_| run(false)>"実行"</button></div>
         </div></div>
     }
 }
@@ -679,6 +782,7 @@ pub fn Images() -> impl IntoView {
     let pull_ref = RwSignal::new(String::new());
     let export_of = RwSignal::new(None::<String>);
     let importing = RwSignal::new(false);
+    let creating = RwSignal::new(None::<String>);
     let delete = move |reference: String| {
         if !confirm(&format!("イメージ {reference} を削除します。よろしいですか？")) {
             return;
@@ -730,7 +834,7 @@ pub fn Images() -> impl IntoView {
                     {
                         let reference = r["reference"].as_str().unwrap_or("").to_string();
                         let state = if r["dangling"] == true { "dangling" } else if r["in_use"] == true { "使用中" } else { "未使用" };
-                        let (rf, rf2) = (reference.clone(), reference.clone());
+                        let (rf, rf2, rf3) = (reference.clone(), reference.clone(), reference.clone());
                         let dangling = r["dangling"] == true;
                         view! { <tr>
                             <td>{reference}</td>
@@ -739,6 +843,7 @@ pub fn Images() -> impl IntoView {
                             <td>{r["summary"]["CreatedSince"].as_str().unwrap_or("").to_string()}</td>
                             <td><span class="badge">{state}</span></td>
                             <td class="act">
+                                <button disabled=dangling on:click=move |_| creating.set(Some(rf3.clone()))>"コンテナ作成"</button>
                                 <button disabled=dangling on:click=move |_| export_of.set(Some(rf2.clone()))>"エクスポート"</button>
                                 <button class="danger" on:click=move |_| delete(rf.clone())>"削除"</button>
                             </td>
@@ -748,6 +853,7 @@ pub fn Images() -> impl IntoView {
             </tbody>
         </table>
         {move || export_of.get().map(|t| view! { <ExportDialog kind="image" target=t on_close=move || export_of.set(None) notice=notice /> })}
+        {move || creating.get().map(|i| view! { <RunDialog on_close=move |done| { creating.set(None); if done { bump.update(|b| *b += 1); } } notice=notice recreate=None initial_image=i /> })}
         <Show when=move || importing.get()><ImportDialog kind="image" on_close=move || importing.set(false) notice=notice /></Show>
     }
 }
@@ -1352,5 +1458,20 @@ pub fn Service(elevated: bool) -> impl IntoView {
                 </div>
             </div></div>
         </Show>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn same_image_ignores_tag_and_keeps_order() {
+        assert_eq!(image_repo("localhost:5000/a/b:1"), "localhost:5000/a/b");
+        assert_eq!(image_repo("localhost:5000/a"), "localhost:5000/a");
+        assert_eq!(image_repo("docker.io/library/nginx@sha256:00"), "nginx");
+        let of = |i: &str| json!({ "spec": { "image": i } });
+        let list = same_image_first(vec![of("redis"), of("nginx:1"), of("db"), of("nginx")], "nginx:latest");
+        assert_eq!(list, [of("nginx:1"), of("nginx"), of("redis"), of("db")]);
     }
 }
