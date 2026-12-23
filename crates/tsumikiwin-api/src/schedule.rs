@@ -13,7 +13,9 @@ use crate::{AppState, AuditEvent};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::Json;
-use chrono::{DateTime, Datelike, Days, Local, Months, NaiveDate, NaiveDateTime, NaiveTime, TimeDelta, TimeZone, Utc};
+use jiff::civil::{Date, DateTime, Time};
+use jiff::tz::{AmbiguousOffset, TimeZone};
+use jiff::{Timestamp, ToSpan, ZonedDateTime};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -146,16 +148,22 @@ struct Item {
     output: String,
 }
 
-fn parse_time(s: &str) -> Option<NaiveTime> {
-    NaiveTime::parse_from_str(s, "%H:%M").ok()
+fn parse_time(s: &str) -> Option<Time> {
+    Time::strptime("%H:%M", s).ok()
 }
-fn parse_at(s: &str) -> Option<NaiveDateTime> {
-    NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M").ok()
+fn parse_at(s: &str) -> Option<DateTime> {
+    DateTime::strptime("%Y-%m-%dT%H:%M", s).ok()
 }
 
 /// 現地時刻を確定する。夏時間で 2 回ある時刻は早いほう、存在しない時刻は存在する直後の時刻。
-fn resolve<Z: TimeZone>(tz: &Z, t: NaiveDateTime) -> Option<DateTime<Z>> {
-    (0..=12).find_map(|i| tz.from_local_datetime(&(t + TimeDelta::minutes(15 * i))).earliest())
+fn resolve(tz: &TimeZone, t: DateTime) -> Option<ZonedDateTime> {
+    (0..=12).find_map(|i| {
+        let a = tz.to_ambiguous_zoned_datetime(t.checked_add((15 * i).minutes()).ok()?);
+        if matches!(a.offset(), AmbiguousOffset::Gap { .. }) {
+            return None;
+        }
+        a.earlier().ok()
+    })
 }
 
 impl When {
@@ -172,32 +180,31 @@ impl When {
     }
 
     /// `after` より後の最初の予定。`from` は間隔の起点（前回の予定。登録したときは現在）。
-    fn next<Z: TimeZone>(&self, from: &DateTime<Z>, after: &DateTime<Z>) -> Option<DateTime<Z>> {
-        let tz = after.timezone();
-        let today = after.naive_local().date();
-        let first = |dates: &mut dyn Iterator<Item = NaiveDate>, time: &str| {
+    fn next(&self, from: &ZonedDateTime, after: &ZonedDateTime) -> Option<ZonedDateTime> {
+        let tz = after.time_zone();
+        let today = after.date();
+        let first = |dates: &mut dyn Iterator<Item = Date>, time: &str| {
             let time = parse_time(time)?;
-            dates.filter_map(|d| resolve(&tz, d.and_time(time))).find(|t| t > after)
+            dates.filter_map(|d| resolve(tz, d.to_datetime(time))).find(|t| t > after)
         };
         match self {
             When::Interval { minutes } => {
                 let step = i64::from((*minutes).max(1)) * 60;
-                let n = (after.timestamp() - from.timestamp()).max(0) / step + 1;
-                Some(from.clone() + TimeDelta::seconds(n * step))
+                let n = (after.timestamp().as_second() - from.timestamp().as_second()).max(0) / step + 1;
+                from.checked_add((n * step).seconds()).ok()
             }
             When::Weekly { days, time } => {
-                let mut dates = (0..=8).filter_map(|i| today.checked_add_days(Days::new(i)));
-                first(&mut dates.by_ref().filter(|d| days.contains(&(d.weekday().num_days_from_sunday() as u8))), time)
+                let dates = (0..=8).filter_map(|i| today.checked_add(i.days()).ok());
+                first(&mut dates.filter(|d| days.contains(&(d.weekday().to_sunday_zero_offset() as u8))), time)
             }
             When::Monthly { day, time } => {
-                let month = today.with_day(1)?;
                 let mut dates = (0..=2).filter_map(|i| {
-                    let m = month.checked_add_months(Months::new(i))?;
-                    (28..=u32::from(*day)).rev().chain(Some(u32::from(*day))).find_map(|d| m.with_day(d))
+                    let m = today.first_of_month().checked_add(i.months()).ok()?;
+                    Date::new(m.year(), m.month(), (*day as i8).min(m.days_in_month())).ok()
                 });
                 first(&mut dates, time)
             }
-            When::Once { at } => resolve(&tz, parse_at(at)?).filter(|t| t > after),
+            When::Once { at } => resolve(tz, parse_at(at)?).filter(|t| t > after),
         }
     }
 }
@@ -239,7 +246,7 @@ impl Op {
             }
             Op::Backup { volume, dir, keep, image } => {
                 let image = if image.is_empty() { c::HELPER_IMAGE } else { image };
-                let stamp = Local::now().format("%Y%m%d-%H%M%S").to_string();
+                let stamp = ZonedDateTime::now().strftime("%Y%m%d-%H%M%S").to_string();
                 let (cmd, path) = c::volume_backup(volume, dir, &stamp, *keep, image)?;
                 return Ok((cmd, Some(path)));
             }
@@ -305,9 +312,9 @@ impl Spec {
         if !self.enabled {
             return Ok(None);
         }
-        let now = Local::now();
+        let now = ZonedDateTime::now();
         match self.when.next(&now, &now) {
-            Some(t) => Ok(Some(t.timestamp())),
+            Some(t) => Ok(Some(t.timestamp().as_second())),
             None => Err(ApiError::bad("実行する日時が過ぎています。これからの日時を指定してください")),
         }
     }
@@ -353,7 +360,7 @@ impl Drop for Running {
 }
 
 fn now() -> i64 {
-    Utc::now().timestamp()
+    Timestamp::now().as_second()
 }
 
 fn tail(s: &str) -> String {
@@ -372,6 +379,9 @@ where
     F: Future<Output = Vec<Arc<UserContext>>> + Send,
     U: Fn() -> F + Send,
 {
+    if let Err(e) = TimeZone::try_system() {
+        tracing::warn!("この PC のタイムゾーンを取得できないため、スケジュールの時刻は UTC として扱います: {e}");
+    }
     tokio::time::sleep(FIRST_TICK).await;
     loop {
         if state.store.schedule_due(now()) {
@@ -404,8 +414,9 @@ pub fn tick(state: &Arc<AppState>, user: &Arc<UserContext>, now: i64) {
         if late && spec.catch_up && state.autostart.is_running(&user.sid) {
             continue;
         }
-        let at = |t: i64| Local.timestamp_opt(t, 0).earliest();
-        let next = at(due).zip(at(now)).and_then(|(due, now)| spec.when.next(&due, &now)).map(|t| t.timestamp());
+        let tz = TimeZone::system();
+        let at = |t: i64| Timestamp::from_second(t).ok().map(|t| t.to_zoned_datetime(tz.clone()));
+        let next = at(due).zip(at(now)).and_then(|(due, now)| spec.when.next(&due, &now)).map(|t| t.timestamp().as_second());
         match state.store.claim_schedule(&row, next) {
             Ok(true) => {}
             Ok(false) => continue,
@@ -657,7 +668,7 @@ async fn run_step(x: &Ctx<'_>, step: &Step) -> Done {
         (Op::Backup { volume, .. }, Some(path)) => {
             done.message = format!("{path} に書き出しました");
             // インポートの候補に出す
-            let rec = ExportRecord { path, target: volume.clone(), created_at: Utc::now().timestamp_millis() };
+            let rec = ExportRecord { path, target: volume.clone(), created_at: Timestamp::now().as_millisecond() };
             if let Err(e) = x.state.store.add_export(&x.user.sid, "volume", &rec) {
                 tracing::warn!("エクスポート先の履歴を保存できません: {e}");
             }
@@ -784,14 +795,22 @@ pub async fn runs(State(state): St, Authed(s): Authed, Path(id): Path<i64>) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::FixedOffset;
 
-    fn t(s: &str) -> DateTime<FixedOffset> {
-        let tz = FixedOffset::east_opt(9 * 3600).unwrap();
-        tz.from_local_datetime(&parse_at(s).unwrap()).unwrap()
+    fn t(s: &str) -> ZonedDateTime {
+        parse_at(s).unwrap().to_zoned_datetime(TimeZone::fixed(jiff::tz::offset(9))).unwrap()
     }
     fn next(w: &When, after: &str) -> Option<String> {
-        w.next(&t(after), &t(after)).map(|x| x.format("%Y-%m-%dT%H:%M").to_string())
+        w.next(&t(after), &t(after)).map(|x| x.strftime("%Y-%m-%dT%H:%M").to_string())
+    }
+
+    #[test]
+    fn daylight_saving_time() {
+        // 米国東部：2027-03-14 02:00 → 03:00、2027-11-07 02:00 → 01:00
+        let tz = TimeZone::posix("EST5EDT,M3.2.0,M11.1.0").unwrap();
+        let at = |s: &str| resolve(&tz, parse_at(s).unwrap()).unwrap().strftime("%H:%M %z").to_string();
+        assert_eq!(at("2027-03-14T02:30"), "03:00 -0400");
+        assert_eq!(at("2027-11-07T01:30"), "01:30 -0400");
+        assert_eq!(at("2027-12-01T09:00"), "09:00 -0500");
     }
 
     #[test]
