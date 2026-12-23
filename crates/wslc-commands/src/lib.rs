@@ -547,6 +547,7 @@ pub fn volume_export(name: &str, output: &str, image: &str) -> Result<WslcComman
 /// ボリュームのバックアップ（スケジュール実行）。`<フォルダ>/<ボリューム>-<日時>.tar` に書き出す。
 ///
 /// - 途中のファイルは `.part` とし、`tar` が成功したときだけ名前を変える（不完全なものを残さない・世代に数えない）
+/// - 同じ秒に同じ出力先へ重ねて実行されたら、後のほうを失敗にする（`.part` を排他的に作る。既にあるファイルは上書きしない）
 /// - `keep` が 1 以上なら、書き出しに成功した後、同じボリュームのバックアップのうち新しい `keep` 個以外を消す。
 ///   消すのはこの関数が付ける名前と一致するファイルだけ。補助コンテナ（利用者本人の権限）の中で行う
 /// - `stamp` は `YYYYMMDD-HHMMSS`。戻り値は（コマンド、書き出すファイルのパス）
@@ -558,8 +559,10 @@ pub fn volume_backup(name: &str, dir: &str, stamp: &str, keep: u32, image: &str)
     let path = format!("{}{sep}{name}-{stamp}.tar", dir.trim_end_matches(['\\', '/']));
     let (dir, file) = split_file_path("出力先", &path)?;
     // name・stamp は英数字と `_.-` だけなので、シェルで特別な意味を持たない
-    let mut script =
-        format!("f=/tsw-backup/{file}; tar -cf $f.part -C /tsw-volume . && mv $f.part $f || {{ rm -f $f.part; exit 1; }}; ls -l $f");
+    let mut script = format!(
+        "f=/tsw-backup/{file}; (set -C; : > $f.part) || exit 1; \
+         [ ! -e $f ] && tar -cf $f.part -C /tsw-volume . && mv $f.part $f || {{ rm -f $f.part; exit 1; }}; ls -l $f"
+    );
     if keep > 0 {
         let re = format!("^{}-[0-9]{{8}}-[0-9]{{6}}[.]tar$", name.replace('.', "[.]"));
         script += &format!(
@@ -905,6 +908,12 @@ mod tests {
         assert_eq!(files().len(), 5);
         assert!(run(&vol, "20260104-000000"));
         assert_eq!(files(), ["db-20260103-000000.tar", "db-20260104-000000.tar", "db-memo.tar", "dbx-20260101-000000.tar"]);
+        // 同じ名前のバックアップがある・書き出し中のときは失敗し、どちらのファイルにも触れない
+        assert!(!run(&vol, "20260104-000000"));
+        assert!(std::fs::metadata(out.join("db-20260104-000000.tar")).unwrap().len() > 0);
+        std::fs::write(out.join("db-20260105-000000.tar.part"), "writing").unwrap();
+        assert!(!run(&vol, "20260105-000000"));
+        assert_eq!(std::fs::read(out.join("db-20260105-000000.tar.part")).unwrap(), b"writing");
         let _ = std::fs::remove_dir_all(&root);
     }
 

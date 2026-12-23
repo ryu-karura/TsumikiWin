@@ -430,7 +430,7 @@ pub fn tick(state: &Arc<AppState>, user: &Arc<UserContext>, now: i64) {
             continue;
         }
         let trigger = if late { "過ぎた予定の実行" } else { "予定" };
-        if !launch(state, user, &row, &spec, trigger) {
+        if let Err(Refused::Running) = launch(state, user, &row, &spec, trigger) {
             skip(state, &row, &spec, now, "前回の実行が終わっていないため、見送りました");
         }
     }
@@ -451,16 +451,27 @@ fn skip(state: &AppState, row: &ScheduleRow, spec: &Spec, now: i64, message: &st
     }
 }
 
-/// 別のタスクで実行を始める。既に実行中なら `false`。`user`（トークン）は終わるまで保持する。
-fn launch(state: &Arc<AppState>, user: &Arc<UserContext>, row: &ScheduleRow, spec: &Spec, trigger: &str) -> bool {
-    let Some(cancel) = state.schedule.begin(row.id) else { return false };
+/// 実行を始められない理由。
+enum Refused {
+    Running,
+    Removed,
+}
+
+/// 別のタスクで実行を始める。`user`（トークン）は終わるまで保持する。
+fn launch(state: &Arc<AppState>, user: &Arc<UserContext>, row: &ScheduleRow, spec: &Spec, trigger: &str) -> Result<(), Refused> {
+    let Some(cancel) = state.schedule.begin(row.id) else { return Err(Refused::Running) };
     let guard = Running { state: state.clone(), id: row.id };
+    // `row` を読んだ後に削除されていれば始めない。印を付けた後に確かめ、`remove` は消した後に印を見るため、
+    // 同時に起きても、ここで気づくか `remove` が取り消すかのどちらかになる
+    if !state.store.schedules(&user.sid).iter().any(|r| r.id == row.id) {
+        return Err(Refused::Removed);
+    }
     let (user, spec, trigger, id) = (user.clone(), spec.clone(), trigger.to_string(), row.id);
     tokio::spawn(async move {
         run(&guard.state, &user, id, &spec, trigger, &cancel).await;
         drop(guard);
     });
-    true
+    Ok(())
 }
 
 async fn run(state: &Arc<AppState>, user: &UserContext, id: i64, spec: &Spec, trigger: String, cancel: &CancelToken) {
@@ -771,10 +782,11 @@ pub async fn run_now(State(state): St, Authed(s): Authed, Path(id): Path<i64>) -
     require_normal(&s)?;
     let row = find(&state, &s, id)?;
     let spec: Spec = serde_json::from_str(&row.json).map_err(internal)?;
-    if !launch(&state, &s.user, &row, &spec, "手動実行") {
-        return Err(ApiError::new(StatusCode::CONFLICT, "実行中です。終わってから再度お試しください"));
+    match launch(&state, &s.user, &row, &spec, "手動実行") {
+        Ok(()) => Ok(Json(json!({ "ok": true }))),
+        Err(Refused::Running) => Err(ApiError::new(StatusCode::CONFLICT, "実行中です。終わってから再度お試しください")),
+        Err(Refused::Removed) => Err(not_found()),
     }
-    Ok(Json(json!({ "ok": true })))
 }
 
 pub async fn cancel(State(state): St, Authed(s): Authed, Path(id): Path<i64>) -> R {
@@ -795,6 +807,24 @@ pub async fn runs(State(state): St, Authed(s): Authed, Path(id): Path<i64>) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 予定を読んだ後に削除されたスケジュールは、実行を始めず、印も残さない。
+    #[tokio::test]
+    async fn removed_schedule_is_not_launched() {
+        use crate::{ApiConfig, TracingAudit};
+        let runner = wslc_runner::Runner::new(wslc_runner::StdSpawner, "wslc-none", 1);
+        let store = Arc::new(crate::store::Store::memory().unwrap());
+        let auth = Arc::new(winauth::DevAuthenticator);
+        let st = AppState::new(ApiConfig::default(), auth, Arc::new(runner), store.clone(), Arc::new(TracingAudit), None);
+        let user = Arc::new(winauth::current_user());
+        let spec = Spec { name: "x".into(), enabled: true, when: When::Interval { minutes: 1 }, steps: vec![], catch_up: false };
+        let id = store.add_schedule(&user.sid, &serde_json::to_string(&spec).unwrap(), None).unwrap();
+        let row = store.schedules(&user.sid).remove(0);
+        store.remove_schedule(&user.sid, id).unwrap();
+        assert!(matches!(launch(&st, &user, &row, &spec, "x"), Err(Refused::Removed)));
+        assert!(!st.schedule.is_running(id));
+        assert!(store.schedule_runs(id, 9).is_empty());
+    }
 
     fn t(s: &str) -> ZonedDateTime {
         parse_at(s).unwrap().to_zoned_datetime(TimeZone::fixed(jiff::tz::offset(9))).unwrap()
