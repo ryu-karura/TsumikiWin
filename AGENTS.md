@@ -84,7 +84,7 @@ cargo clippy -p tsumikiwin-ui --target wasm32-unknown-unknown
 | 起動・ログイン・サービス登録など利用者の操作 | `README.md`、`docs/SPEC.md`、`docs/dist-readme.txt` の 3 つとも |
 | 認証・実行権限 | `docs/SPEC.md` 5 章と、2 章のモードの表 |
 | 保存先・ログ・`config.toml` | `docs/STORAGE.md`、`README.md`、`docs/dist-readme.txt` |
-| 画面の見た目・配置・部品 | `docs/DESIGN_FRONTEND.md`。接続図を変えたら、`README.md` に載せた `design/screenshots/real-map-blocks.png`（積み木）と `real-map.png`（線の図）も撮り直す |
+| 画面の見た目・配置・部品 | `docs/DESIGN_FRONTEND.md`。接続図を変えたら、`README.md` に載せた `design/screenshots/real-map-blocks.png`（積み木）と `real-map.png`（線の図）を、スケジュールの編集画面を変えたら `real-schedule-backup.png` と `real-schedule-cert.png` も撮り直す |
 | wslc の実機での確認結果 | `docs/FACTS.md`（該当する行を書き換える）、`docs/PLAN.md` |
 | リリース・配布物・CI（`.github/workflows/`） | `README.md`、`docs/SPEC.md` 7 章 |
 | 文書の追加・改名・削除 | `README.md` の文書一覧、上の分担表、各 `AGENTS.md`、`.github/copilot-instructions.md` |
