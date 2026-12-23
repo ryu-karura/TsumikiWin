@@ -39,9 +39,9 @@ jobs:
           tool: trunk,wasm-bindgen-cli,cargo-about
       - name: Web UI をビルド（EXE に埋め込まれる）
         run: trunk build --release
-        working-directory: crates/tsuminiwin-ui
-      - name: EXE をビルド（画面アプリ tsuminiwin.exe とサービス tsuminiwin-svc.exe）
-        run: cargo build --release --locked --target x86_64-pc-windows-msvc -p tsuminiwin-svc -p tsuminiwin-desktop --features tsuminiwin-desktop/custom-protocol
+        working-directory: crates/tsumikiwin-ui
+      - name: EXE をビルド（画面アプリ tsumikiwin.exe とサービス tsumikiwin-svc.exe）
+        run: cargo build --release --locked --target x86_64-pc-windows-msvc -p tsumikiwin-svc -p tsumikiwin-desktop --features tsumikiwin-desktop/custom-protocol
       - name: 第三者ライセンス表記を生成
         run: cargo about generate about.hbs -o THIRD-PARTY-NOTICES.html
       - name: ZIP にまとめる
@@ -50,9 +50,9 @@ jobs:
         run: |
           $m = Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1
           $version = $m.Matches[0].Groups[1].Value
-          $name = "TsuminiWin-v$version-windows-x64"
+          $name = "TsumikiWin-v$version-windows-x64"
           New-Item -ItemType Directory -Force "pkg/$name" | Out-Null
-          Copy-Item target/x86_64-pc-windows-msvc/release/tsuminiwin.exe, target/x86_64-pc-windows-msvc/release/tsuminiwin-svc.exe "pkg/$name/"
+          Copy-Item target/x86_64-pc-windows-msvc/release/tsumikiwin.exe, target/x86_64-pc-windows-msvc/release/tsumikiwin-svc.exe "pkg/$name/"
           Copy-Item LICENSE, THIRD-PARTY-NOTICES.html "pkg/$name/"
           Copy-Item docs/dist-readme.txt "pkg/$name/README.txt"
           New-Item -ItemType Directory -Force dist | Out-Null
@@ -63,6 +63,6 @@ jobs:
           "version=$version" >> $env:GITHUB_OUTPUT
       - uses: actions/upload-artifact@v7
         with:
-          name: tsuminiwin-windows-x64
+          name: tsumikiwin-windows-x64
           path: dist/*
           if-no-files-found: error

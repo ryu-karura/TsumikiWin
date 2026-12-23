@@ -1,7 +1,7 @@
 # 画面デザイン方針
 
-Web UI（`crates/tsuminiwin-ui`）の現在のデザインと、画面を変えるときの方針。
-実装の正は `crates/tsuminiwin-ui/style/app.css` と `src/*.rs`。食い違いを見つけたら、この文書を実装に合わせて直す。
+Web UI（`crates/tsumikiwin-ui`）の現在のデザインと、画面を変えるときの方針。
+実装の正は `crates/tsumikiwin-ui/style/app.css` と `src/*.rs`。食い違いを見つけたら、この文書を実装に合わせて直す。
 
 ## 1. 基本方針
 

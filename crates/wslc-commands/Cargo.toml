@@ -5,7 +5,7 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 authors.workspace = true
-description = "TsuminiWin: wslc-commands"
+description = "TsumikiWin: wslc-commands"
 publish = false
 name = "wslc-commands"
 

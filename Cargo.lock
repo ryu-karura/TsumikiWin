@@ -5268,7 +5268,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
 
 [[package]]
-name = "tsuminiwin-api"
+name = "tsumikiwin-api"
 version = "0.5.0"
 dependencies = [
  "axum",
@@ -5292,7 +5292,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "tsuminiwin-desktop"
+name = "tsumikiwin-desktop"
 version = "0.5.0"
 dependencies = [
  "tauri",
@@ -5301,11 +5301,11 @@ dependencies = [
  "tauri-plugin-notification",
  "tauri-plugin-single-instance",
  "tracing",
- "tsuminiwin-svc",
+ "tsumikiwin-svc",
 ]
 
 [[package]]
-name = "tsuminiwin-svc"
+name = "tsumikiwin-svc"
 version = "0.5.0"
 dependencies = [
  "anyhow",
@@ -5321,7 +5321,7 @@ dependencies = [
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
- "tsuminiwin-api",
+ "tsumikiwin-api",
  "winauth",
  "windows 0.101.0",
  "windows-service",
@@ -5330,7 +5330,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "tsuminiwin-ui"
+name = "tsumikiwin-ui"
 version = "0.5.0"
 dependencies = [
  "console_error_panic_hook",

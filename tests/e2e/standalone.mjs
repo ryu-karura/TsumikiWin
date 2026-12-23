@@ -1,5 +1,5 @@
 // 単体モード（サービス未登録・パスワードなし）の E2E。
-// 前提：`tsuminiwin-svc standalone --wslc <偽wslc>` を起動済みで、その 1 行目の URL を TSW_STANDALONE_URL に渡す。
+// 前提：`tsumikiwin-svc standalone --wslc <偽wslc>` を起動済みで、その 1 行目の URL を TSW_STANDALONE_URL に渡す。
 import { chromium } from "playwright";
 import assert from "node:assert/strict";
 

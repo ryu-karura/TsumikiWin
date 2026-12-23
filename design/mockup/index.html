@@ -3,26 +3,26 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>TsuminiWin モックアップ</title>
+<title>TsumikiWin モックアップ</title>
 <link rel="stylesheet" href="mock.css">
 </head>
 <body>
 <!-- ログイン（SCR-01） -->
 <div id="login" class="login-wrap" hidden>
   <form class="login-card" onsubmit="location.hash='#home';return false">
-    <div class="brand"><span class="brandmark">積</span><span>TsuminiWin</span></div>
+    <div class="brand"><span class="brandmark">積</span><span>TsumikiWin</span></div>
     <p class="muted">Windows アカウントでログイン</p>
     <label>アカウント<input value="CORP\rt" autocomplete="username"></label>
     <label>パスワード<input type="password" value="dummy" autocomplete="current-password"></label>
     <label class="check"><input type="checkbox"> 管理者モード（昇格トークンを使用）</label>
     <button class="btn primary wide">ログイン</button>
-    <p class="fine">許可グループ TsuminiWinUsers のメンバーのみ利用できます。</p>
+    <p class="fine">許可グループ TsumikiWinUsers のメンバーのみ利用できます。</p>
   </form>
 </div>
 
 <div id="app" class="app" hidden>
   <aside class="sidebar">
-    <div class="brand"><span class="brandmark">積</span><span>TsuminiWin</span></div>
+    <div class="brand"><span class="brandmark">積</span><span>TsumikiWin</span></div>
     <div class="navlabel">WORKSPACE</div>
     <a class="navitem" href="#home" data-page="home"><i>▦</i><span>ホーム</span></a>
     <a class="navitem" href="#map" data-page="map"><i>❖</i><span>接続図</span></a>
@@ -188,9 +188,9 @@
     </section>
 
     <section class="page" data-page="service">
-      <div class="heading"><div><h1>サービス</h1><p>Windows サービス TsuminiWinSvc の登録・開始・停止と起動方法</p></div></div>
+      <div class="heading"><div><h1>サービス</h1><p>Windows サービス TsumikiWinSvc の登録・開始・停止と起動方法</p></div></div>
       <div class="panel svc-hero"><div class="svc-icon run">⚙</div>
-        <div><div class="svc-title"><b>TsuminiWinSvc</b><span class="tag ok">稼働中</span></div><p class="muted sm">サービスが動いています。https://localhost:47800/ で Windows アカウントでログインして使えます。</p>
+        <div><div class="svc-title"><b>TsumikiWinSvc</b><span class="tag ok">稼働中</span></div><p class="muted sm">サービスが動いています。https://localhost:47800/ で Windows アカウントでログインして使えます。</p>
           <p class="sm">起動方法 <b>自動（遅延開始）</b>　この画面 <b>単体モード</b></p></div>
         <div class="svc-actions"><button class="btn">■ 停止</button><button class="btn danger">登録を解除</button></div></div>
       <div class="grid2 mt"><div class="panel"><div class="panelhead"><span>起動方法</span><span class="muted sm">Windows の起動時にサービスをどう開始するか</span></div>
@@ -217,7 +217,7 @@
         <div class="sidecol">
           <div class="panel"><div class="panelhead"><span>動作モード</span></div><p class="sm">サービス連携モード：Windows サービスと連携して動作しています（ログインが必要）</p><dl class="kv"><dt>サービス</dt><dd><span class="tag ok">稼働中</span></dd></dl></div>
           <div class="panel"><div class="panelhead"><span>このセッション</span></div><dl class="kv"><dt>アカウント</dt><dd>DESKTOP\rt</dd><dt>wslc セッション</dt><dd><code>wslc-cli-rt</code></dd><dt>権限</dt><dd><span class="tag">通常</span></dd></dl></div>
-          <div class="panel"><div class="panelhead"><span>このソフトについて</span></div><p class="muted sm">TsuminiWin 0.5.0 / MIT ・ <a href="#">第三者ライセンス表記</a></p></div>
+          <div class="panel"><div class="panelhead"><span>このソフトについて</span></div><p class="muted sm">TsumikiWin 0.5.0 / MIT ・ <a href="#">第三者ライセンス表記</a></p></div>
         </div>
       </div>
     </section>

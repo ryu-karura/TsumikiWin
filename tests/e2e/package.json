@@ -1,5 +1,5 @@
 {
-  "name": "tsuminiwin-e2e",
+  "name": "tsumikiwin-e2e",
   "private": true,
   "type": "module",
   "scripts": { "test": "node run.mjs && node standalone.mjs" },

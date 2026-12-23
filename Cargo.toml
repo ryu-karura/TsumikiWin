@@ -5,10 +5,10 @@ members = [
   "crates/wslc-commands",
   "crates/wslc-runner",
   "crates/winauth",
-  "crates/tsuminiwin-api",
-  "crates/tsuminiwin-svc",
-  "crates/tsuminiwin-ui",
-  "crates/tsuminiwin-desktop",
+  "crates/tsumikiwin-api",
+  "crates/tsumikiwin-svc",
+  "crates/tsumikiwin-ui",
+  "crates/tsumikiwin-desktop",
 ]
 # ui は wasm32、desktop は Windows 向け。既定のビルド・テストからは外す
 default-members = [
@@ -16,8 +16,8 @@ default-members = [
   "crates/wslc-commands",
   "crates/wslc-runner",
   "crates/winauth",
-  "crates/tsuminiwin-api",
-  "crates/tsuminiwin-svc",
+  "crates/tsumikiwin-api",
+  "crates/tsumikiwin-svc",
 ]
 
 [workspace.package]

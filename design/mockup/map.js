@@ -196,7 +196,7 @@
       </div><div class="ffoot" id="map-foot"></div>`;
     foot();
   }
-  // 変更点の一覧。now：作り直さずに反映できる（ネットワークの接続・切断、TsuminiWin 側の設定）
+  // 変更点の一覧。now：作り直さずに反映できる（ネットワークの接続・切断、TsumikiWin 側の設定）
   function changes() {
     const a = state.before, b = byId(a.id), out = [];
     const add = (name, x, y, now) => { if (x !== y) out.push({ name, from: x || 'なし', to: y || 'なし', now: !!now }); };
@@ -239,7 +239,7 @@
       b.nets.filter((n) => !a.nets.includes(n)).forEach((n) => steps.push(`ネットワーク ${n} に接続する`));
       a.nets.filter((n) => !b.nets.includes(n)).forEach((n) => steps.push(`ネットワーク ${n} から切断する`));
     }
-    if (ch.some((x) => x.name === '自動起動' || x.name === '接続先の表示')) steps.push('TsuminiWin の設定を保存する');
+    if (ch.some((x) => x.name === '自動起動' || x.name === '接続先の表示')) steps.push('TsumikiWin の設定を保存する');
     dialog(`${b.id} の変更を確認`, `<table class="t"><thead><tr><th>項目</th><th>変更前</th><th>変更後</th></tr></thead><tbody>${ch.map((x) => `<tr><td>${x.name}</td><td class="muted">${esc(x.from)}</td><td><b>${esc(x.to)}</b></td></tr>`).join('')}</tbody></table>
       <h3>行うこと</h3><ol>${steps.map((s) => `<li>${esc(s)}</li>`).join('')}</ol>
       ${re ? '<div class="fwarn"><b>コンテナを作り直します。</b>作業中は停止します。コンテナの中だけにあるデータは失われます。ボリュームと PC のフォルダの中身は残ります。</div>' : ''}`, re ? '作り直して反映' : '反映', () => {

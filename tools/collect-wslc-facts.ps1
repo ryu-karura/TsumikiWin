@@ -1,12 +1,12 @@
-# TsuminiWin: collect facts needed to confirm design assumptions (V-01 .. V-09) on a real Windows 11 + WSL 3.x machine.
+# TsumikiWin: collect facts needed to confirm design assumptions (V-01 .. V-09) on a real Windows 11 + WSL 3.x machine.
 # Usage (normal, non-elevated PowerShell):  powershell -NoProfile -ExecutionPolicy Bypass -File tools\collect-wslc-facts.ps1
-# Result: tsuminiwin-facts-<timestamp>.txt in the current folder. Paste or upload that file.
+# Result: tsumikiwin-facts-<timestamp>.txt in the current folder. Paste or upload that file.
 # Default mode is READ-ONLY. With -WithContainer, it pulls a tiny image and creates/removes ONE container named tsw-facts-probe (changes the machine; opt-in).
 # This script is ASCII only on purpose (Windows PowerShell 5 reads BOM-less files as ANSI).
 
 param([switch]$WithContainer)
 $ErrorActionPreference = 'Continue'
-$out = Join-Path (Get-Location) ("tsuminiwin-facts-{0:yyyyMMdd-HHmmss}.txt" -f (Get-Date))
+$out = Join-Path (Get-Location) ("tsumikiwin-facts-{0:yyyyMMdd-HHmmss}.txt" -f (Get-Date))
 $wslc = (Get-Command wslc.exe -ErrorAction SilentlyContinue).Source
 if (-not $wslc) { $wslc = Join-Path $env:ProgramFiles 'WSL\wslc.exe' }
 
@@ -48,7 +48,7 @@ function Run-Wslc([string[]]$ArgList, [int]$TimeoutSec = 30) {
     return $exit
 }
 
-"TsuminiWin facts  $(Get-Date -Format o)  WithContainer=$WithContainer" | Out-File $out -Encoding utf8
+"TsumikiWin facts  $(Get-Date -Format o)  WithContainer=$WithContainer" | Out-File $out -Encoding utf8
 Section 'environment'
 Log "wslc path : $wslc (exists: $(Test-Path $wslc))"
 Log "OS        : $((Get-CimInstance Win32_OperatingSystem).Caption) $([Environment]::OSVersion.Version)"
@@ -76,11 +76,11 @@ if (Test-Path $wslc) {
     $null = Run-Wslc @('network', 'list', '--format', 'json')
     $null = Run-Wslc @('container', 'stats', '--format', 'json', '--no-trunc') 8
     $null = Run-Wslc @('system', 'events', '--format', 'json') 5
-    $null = Run-Wslc @('container', 'remove', 'tsuminiwin-no-such-container')
-    $null = Run-Wslc @('container', 'remove', '--force', 'tsuminiwin-no-such-container')
-    $null = Run-Wslc @('container', 'stop', 'tsuminiwin-no-such-container')
+    $null = Run-Wslc @('container', 'remove', 'tsumikiwin-no-such-container')
+    $null = Run-Wslc @('container', 'remove', '--force', 'tsumikiwin-no-such-container')
+    $null = Run-Wslc @('container', 'stop', 'tsumikiwin-no-such-container')
 
-    # Flag compatibility sweep: every subcommand TsuminiWin uses. Output is the help text only (read-only).
+    # Flag compatibility sweep: every subcommand TsumikiWin uses. Output is the help text only (read-only).
     $helps = @(
         @('--help'), @('container','--help'), @('image','--help'), @('volume','--help'), @('network','--help'),
         @('registry','--help'), @('settings','--help'), @('system','--help'), @('system','session','--help'),
@@ -117,7 +117,7 @@ if (Test-Path $wslc) {
         $null = Run-Wslc @('container', 'remove', '--force', 'tsw-facts-probe')
         # partial failure: one existing name + one missing name
         $null = Run-Wslc @('container', 'run', '--detach', '--name', 'tsw-facts-probe', 'alpine:latest', 'sleep', '60') 60
-        $null = Run-Wslc @('container', 'remove', '--force', 'tsw-facts-probe', 'tsuminiwin-no-such-container')
+        $null = Run-Wslc @('container', 'remove', '--force', 'tsw-facts-probe', 'tsumikiwin-no-such-container')
         $null = Run-Wslc @('container', 'remove', '--force', 'tsw-facts-probe')
     }
 }

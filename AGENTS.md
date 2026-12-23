@@ -1,4 +1,4 @@
-# AGENTS.md — TsuminiWin
+# AGENTS.md — TsumikiWin
 
 AI エージェント（Claude Code・GitHub Copilot など）向けの作業指示。人向けの説明は `README.md` と `docs/`。
 フォルダ固有の指示は、そのフォルダの `AGENTS.md` にある（下の一覧）。ここには全体に共通することだけを書く。
@@ -13,10 +13,10 @@ crates/wslc-model        wslc の JSON 出力の型
 crates/wslc-commands     画面操作 → wslc 引数（AGENTS.md あり）
 crates/wslc-runner       wslc の実行・判定・wslc コマンドログ
 crates/winauth           Windows 認証・トークン
-crates/tsuminiwin-api    REST / WebSocket（axum）
-crates/tsuminiwin-svc    サーバー本体・保存先・ログ・install（AGENTS.md あり）
-crates/tsuminiwin-ui     Web UI（Leptos / wasm32）（AGENTS.md あり）
-crates/tsuminiwin-desktop 画面アプリ tsuminiwin.exe（Tauri 2）
+crates/tsumikiwin-api    REST / WebSocket（axum）
+crates/tsumikiwin-svc    サーバー本体・保存先・ログ・install（AGENTS.md あり）
+crates/tsumikiwin-ui     Web UI（Leptos / wasm32）（AGENTS.md あり）
+crates/tsumikiwin-desktop 画面アプリ tsumikiwin.exe（Tauri 2）
 design/                  モックアップとスクリーンショット
 docs/                    仕様・デザイン方針・事実・未実装の一覧
 tests/e2e/               Playwright の E2E
@@ -27,12 +27,12 @@ tools/                   実機で wslc の事実を採取する PowerShell
 
 ```bash
 cargo fmt --all -- --check
-cargo clippy --workspace --exclude tsuminiwin-ui --exclude tsuminiwin-desktop --all-targets --features tsuminiwin-svc/dev-auth
-cargo test  --workspace --exclude tsuminiwin-ui --exclude tsuminiwin-desktop --features tsuminiwin-svc/dev-auth
-cargo clippy -p tsuminiwin-ui --target wasm32-unknown-unknown
+cargo clippy --workspace --exclude tsumikiwin-ui --exclude tsumikiwin-desktop --all-targets --features tsumikiwin-svc/dev-auth
+cargo test  --workspace --exclude tsumikiwin-ui --exclude tsumikiwin-desktop --features tsumikiwin-svc/dev-auth
+cargo clippy -p tsumikiwin-ui --target wasm32-unknown-unknown
 ```
 
-- Linux で `tsuminiwin-desktop` はビルドできない（Tauri が GTK を要求する）。Windows 固有のコード（`#[cfg(windows)]`）と desktop は GitHub Actions の Windows ジョブで確認する
+- Linux で `tsumikiwin-desktop` はビルドできない（Tauri が GTK を要求する）。Windows 固有のコード（`#[cfg(windows)]`）と desktop は GitHub Actions の Windows ジョブで確認する
 - `wslc` は Linux に無い。テストは偽物 `fake-wslc`（`crates/wslc-runner/src/bin/fake-wslc.rs`）を使う
 - `--dev-auth` は任意の `dev` パスワードを通す開発専用。Windows 本番ビルドでは使えない
 
@@ -56,7 +56,7 @@ cargo clippy -p tsuminiwin-ui --target wasm32-unknown-unknown
 
 ## 保存先とログ
 
-- 設定・データ・ログの場所は `tsuminiwin_svc::paths::Paths` だけで決める。既定は EXE と同じフォルダ。パスを直書きしない
+- 設定・データ・ログの場所は `tsumikiwin_svc::paths::Paths` だけで決める。既定は EXE と同じフォルダ。パスを直書きしない
 - アプリログは通常の `tracing`。wslc の実行記録は `wslc_runner` がターゲット `wslc` に出し、`logs\wslc\` に分けて保存する。ほかのコードでターゲット `wslc` を使わない
 - 場所・ファイル名・ログ項目を変えたら `docs/STORAGE.md` と `docs/dist-readme.txt` を直す
 

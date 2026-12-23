@@ -1,4 +1,4 @@
-# TsuminiWin
+# TsumikiWin
 
 [![CI（ビルド・テスト）](https://github.com/ryu-karura/TsuminiWin/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ryu-karura/TsuminiWin/actions/workflows/ci.yml?query=branch%3Amain)
 [![配布物ビルド（MSVC）](https://github.com/ryu-karura/TsuminiWin/actions/workflows/build-binaries.yml/badge.svg?branch=main)](https://github.com/ryu-karura/TsuminiWin/actions/workflows/build-binaries.yml?query=branch%3Amain)
@@ -10,7 +10,7 @@
 - ライセンス：MIT（`LICENSE`）。依存ライブラリの表記は `THIRD-PARTY-NOTICES.html`（リリース物に同梱）
 - 0.x は先行版（pre-release）です。サービスとしての導入は実機で検証中です
 
-> 「WSL」「Windows」は Microsoft Corporation、「Docker」は Docker, Inc. の商標です。TsuminiWin はこれらの会社とは無関係の独立したソフトウェアです。
+> 「WSL」「Windows」は Microsoft Corporation、「Docker」は Docker, Inc. の商標です。TsumikiWin はこれらの会社とは無関係の独立したソフトウェアです。
 
 ## 画面
 
@@ -33,15 +33,15 @@
 
 ## 使い方
 
-GitHub Releases の `TsuminiWin-v<版>-windows-x64.zip` を展開し、`tsuminiwin.exe` を起動します（インストーラーはありません）。
+GitHub Releases の `TsumikiWin-v<版>-windows-x64.zip` を展開し、`tsumikiwin.exe` を起動します（インストーラーはありません）。
 
 - **すぐ使う（単体モード）**：サービス未登録ならアプリだけで動きます。起動するとログイン画面が出るので「現在のユーザーで接続」を押します（ユーザー名・パスワードは不要）。今の Windows ユーザーの権限で `wslc` を操作します
-- **サービスとして使う（サービス連携モード）**：画面の「サービス」またはトレイメニューから登録します（UAC の確認が出る）。管理者の `tsuminiwin-svc.exe install` でも同じです。以後は `https://localhost:47800/` を開き、「現在のユーザー」（パスワード不要）か「別のユーザー」（Windows アカウントとパスワード）で接続して使います
-- 閉じる・最小化でタスクトレイに格納します。撤去はトレイの「サービスの登録を解除…」または管理者の `tsuminiwin-svc.exe uninstall`
+- **サービスとして使う（サービス連携モード）**：画面の「サービス」またはトレイメニューから登録します（UAC の確認が出る）。管理者の `tsumikiwin-svc.exe install` でも同じです。以後は `https://localhost:47800/` を開き、「現在のユーザー」（パスワード不要）か「別のユーザー」（Windows アカウントとパスワード）で接続して使います
+- 閉じる・最小化でタスクトレイに格納します。撤去はトレイの「サービスの登録を解除…」または管理者の `tsumikiwin-svc.exe uninstall`
 
 ## 設定・データ・ログの保存先
 
-既定は **EXE と同じフォルダ** です（書き込めない場合だけ `%LOCALAPPDATA%\TsuminiWin`、サービスは `%ProgramData%\TsuminiWin`）。
+既定は **EXE と同じフォルダ** です（書き込めない場合だけ `%LOCALAPPDATA%\TsumikiWin`、サービスは `%ProgramData%\TsumikiWin`）。
 
 ```text
 <EXE のフォルダ>\config.toml        設定（任意）
@@ -50,7 +50,7 @@ GitHub Releases の `TsuminiWin-v<版>-windows-x64.zip` を展開し、`tsuminiw
 <EXE のフォルダ>\logs\wslc\         実行した wslc コマンドのログ
 ```
 
-サービスとして導入すると `%ProgramFiles%\TsuminiWin` が EXE のフォルダになります。詳細と設定項目は [`docs/STORAGE.md`](docs/STORAGE.md)。
+サービスとして導入すると `%ProgramFiles%\TsumikiWin` が EXE のフォルダになります。詳細と設定項目は [`docs/STORAGE.md`](docs/STORAGE.md)。
 
 ## ドキュメント
 
@@ -70,15 +70,15 @@ Rust 1.97 以降（`rust-toolchain.toml`）。
 
 ```bash
 # 試験（Linux でも可。wslc は偽物 fake-wslc で代替）
-cargo test --workspace --exclude tsuminiwin-ui --exclude tsuminiwin-desktop --features tsuminiwin-svc/dev-auth
+cargo test --workspace --exclude tsumikiwin-ui --exclude tsumikiwin-desktop --features tsumikiwin-svc/dev-auth
 ```
 
 開発用にサービスを前面で動かす例（Linux・Windows 共通。**dev-auth は任意の `dev` パスワードを受理するため本番では使わない**）：
 
 ```bash
 cargo install trunk wasm-bindgen-cli --locked
-(cd crates/tsuminiwin-ui && trunk build)
-cargo run -p tsuminiwin-svc --features dev-auth -- --console --dev-auth \
+(cd crates/tsumikiwin-ui && trunk build)
+cargo run -p tsumikiwin-svc --features dev-auth -- --console --dev-auth \
   --data-dir ./.dev-data --wslc target/debug/fake-wslc
 # https://localhost:47800/  アカウント: 任意 / パスワード: dev
 ```

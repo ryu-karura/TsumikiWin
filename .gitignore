@@ -4,5 +4,5 @@
 *.log
 .DS_Store
 THIRD-PARTY-NOTICES.html
-crates/tsuminiwin-ui/dist
+crates/tsumikiwin-ui/dist
 /.dev-data

@@ -1,4 +1,4 @@
-# TsuminiWin 仕様
+# TsumikiWin 仕様
 
 現在の実装（0.x、先行版）の仕様のまとめ。画面のデザインは `DESIGN_FRONTEND.md`、実機で確かめた事実は `FACTS.md`、未実装・未確認の一覧は `PLAN.md`。コードのコメントにある「設計書」は、リポジトリ外の当初の設計書 0.2 を指す。
 
@@ -9,18 +9,18 @@ WSL 標準のコンテナ CLI `wslc.exe` を画面で操作できるようにす
 
 ## 2. 動作モード
 
-画面アプリ `tsuminiwin.exe` は引数なしで起動し、状態から動作を決める。
+画面アプリ `tsumikiwin.exe` は引数なしで起動し、状態から動作を決める。
 
 | モード | 条件 | 動作 |
 |---|---|---|
 | 単体モード | サービス未登録（または停止中） | プロセス内に HTTP サーバ（`127.0.0.1` の任意ポート）を立て、現在のユーザー権限で `wslc` を実行する。パスワード不要（起動ごとの起動トークン付き URL で入る） |
-| サービス連携モード | サービス `TsuminiWinSvc` が登録・稼働中 | サービスが配信する `https://localhost:47800/` を表示する。「現在のユーザー」（パスワード不要）か「別のユーザー」（Windows アカウントとパスワード）で接続し、そのユーザーのトークンで `wslc` を実行する（5.2 節） |
+| サービス連携モード | サービス `TsumikiWinSvc` が登録・稼働中 | サービスが配信する `https://localhost:47800/` を表示する。「現在のユーザー」（パスワード不要）か「別のユーザー」（Windows アカウントとパスワード）で接続し、そのユーザーのトークンで `wslc` を実行する（5.2 節） |
 
 - 3 秒ごとにサービスの状態を見て、モードを自動で切り替える（通知を出す）。
 - 閉じる・最小化でタスクトレイに格納する。トレイから再表示・サービス登録／解除（UAC）・ログオン時の自動起動・終了。
 - 二重起動は既存のウィンドウを前面に出す。
 
-サービス `tsuminiwin-svc.exe` は LocalSystem で動き、`LogonUserW` で認証、`CreateProcessAsUserW` + Job Object でユーザー権限の `wslc` を起動する（SYSTEM のまま `wslc` を実行しない）。
+サービス `tsumikiwin-svc.exe` は LocalSystem で動き、`LogonUserW` で認証、`CreateProcessAsUserW` + Job Object でユーザー権限の `wslc` を起動する（SYSTEM のまま `wslc` を実行しない）。
 
 ## 3. 機能
 
@@ -39,7 +39,7 @@ WSL 標準のコンテナ CLI `wslc.exe` を画面で操作できるようにす
   - ボリューム：`wslc` に export はないため、補助コンテナ（既定 `alpine:latest`。`tar` があるイメージ）を `container run --rm` で実行し、tar に書き出す・展開する。インポート先が無ければ作成し、あれば同名のファイルを上書きする。取消や時間切れでは補助コンテナが残ることがある
   - 成功したエクスポート先をアカウントごとに覚え、インポートで選べる。一覧を開いたときやインポート時にファイルが無ければ履歴から削除する（ドライブや共有そのものが見えないときは残す）
 - 画面下のコンソール：画面操作で実行した `wslc` コマンド（`--env` などの値は伏せる）・結果・終了コード・所要時間・出力の先頭（4000 文字）を表示する。トップバーで表示・非表示（ブラウザーに保存）。wslc は並行して動くため、実行 1 回ごとにタブを分けて出力を混ぜない。タブの再利用は、同じ画面（要求の `X-TSW-Screen`）の実行が終わったタブに限る。実行中のジョブは WebSocket で出力を流す。「一覧」タブに全実行の 1 行要約。既定は操作・ジョブ・自動起動だけで、一覧取得は切り替えで出す。記録はユーザーと権限ごとにメモリ上に 300 件まで（他のユーザーからは見えない。再起動で消える。リソース使用量の定期収集と、接続図のための `inspect` は記録しない）
-- サービス管理画面：サービスの登録・登録解除・開始・停止、起動方法（自動（遅延開始）・自動・手動・無効）の変更。単体モードは UAC で `tsuminiwin-svc` を昇格実行する。サービスの画面からは管理者モード（昇格）のセッションだけが操作でき、サービス自身（LocalSystem）が `sc` を実行する（停止・解除は応答の後に別プロセスで行う）。`wslc` は実行しない
+- サービス管理画面：サービスの登録・登録解除・開始・停止、起動方法（自動（遅延開始）・自動・手動・無効）の変更。単体モードは UAC で `tsumikiwin-svc` を昇格実行する。サービスの画面からは管理者モード（昇格）のセッションだけが操作でき、サービス自身（LocalSystem）が `sc` を実行する（停止・解除は応答の後に別プロセスで行う）。`wslc` は実行しない
 - コンテナごとの起動方法（自動 / 手動）。「自動」のコンテナを設定ページで決めた順に起動する（5.3 節）。設定はユーザー（SID）ごとに DB に保存し、管理者モード（昇格）のコンテナは対象外
 - ホームでコンテナのリソース使用量（CPU・メモリ・ネットワーク）を 10 秒ごとに収集してグラフ表示（直近 1 時間、メモリ上のみ。再起動で消える。ログイン中のみ収集）
 - 通常権限と管理者権限（昇格トークン）は wslc の別セッション・別ストレージになるため、画面に現在のセッション名を表示
@@ -53,10 +53,10 @@ WSL 標準のコンテナ CLI `wslc.exe` を画面で操作できるようにす
 | `wslc-commands` | 画面操作 → wslc 引数（シェル文字列を作らない引数ビルダー、引数インジェクション検証、ログ用の伏せ字表示） |
 | `wslc-runner` | wslc 子プロセス実行。終了コード判定、一部失敗の突合、タイムアウト、ストリーム、wslc コマンドログ。Windows は `CreateProcessAsUserW` + Job Object |
 | `winauth` | `LogonUserW` 認証、許可グループ、UAC トークン選択、プロファイルのロード |
-| `tsuminiwin-api` | axum の REST / WebSocket。CSRF、Host/Origin 検査、ロックアウト、監査、ジョブ、リソース収集 |
-| `tsuminiwin-svc` | サーバー本体（SCM、TLS = rustls + ring、設定、保存先、ログ、Web UI 埋め込み、イベントログ、`install` / `uninstall`、単体モード）。画面アプリからも lib として使う |
-| `tsuminiwin-ui` | Web UI（Leptos CSR / wasm32、trunk でビルドし `tsuminiwin-svc` に埋め込む） |
-| `tsuminiwin-desktop` | 画面アプリ `tsuminiwin.exe`（Tauri 2）。モード判定、トレイ、サービス登録・解除、自動起動 |
+| `tsumikiwin-api` | axum の REST / WebSocket。CSRF、Host/Origin 検査、ロックアウト、監査、ジョブ、リソース収集 |
+| `tsumikiwin-svc` | サーバー本体（SCM、TLS = rustls + ring、設定、保存先、ログ、Web UI 埋め込み、イベントログ、`install` / `uninstall`、単体モード）。画面アプリからも lib として使う |
+| `tsumikiwin-ui` | Web UI（Leptos CSR / wasm32、trunk でビルドし `tsumikiwin-svc` に埋め込む） |
+| `tsumikiwin-desktop` | 画面アプリ `tsumikiwin.exe`（Tauri 2）。モード判定、トレイ、サービス登録・解除、自動起動 |
 
 UI とバックエンドは HTTP(S) で分ける（Tauri IPC は使わない）。サービス連携時は Session 0 のサービスが Windows 認証とユーザー権限での `wslc` の起動を担い、画面アプリのプロセス内では完結しないため。同じ画面をブラウザーからも使える。Tauri は表示用の枠に留め、表示するページに Tauri の API を公開しない。
 
@@ -65,7 +65,7 @@ UI とバックエンドは HTTP(S) で分ける（Tauri IPC は使わない）�
 ### 5.1 実行権限（原則）
 
 - `wslc` は **ログインしている本人のトークン** でだけ実行する。別のアカウント・SYSTEM・NetworkService・ネットワークユーザーのトークンで `wslc` を実行しない（禁止）。
-- サービス本体（`TsuminiWinSvc`、LocalSystem）は接続の受付と認証だけを行い、`wslc` は実行しない。
+- サービス本体（`TsumikiWinSvc`、LocalSystem）は接続の受付と認証だけを行い、`wslc` は実行しない。
 - 管理者モードは **同じユーザーの昇格トークン** に限って許す（別ユーザーの権限は使わない）。wslc の別セッション（`wslc-cli-admin-<user>`）で実行し、画面に表示する。
 - LocalSystem・NetworkService はパスワードでログインできないため、ログインの対象にならない。
 
@@ -78,7 +78,7 @@ UI とバックエンドは HTTP(S) で分ける（Tauri IPC は使わない）�
 
 | 起動 | 認証 | 接続先 | 実行者 |
 |---|---|---|---|
-| サービス（`service`、`install` 後） | 現在のユーザー：接続元プロセスの持ち主を特定する（下記）。別のユーザー：Windows アカウント（`LogonUserW`）。どちらも許可グループ `TsuminiWinUsers` のメンバーだけ | `https://localhost:47800/`（ループバック既定） | 接続した本人（`CreateProcessAsUserW`） |
+| サービス（`service`、`install` 後） | 現在のユーザー：接続元プロセスの持ち主を特定する（下記）。別のユーザー：Windows アカウント（`LogonUserW`）。どちらも許可グループ `TsumikiWinUsers` のメンバーだけ | `https://localhost:47800/`（ループバック既定） | 接続した本人（`CreateProcessAsUserW`） |
 | 単体モード（画面アプリ） | 現在のユーザーのみ。パスワードなし（起動ごとの起動トークン付き URL を開いた画面だけ接続できる） | `127.0.0.1` の任意ポート（HTTP） | 現在のユーザー |
 | 開発用 `--console` | 別のユーザーのみ（`LogonUserW`） | 設定どおり | ログインしたユーザー本人 |
 | 開発用 `--console --no-auth` | 現在のユーザーのみ。パスワードなし | **ループバックのみ**（違えば起動しない） | 現在のユーザー（`StdSpawner`） |
@@ -93,7 +93,7 @@ UI とバックエンドは HTTP(S) で分ける（Tauri IPC は使わない）�
 
 1. 接続元がループバックである
 2. 接続元ソケットを持つプロセスを TCP 接続表から特定でき、そのプロセスの持ち主が、端末セッション（0 以外）にサインインしているユーザーと同じである（`runas` で起動したブラウザーは通らない）
-3. そのユーザーが許可グループ `TsuminiWinUsers` のメンバーである
+3. そのユーザーが許可グループ `TsumikiWinUsers` のメンバーである
 
 実行には `WTSQueryUserToken` で得た本人の非昇格トークンを使う。ローカルの中継プロセス（ポート転送など）を経由した接続は、中継プロセスの持ち主として扱う。
 
@@ -103,7 +103,7 @@ UI とバックエンドは HTTP(S) で分ける（Tauri IPC は使わない）�
 
 | 起動 | いつ | 実行者 |
 |---|---|---|
-| サービス | サービスの起動時（その時点で Windows にサインインしているユーザー）、以後は Windows へのサインインごと（SCM の `SESSION_CHANGE` / `WTS_SESSION_LOGON`） | そのサインインのトークン（`WTSQueryUserToken`）。許可グループ `TsuminiWinUsers` のメンバーだけ。昇格トークンは使わない。パスワードは保存しない |
+| サービス | サービスの起動時（その時点で Windows にサインインしているユーザー）、以後は Windows へのサインインごと（SCM の `SESSION_CHANGE` / `WTS_SESSION_LOGON`） | そのサインインのトークン（`WTSQueryUserToken`）。許可グループ `TsumikiWinUsers` のメンバーだけ。昇格トークンは使わない。パスワードは保存しない |
 | 単体モード（画面アプリ） | アプリの起動時 | 現在のユーザー |
 | 開発用 `--console --no-auth` | 起動時 | 現在のユーザー |
 | 開発用 `--console`（Windows 認証）・`--dev-auth` | 自動では行わない（設定ページの「今すぐ実行」だけ） | ログインしたユーザー本人 |
@@ -119,23 +119,23 @@ UI とバックエンドは HTTP(S) で分ける（Tauri IPC は使わない）�
 - パスワードは引数に載せず標準入力で渡し、使い終わったら消去する（`zeroize`）
 - 状態を変える API は CSRF トークン必須。Host / Origin を検査する。ログイン失敗はロックアウト
 - サービスはループバックで待ち受ける。LAN 公開は正規の証明書の指定が必須
-- サービス連携でログインできるのは許可グループ `TsuminiWinUsers` のメンバー（案A。サービスアカウント 1 つに絞る案は採らない）
+- サービス連携でログインできるのは許可グループ `TsumikiWinUsers` のメンバー（案A。サービスアカウント 1 つに絞る案は採らない）
 - 単体モードは `127.0.0.1` の HTTP。Cookie は `HttpOnly; SameSite=Strict`、管理者モードは使えない
 
 ## 7. 配布
 
-GitHub Releases の `TsuminiWin-v<版>-windows-x64.zip`（`tsuminiwin.exe` と `tsuminiwin-svc.exe`、`README.txt` = `dist-readme.txt`、`LICENSE`、`THIRD-PARTY-NOTICES.html`）。インストーラーは無い。
+GitHub Releases の `TsumikiWin-v<版>-windows-x64.zip`（`tsumikiwin.exe` と `tsumikiwin-svc.exe`、`README.txt` = `dist-readme.txt`、`LICENSE`、`THIRD-PARTY-NOTICES.html`）。インストーラーは無い。
 
 | コマンド | 動作 |
 |---|---|
-| `tsuminiwin.exe` | 画面アプリ（上記のモード判定） |
-| `tsuminiwin-svc.exe service` | サービスとして起動（SCM が使う） |
-| `tsuminiwin-svc.exe install` | 管理者。`%ProgramFiles%\TsuminiWin` へコピー、`data\` `logs\` の権限設定、許可グループ作成、イベントログのソース登録、サービス登録（遅延自動開始、`WSLService` 依存、失敗時 1 分後に再起動）と開始、自己署名証明書を信頼ストアへ登録 |
-| `tsuminiwin-svc.exe uninstall` | 管理者。サービス削除、証明書削除、イベントログのソース削除。ファイル・設定・データ・ログ・許可グループは残す |
-| `tsuminiwin-svc.exe service-start` / `service-stop` | 管理者。サービスの開始・停止（画面のサービス管理が UAC で呼ぶ） |
-| `tsuminiwin-svc.exe service-start-type <delayed-auto\|auto\|manual\|disabled>` | 管理者。起動方法の変更（`sc config start=`） |
-| `tsuminiwin-svc.exe standalone` | 単体サーバを前面で起動し URL を表示（開発・診断・E2E） |
-| `tsuminiwin-svc.exe --console` | サービス本体を前面で起動（開発・診断）。`--no-auth` を付けると認証なし（5.2 節） |
+| `tsumikiwin.exe` | 画面アプリ（上記のモード判定） |
+| `tsumikiwin-svc.exe service` | サービスとして起動（SCM が使う） |
+| `tsumikiwin-svc.exe install` | 管理者。`%ProgramFiles%\TsumikiWin` へコピー、`data\` `logs\` の権限設定、許可グループ作成、イベントログのソース登録、サービス登録（遅延自動開始、`WSLService` 依存、失敗時 1 分後に再起動）と開始、自己署名証明書を信頼ストアへ登録 |
+| `tsumikiwin-svc.exe uninstall` | 管理者。サービス削除、証明書削除、イベントログのソース削除。ファイル・設定・データ・ログ・許可グループは残す |
+| `tsumikiwin-svc.exe service-start` / `service-stop` | 管理者。サービスの開始・停止（画面のサービス管理が UAC で呼ぶ） |
+| `tsumikiwin-svc.exe service-start-type <delayed-auto\|auto\|manual\|disabled>` | 管理者。起動方法の変更（`sc config start=`） |
+| `tsumikiwin-svc.exe standalone` | 単体サーバを前面で起動し URL を表示（開発・診断・E2E） |
+| `tsumikiwin-svc.exe --console` | サービス本体を前面で起動（開発・診断）。`--no-auth` を付けると認証なし（5.2 節） |
 
 ## 8. 未実装・未検証
 

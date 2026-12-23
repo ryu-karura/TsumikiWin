@@ -5,7 +5,7 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 authors.workspace = true
-description = "TsuminiWin: winauth"
+description = "TsumikiWin: winauth"
 publish = false
 name = "winauth"
 

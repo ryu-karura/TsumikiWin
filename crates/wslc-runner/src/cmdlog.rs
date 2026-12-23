@@ -1,6 +1,6 @@
 //! wslc コマンドログ。tracing のターゲット `wslc` に出す。
 //!
-//! 出力先はサーバー側（`tsuminiwin-svc` の `logging`）が決め、アプリログとは別ファイル
+//! 出力先はサーバー側（`tsumikiwin-svc` の `logging`）が決め、アプリログとは別ファイル
 //! （`logs/wslc/`）に分ける。引数は `display_redacted` で `--env` などの値を伏せる。
 //! stdout は量が多く機密を含み得るため残さない。失敗時のみ stderr の先頭を残す。
 

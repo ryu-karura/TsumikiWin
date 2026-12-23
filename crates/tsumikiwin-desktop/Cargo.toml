@@ -1,0 +1,29 @@
+[package]
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+description = "TsumikiWin: tsumikiwin-desktop"
+publish = false
+name = "tsumikiwin-desktop"
+
+[dependencies]
+tauri = { version = "2.13.1", features = ["tray-icon"] }
+tauri-plugin-autostart = "2.7.0"
+tauri-plugin-notification = "2.8.1"
+tauri-plugin-single-instance = "2"
+tracing = "0.1.45"
+tsumikiwin-svc = { version = "0.5.0", path = "../tsumikiwin-svc" }
+
+[build-dependencies]
+tauri-build = "2.8.1"
+
+[[bin]]
+name = "tsumikiwin"
+path = "src/main.rs"
+
+[features]
+# リリースビルド用（`cargo build --release --features custom-protocol`）
+custom-protocol = ["tauri/custom-protocol"]

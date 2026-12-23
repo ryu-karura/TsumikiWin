@@ -1,4 +1,4 @@
-/* TsuminiWin モックアップ。外部画像・フォント・ライブラリに依存しない（提案書 03 章のデザインシステム案に準拠） */
+/* TsumikiWin モックアップ。外部画像・フォント・ライブラリに依存しない（提案書 03 章のデザインシステム案に準拠） */
 :root{--ink:#182235;--muted:#68758a;--line:#e3e8ef;--canvas:#f3f5f8;--nav:#172235;--nav2:#2b4161;--blue:#386bb5;--blue2:#eaf1fc;--teal:#7eb9b0;--green:#23845d;--amber:#b7791f;--red:#bd4b55;--amber2:#fff3df;--con:#0f1a2b;--con2:#16243a;--conink:#d8e4f4;--conmuted:#7f93ad;
  --r:10px;--sp:4px}
 *{box-sizing:border-box}

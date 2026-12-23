@@ -1,25 +1,25 @@
 # 保存先（設定・データ・ログ）
 
-TsuminiWin が起動時に作るファイルの場所と中身。実装は `crates/tsuminiwin-svc/src/paths.rs`（場所）と `logging.rs`（ログ）。
+TsumikiWin が起動時に作るファイルの場所と中身。実装は `crates/tsumikiwin-svc/src/paths.rs`（場所）と `logging.rs`（ログ）。
 
 ## 1. 保存先のルート
 
 起動のたびに、次の順でルートを決める。
 
-1. `--data-dir <フォルダ>` の指定（`tsuminiwin-svc.exe` のみ。開発・診断用）
+1. `--data-dir <フォルダ>` の指定（`tsumikiwin-svc.exe` のみ。開発・診断用）
 2. **実行ファイル（EXE）と同じフォルダ**（既定）。実際にファイルを作って消せるかを試し、書き込めるときだけ使う
 3. 書き込めない場合の退避先
 
 | 起動 | 既定のルート | 書き込めない場合 |
 |---|---|---|
-| `tsuminiwin.exe`（画面アプリ。単体モード・サービス連携モードとも） | `tsuminiwin.exe` のあるフォルダ | `%LOCALAPPDATA%\TsuminiWin` |
-| `tsuminiwin-svc.exe service`（サービス） | `tsuminiwin-svc.exe` のあるフォルダ。`install` 後は `%ProgramFiles%\TsuminiWin` | `%ProgramData%\TsuminiWin` |
-| `tsuminiwin-svc.exe standalone` / `--console` | `tsuminiwin-svc.exe` のあるフォルダ | 単体は `%LOCALAPPDATA%\TsuminiWin`、`--console` は `%ProgramData%\TsuminiWin` |
+| `tsumikiwin.exe`（画面アプリ。単体モード・サービス連携モードとも） | `tsumikiwin.exe` のあるフォルダ | `%LOCALAPPDATA%\TsumikiWin` |
+| `tsumikiwin-svc.exe service`（サービス） | `tsumikiwin-svc.exe` のあるフォルダ。`install` 後は `%ProgramFiles%\TsumikiWin` | `%ProgramData%\TsumikiWin` |
+| `tsumikiwin-svc.exe standalone` / `--console` | `tsumikiwin-svc.exe` のあるフォルダ | 単体は `%LOCALAPPDATA%\TsumikiWin`、`--console` は `%ProgramData%\TsumikiWin` |
 
-- ZIP を展開したフォルダで `tsuminiwin.exe` を起動すると、そのフォルダに設定・データ・ログができる（持ち運べる形）。
-- サービスとして導入した後に `%ProgramFiles%\TsuminiWin\tsuminiwin.exe` を一般ユーザーで起動すると、`Program Files` には書き込めないため、画面アプリ自身のログは `%LOCALAPPDATA%\TsuminiWin` に出る。
+- ZIP を展開したフォルダで `tsumikiwin.exe` を起動すると、そのフォルダに設定・データ・ログができる（持ち運べる形）。
+- サービスとして導入した後に `%ProgramFiles%\TsumikiWin\tsumikiwin.exe` を一般ユーザーで起動すると、`Program Files` には書き込めないため、画面アプリ自身のログは `%LOCALAPPDATA%\TsumikiWin` に出る。
 - 実際に使ったルートは、アプリログの起動時の行（`保存先: ...`）に出る。
-- 0.1.x の先行版はルートを `%ProgramData%\TsuminiWin`（サービス）、`%LOCALAPPDATA%\TsuminiWin`（単体）に固定していた。古いデータは自動では移さない。
+- 0.1.x の先行版はルートを `%ProgramData%\TsumikiWin`（サービス）、`%LOCALAPPDATA%\TsumikiWin`（単体）に固定していた。古いデータは自動では移さない。
 
 ## 2. ルートの下の配置
 
@@ -27,7 +27,7 @@ TsuminiWin が起動時に作るファイルの場所と中身。実装は `crat
 <ルート>\
   config.toml                         設定（無ければ既定値で動く。自動では作らない）
   data\
-    tsuminiwin.db                     データベース（ユーザー別設定、コンテナの自動起動の対象・順番・待ち時間、ジョブ履歴、エクスポート先の履歴、実行テンプレート、接続図に登録した接続先。テンプレートの環境変数は、保存を選んだ場合だけ平文で持つ）
+    tsumikiwin.db                     データベース（ユーザー別設定、コンテナの自動起動の対象・順番・待ち時間、ジョブ履歴、エクスポート先の履歴、実行テンプレート、接続図に登録した接続先。テンプレートの環境変数は、保存を選んだ場合だけ平文で持つ）
     tls\cert.pem, key.pem             自己署名証明書（サービスと --console。単体モードでは作らない。config で別の証明書を指定しなければ初回に生成）
   logs\
     app\<名前>.YYYY-MM-DD.log         アプリログ
@@ -38,13 +38,13 @@ TsuminiWin が起動時に作るファイルの場所と中身。実装は `crat
 
 | プロセス | アプリログ |
 |---|---|
-| 画面アプリ `tsuminiwin.exe` | `logs\app\tsuminiwin.YYYY-MM-DD.log` |
-| サービス・`--console` | `logs\app\tsuminiwin-svc.YYYY-MM-DD.log` |
-| `tsuminiwin-svc.exe standalone` | `logs\app\tsuminiwin-standalone.YYYY-MM-DD.log` |
+| 画面アプリ `tsumikiwin.exe` | `logs\app\tsumikiwin.YYYY-MM-DD.log` |
+| サービス・`--console` | `logs\app\tsumikiwin-svc.YYYY-MM-DD.log` |
+| `tsumikiwin-svc.exe standalone` | `logs\app\tsumikiwin-standalone.YYYY-MM-DD.log` |
 
 `install` は `data\` と `logs\` の継承を切り、SYSTEM と Administrators だけに権限を絞る（DB・秘密鍵・ユーザー名を一般ユーザーから読めなくする）。`config.toml` は `Program Files` の既定の権限（一般ユーザーは読み取りのみ）のまま。
 
-`uninstall` は `%ProgramFiles%\TsuminiWin` を消さない（設定・データ・ログが残る）。
+`uninstall` は `%ProgramFiles%\TsumikiWin` を消さない（設定・データ・ログが残る）。
 
 ## 3. ログ
 
@@ -52,12 +52,12 @@ TsuminiWin が起動時に作るファイルの場所と中身。実装は `crat
 
 アプリ自体の動作の記録。起動・停止、保存先と設定ファイル、待受アドレス、設定の読み込み警告、セッションの破棄、監査イベント（ログイン・操作の成否）、モードの切替、サービス登録の成否など。
 
-- レベルは `config.toml` の `[log] level`（既定 `info`）。`tracing` の書式（`debug`、`info,tsuminiwin_api=debug` など）を使える
+- レベルは `config.toml` の `[log] level`（既定 `info`）。`tracing` の書式（`debug`、`info,tsumikiwin_api=debug` など）を使える
 - `--console` で起動したときは標準エラーにも出す
 
 ### 3.2 wslc コマンドログ（`logs\wslc\`）
 
-TsuminiWin が実行した `wslc` のコマンドを、1 回の実行につき 1 行で残す。画面の操作がどのコマンドになったか、失敗の原因が wslc 側かを後から追うためのもの。
+TsumikiWin が実行した `wslc` のコマンドを、1 回の実行につき 1 行で残す。画面の操作がどのコマンドになったか、失敗の原因が wslc 側かを後から追うためのもの。
 
 ```text
 2026-12-17T22:34:26.29Z  INFO wslc container list --format json --no-trunc user=DESKTOP\alice outcome=success exit=0 ms=10
@@ -89,7 +89,7 @@ TsuminiWin が実行した `wslc` のコマンドを、1 回の実行につき 1
 
 ### 3.4 Windows イベントログ（サービスのみ）
 
-監査イベントは、ファイルに加えて Windows イベントログ（アプリケーション、ソース `TsuminiWin`）にも書く。ソースは `install` が登録する。
+監査イベントは、ファイルに加えて Windows イベントログ（アプリケーション、ソース `TsumikiWin`）にも書く。ソースは `install` が登録する。
 
 ## 4. 設定ファイル（`config.toml`）
 
@@ -107,7 +107,7 @@ path = 'C:\Program Files\WSL\wslc.exe'   # 無ければ PATH から探す
 max_parallel_per_user = 4
 
 [auth]                         # サービスと --console
-allowed_group = "TsuminiWinUsers"
+allowed_group = "TsumikiWinUsers"
 logon_type = "interactive"     # interactive または batch
 idle_timeout_min = 30
 absolute_timeout_hour = 8

@@ -1,4 +1,4 @@
-// TsuminiWin Web UI の E2E テスト（Playwright）。
+// TsumikiWin Web UI の E2E テスト（Playwright）。
 // 前提：サービスを --dev-auth と偽 wslc 付きで起動済み（TSW_URL、既定 https://localhost:47800/）。
 import { chromium } from "playwright";
 import assert from "node:assert/strict";
@@ -19,7 +19,7 @@ await page.goto(URL);
 
 await step("ログイン画面が表示される", async () => {
   await page.waitForSelector(".login-wrap");
-  assert.match(await page.locator(".brand").first().innerText(), /TsuminiWin/);
+  assert.match(await page.locator(".brand").first().innerText(), /TsumikiWin/);
   // --dev-auth は接続元を特定できないので「現在のユーザー」は押せず、別のユーザーが選ばれる
   await page.waitForSelector("input[type=password]");
   assert.equal(await page.locator("#connect-current").isDisabled(), true);
