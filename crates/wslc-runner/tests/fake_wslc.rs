@@ -48,6 +48,15 @@ async fn launch_error_when_missing() {
 }
 
 #[tokio::test]
+async fn timeout_works_while_stdin_is_not_read() {
+    let mut cmd = c::container_inspect("hang").unwrap();
+    cmd.stdin = Some(zeroize::Zeroizing::new(vec![b'x'; 1 << 20]));
+    cmd.timeout = Some(Duration::from_millis(300));
+    let r = tokio::time::timeout(Duration::from_secs(10), runner().run(&id(), cmd, CancelToken::new())).await.unwrap();
+    assert_eq!(r.outcome, Outcome::Timeout);
+}
+
+#[tokio::test]
 async fn timeout_kills() {
     let mut cmd = c::container_inspect("hang").unwrap();
     cmd.timeout = Some(Duration::from_millis(300));

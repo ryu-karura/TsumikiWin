@@ -5,6 +5,7 @@
 //! - `utf16` を含む引数があれば UTF-16LE（BOM 付き）で出力する
 //! - コンテナは実行中の `web` と停止中の `db`。状態は持たない（操作しても変わらない）
 //! - `container exec <ID> /bin/sh -c <行>` は行をそのまま出力する。行が `exit <n>` ならその終了コードで終わる。`now` なら毎回違う値を出す
+//! - シークレットは `db_password` があり、`web` と `db` が使う。書き込みは標準入力の長さが合うときだけ成功する
 //! - `image build` は、受け取ったシークレットを `id=値`（ファイルは `id=パス`）の形で出力する（伏せ字のテスト用）。変数が無ければ失敗
 //! - `big` を含む引数があれば大量の出力を続ける
 
@@ -30,7 +31,7 @@ fn inspect(id: &str) -> String {
                 "[{{\"Id\":\"{}\",\"Name\":\"/db\",\"State\":{{\"Running\":false}},",
                 "\"Config\":{{\"Image\":\"postgres\",\"Env\":[\"PATH=/usr/bin\",\"HOOK=http://web:80/hook\"],\"ExposedPorts\":{{\"5432/tcp\":{{}}}}}},",
                 "\"HostConfig\":{{\"RestartPolicy\":{{\"Name\":\"always\"}},\"Memory\":536870912}},",
-                "\"Mounts\":[{{\"Type\":\"volume\",\"Name\":\"data\",\"Destination\":\"/var/lib/postgresql/data\",\"RW\":true}}],",
+                "\"Mounts\":[{{\"Type\":\"volume\",\"Name\":\"data\",\"Destination\":\"/var/lib/postgresql/data\",\"RW\":true}},{{\"Type\":\"volume\",\"Name\":\"tsw-secret-db_password\",\"Destination\":\"/run/secrets/db_password\",\"RW\":false}}],",
                 "\"NetworkSettings\":{{\"Networks\":{{\"backend\":{{}}}}}}}}]\n"
             ),
             id
@@ -41,7 +42,7 @@ fn inspect(id: &str) -> String {
                 "[{{\"Id\":\"{}\",\"Name\":\"/web\",\"State\":{{\"Running\":true}},",
                 "\"Config\":{{\"Image\":\"nginx\",\"Env\":[\"A=1\",\"DATABASE_URL=postgres://app:himitsu@db:5432/app\"]}},",
                 "\"HostConfig\":{{\"PortBindings\":{{\"80/tcp\":[{{\"HostPort\":\"8080\"}}]}}}},",
-                "\"Mounts\":[{{\"Type\":\"bind\",\"Source\":\"C:\\\\work\\\\site\",\"Destination\":\"/usr/share/nginx/html\",\"RW\":false}}],",
+                "\"Mounts\":[{{\"Type\":\"bind\",\"Source\":\"C:\\\\work\\\\site\",\"Destination\":\"/usr/share/nginx/html\",\"RW\":false}},{{\"Type\":\"volume\",\"Name\":\"tsw-secret-db_password\",\"Destination\":\"/run/secrets/db_password\",\"RW\":false}}],",
                 "\"NetworkSettings\":{{\"Networks\":{{\"backend\":{{}},\"bridge\":{{}}}}}}}}]\n"
             ),
             id
@@ -92,7 +93,7 @@ fn main() {
             &args,
             "{\"ID\":\"sha256:1\",\"Repository\":\"nginx\",\"Tag\":\"latest\",\"Containers\":\"1\"}\n{\"ID\":\"sha256:2\",\"Repository\":\"<none>\",\"Tag\":\"<none>\",\"Containers\":\"0\"}\n",
         ),
-        ["volume", "list", ..] => out(&args, "{\"Name\":\"data\",\"Driver\":\"local\"}\n"),
+        ["volume", "list", ..] => out(&args, "{\"Name\":\"data\",\"Driver\":\"local\"}\n{\"Name\":\"tsw-secret-db_password\",\"Driver\":\"local\"}\n"),
         ["network", "list", ..] => out(&args, "{\"Name\":\"bridge\",\"Driver\":\"bridge\"}\n{\"Name\":\"backend\",\"Driver\":\"bridge\"}\n"),
         ["container", "inspect", .., id] => out(&args, &inspect(id)),
         // 存在しないイメージ（missing で始まる）は、実物と同じく空の配列と終了コード 1
@@ -143,6 +144,14 @@ fn main() {
             out(&args, &format!("exec: {line}\n"));
             if let Some(code) = line.strip_prefix("exit ").and_then(|n| n.parse().ok()) {
                 std::process::exit(code);
+            }
+        }
+        ["container", "run", ..] if a.iter().any(|v| v.ends_with(":/tsw-secret")) => {
+            let mut s = String::new();
+            let _ = std::io::stdin().read_to_string(&mut s);
+            if !s.split_once('\n').is_some_and(|(n, v)| n.parse() == Ok(v.len())) {
+                eprintln!("the secret was not fully received");
+                std::process::exit(1);
             }
         }
         ["container", "run", ..] => out(&args, "cccc3333\n"),

@@ -693,7 +693,7 @@ fn split_file_path(field: &'static str, path: &str) -> Result<(String, String), 
 /// ボリュームの中身を tar に書き出す。wslc に volume export はないため、補助コンテナで `tar` を実行する。
 /// 非 detach なので終了コードは `tar` のものになる。
 pub fn volume_export(name: &str, output: &str, image: &str) -> Result<WslcCommand, CommandError> {
-    check_name("ボリューム名", name)?;
+    check_plain_volume(name)?;
     check_ref("補助イメージ", image)?;
     let (dir, file) = split_file_path("出力先", output)?;
     let mut a = Args::of(&["container", "run", "--rm"]);
@@ -710,7 +710,7 @@ pub fn volume_export(name: &str, output: &str, image: &str) -> Result<WslcComman
 ///   消すのはこの関数が付ける名前と一致するファイルだけ。補助コンテナ（利用者本人の権限）の中で行う
 /// - `stamp` は `YYYYMMDD-HHMMSS`。戻り値は（コマンド、書き出すファイルのパス）
 pub fn volume_backup(name: &str, dir: &str, stamp: &str, keep: u32, image: &str) -> Result<(WslcCommand, String), CommandError> {
-    check_name("ボリューム名", name)?;
+    check_plain_volume(name)?;
     check_name("日時", stamp)?;
     check_ref("補助イメージ", image)?;
     let sep = if dir.starts_with('/') { '/' } else { '\\' };
@@ -736,13 +736,81 @@ pub fn volume_backup(name: &str, dir: &str, stamp: &str, keep: u32, image: &str)
 
 /// tar をボリュームに展開する（同名のファイルは上書き）。
 pub fn volume_import(name: &str, input: &str, image: &str) -> Result<WslcCommand, CommandError> {
-    check_name("ボリューム名", name)?;
+    check_plain_volume(name)?;
     check_ref("補助イメージ", image)?;
     let (dir, file) = split_file_path("入力元", input)?;
     let mut a = Args::of(&["container", "run", "--rm"]);
     a.opt("--volume", &format!("{name}:/tsw-volume")).opt("--volume", &format!("{dir}:/tsw-backup:ro"));
     a.s(image).s("tar").s("-xf").s(format!("/tsw-backup/{file}")).s("-C").s("/tsw-volume");
     Ok(WslcCommand::new(CommandKind::Job { build: false }, a.0))
+}
+
+// ---------- コンテナで共有するシークレット ----------
+
+/// シークレット 1 件を入れるボリュームの名前の先頭。
+pub const SECRET_VOLUME_PREFIX: &str = "tsw-secret-";
+/// コンテナの中では `/run/secrets/<名前>/value` に置く。
+pub const SECRET_DIR: &str = "/run/secrets";
+/// 値の上限。
+const SECRET_FILE_MAX: usize = 64 * 1024;
+
+/// ボリュームとしての作成・書き出し・取り込みで使う名前。値が平文のファイルになるため、シークレットは断る。
+fn check_plain_volume(name: &str) -> Result<(), CommandError> {
+    check_name("ボリューム名", name)?;
+    match name.strip_prefix(SECRET_VOLUME_PREFIX) {
+        Some(id) => Err(CommandError::Secret {
+            id: id.into(),
+            reason: "シークレットはボリュームとしては扱えません。「シークレット」の画面を使ってください",
+        }),
+        None => Ok(()),
+    }
+}
+
+/// シークレットの名前 → ボリューム名。
+pub fn secret_volume(name: &str) -> Result<String, CommandError> {
+    check_name("シークレットの名前", name)?;
+    if name.len() > 64 {
+        return Err(CommandError::Invalid { field: "シークレットの名前（64 文字まで）", value: name.into() });
+    }
+    Ok(format!("{SECRET_VOLUME_PREFIX}{name}"))
+}
+
+/// ボリューム名、または `--volume` の値（`元:先[:ro]`）→ シークレットの名前。シークレットでなければ `None`。
+pub fn secret_name(volume: &str) -> Option<&str> {
+    volume.strip_prefix(SECRET_VOLUME_PREFIX)?.split(':').next().filter(|n| !n.is_empty())
+}
+
+/// シークレットの値をボリュームに書く（新規・変更とも）。補助コンテナに標準入力で渡すため、引数にもログにも値は出ない。
+///
+/// - 1 行目に長さを付け、最後まで届いたときだけ `mv` で置き換える（途中で切れた値を使わせない）
+/// - コンテナはフォルダごとマウントするため、使用中のコンテナからも新しい値が見える
+/// - root 以外で動くアプリも読めるように 0444 にする（Docker のシークレットと同じ）
+pub fn secret_write(name: &str, value: &SecretText, image: &str) -> Result<WslcCommand, CommandError> {
+    let volume = secret_volume(name)?;
+    check_ref("補助イメージ", image)?;
+    let bad = |reason| Err(CommandError::Secret { id: name.into(), reason });
+    let v = value.expose().as_bytes();
+    if v.is_empty() {
+        return bad("値を入力してください");
+    }
+    if v.len() > SECRET_FILE_MAX {
+        return bad("値は 64 KB までです");
+    }
+    const SCRIPT: &str = "cd /tsw-secret || exit 1; rm -f .new.*; f=$(mktemp .new.XXXXXX) || exit 1; \
+         read -r n && cat > $f && [ \"$(wc -c < $f)\" -eq \"$n\" ] && chmod 444 $f && mv -f $f value || \
+         { rm -f $f; echo 'the secret was not fully received' >&2; exit 1; }";
+    let mut a = Args::of(&["container", "run", "--rm", "--interactive"]);
+    a.opt("--volume", &format!("{volume}:/tsw-secret"));
+    a.s(image).s("/bin/sh").s("-c").s(SCRIPT);
+    let mut cmd = WslcCommand::new(CommandKind::Mutation, a.0);
+    let head = format!("{}\n", v.len());
+    let mut stdin = Zeroizing::new(Vec::with_capacity(head.len() + v.len()));
+    stdin.extend_from_slice(head.as_bytes());
+    stdin.extend_from_slice(v);
+    cmd.stdin = Some(stdin);
+    // 初回は補助イメージの取得を待つ
+    cmd.timeout = Some(Duration::from_secs(300));
+    Ok(cmd)
 }
 
 // ---------- ボリューム・ネットワーク ----------
@@ -1061,6 +1129,54 @@ mod tests {
         }
         let twice = serde_json::json!([{ "id": "a", "type": "env", "name": "A" }, { "id": "a", "type": "env", "name": "B" }]);
         assert!(build_with(twice).is_err());
+    }
+
+    #[test]
+    fn shared_secret_is_written_through_stdin() {
+        let c = secret_write("db_password", &SecretText::new("値\nhimitsu".into()), HELPER_IMAGE).unwrap();
+        assert!(strs(&c).windows(2).any(|w| w == ["--volume", "tsw-secret-db_password:/tsw-secret"]));
+        assert!(!c.display().contains("himitsu"));
+        assert_eq!(c.stdin.as_ref().unwrap().as_slice(), "11\n値\nhimitsu".as_bytes());
+        for name in ["", "-x", "a:b", "a/b", &"x".repeat(65)] {
+            assert!(secret_write(name, &SecretText::new("v".into()), HELPER_IMAGE).is_err(), "{name:?}");
+        }
+        assert!(secret_write("a", &SecretText::new(String::new()), HELPER_IMAGE).is_err());
+        assert!(secret_write("a", &SecretText::new("x".repeat(SECRET_FILE_MAX + 1)), HELPER_IMAGE).is_err());
+        assert!(volume_export("tsw-secret-a", "C:\\b\\a.tar", HELPER_IMAGE).is_err());
+        assert!(volume_import("tsw-secret-a", "C:\\b\\a.tar", HELPER_IMAGE).is_err());
+        assert!(volume_backup("tsw-secret-a", "C:\\b", "20261223-030000", 0, HELPER_IMAGE).is_err());
+        assert_eq!(secret_name("tsw-secret-a:/run/secrets/a:ro"), Some("a"));
+        assert_eq!((secret_name("tsw-secret-a"), secret_name("data:/x"), secret_name("tsw-secret-")), (Some("a"), None, None));
+    }
+
+    /// 補助コンテナのスクリプトを、手元の sh で実際に動かして確かめる。
+    #[cfg(unix)]
+    #[test]
+    fn shared_secret_script_replaces_only_complete_values() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("tsw-secret-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let run = |stdin: &[u8]| {
+            let c = secret_write("a", &SecretText::new("x".into()), HELPER_IMAGE).unwrap();
+            let script = strs(&c).pop().unwrap().replace("/tsw-secret", dir.to_str().unwrap());
+            let mut p = std::process::Command::new("sh")
+                .args(["-c", &script])
+                .stdin(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            p.stdin.take().unwrap().write_all(stdin).unwrap();
+            p.wait().unwrap().success()
+        };
+        let first = secret_write("a", &SecretText::new("一\n二\n".into()), HELPER_IMAGE).unwrap();
+        assert!(run(first.stdin.as_ref().unwrap()));
+        assert_eq!(std::fs::read_to_string(dir.join("value")).unwrap(), "一\n二\n");
+        assert!(!run(b"10\nshort"), "途中で切れた値");
+        assert_eq!(std::fs::read_to_string(dir.join("value")).unwrap(), "一\n二\n");
+        assert!(run(b"3\nnew"));
+        assert_eq!(std::fs::read_to_string(dir.join("value")).unwrap(), "new");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "一時ファイルを残さない");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

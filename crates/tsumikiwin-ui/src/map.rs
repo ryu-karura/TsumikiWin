@@ -11,6 +11,7 @@ mod layout;
 use crate::api::call;
 use crate::console::{load_flag, save_flag};
 use crate::pages::{confirm, every, notify, ExportDialog, LogsDialog, Notice, NoticeBar, RunDialog};
+use crate::secrets::{secret_name, SECRET_DIR};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde::Deserialize;
@@ -117,7 +118,9 @@ fn is_folder(id: &str) -> bool {
     id.contains(['/', '\\'])
 }
 fn store_icon(id: &str) -> &'static str {
-    if is_folder(id) {
+    if secret_name(id).is_some() {
+        "⚿"
+    } else if is_folder(id) {
         "▭"
     } else {
         "▤"
@@ -125,6 +128,9 @@ fn store_icon(id: &str) -> &'static str {
 }
 /// 長い ID（名前の無いボリュームやイメージ）を短くする。
 fn short(id: &str) -> String {
+    if let Some(n) = secret_name(id) {
+        return format!("シークレット {n}");
+    }
     let hex = id.strip_prefix("sha256:").unwrap_or(id);
     if hex.len() >= 40 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
         format!("{}…", &hex[..12])
@@ -582,6 +588,8 @@ impl Ctx {
             Kind::Store => self.change(|c| {
                 if c.mounts.iter().any(|m| m.src == id) {
                     c.mounts.retain(|m| m.src != id);
+                } else if let Some(n) = secret_name(id) {
+                    c.mounts.push(Mount { src: id.into(), dst: format!("{SECRET_DIR}/{n}"), ro: true });
                 } else {
                     let base = id.rsplit(['/', '\\']).find(|s| !s.is_empty()).unwrap_or("data").replace(':', "");
                     c.mounts.push(Mount { src: id.into(), dst: format!("/{}", short(&base).trim_end_matches('…')), ro: false });
@@ -1055,18 +1063,33 @@ fn detail(cx: Ctx, d: &Data, k: Kind, id: &str) -> AnyView {
                         .collect()
                 }),
             )];
-            if users.len() > 1 {
+            let secret = secret_name(id).map(String::from);
+            if users.len() > 1 && secret.is_none() {
                 r.push(text("注意", format!("{names} が同じ中身を共有しています")));
             }
             let name = id.to_string();
-            let buttons = (!folder).then(|| {
-                view! {
-                    <button on:click=move |_| cx.export.set(Some(("volume", name.clone())))>"エクスポート"</button>
-                    {delete("ボリューム", "DELETE", "/volumes", json!({ "names": [id] }))}
-                }
-            });
-            view! { {head(store_icon(id), if folder { "この PC のフォルダ" } else { "ボリューム" }, buttons.into_any())}{rows(r)} }
-                .into_any()
+            let buttons = if let Some(n) = &secret {
+                r.push(text("値の変更", "「シークレット」の画面で行います".into()));
+                Some(delete("シークレット", "DELETE", "/secrets", json!({ "name": n })).into_any())
+            } else if folder {
+                None
+            } else {
+                Some(
+                    view! {
+                        <button on:click=move |_| cx.export.set(Some(("volume", name.clone())))>"エクスポート"</button>
+                        {delete("ボリューム", "DELETE", "/volumes", json!({ "names": [id] }))}
+                    }
+                    .into_any(),
+                )
+            };
+            let kind = if secret.is_some() {
+                "コンテナで共有"
+            } else if folder {
+                "この PC のフォルダ"
+            } else {
+                "ボリューム"
+            };
+            view! { {head(store_icon(id), kind, buttons.into_any())}{rows(r)} }.into_any()
         }
     }
 }

@@ -7,6 +7,7 @@ mod image_build;
 mod map;
 mod pages;
 mod schedule;
+mod secrets;
 
 use api::call;
 use leptos::prelude::*;
@@ -20,6 +21,7 @@ pub enum Page {
     Containers,
     Images,
     Volumes,
+    Secrets,
     Networks,
     Schedule,
     Jobs,
@@ -36,6 +38,7 @@ impl Page {
             Page::Containers => "containers",
             Page::Images => "images",
             Page::Volumes => "volumes",
+            Page::Secrets => "secrets",
             Page::Networks => "networks",
             Page::Schedule => "schedule",
             Page::Jobs => "jobs",
@@ -205,6 +208,7 @@ fn Shell(user: User, on_logout: impl Fn() + 'static + Copy + Send + Sync) -> imp
         Page::Containers => "コンテナ",
         Page::Images => "イメージ",
         Page::Volumes => "ボリューム",
+        Page::Secrets => "シークレット",
         Page::Networks => "ネットワーク",
         Page::Schedule => "スケジュール",
         Page::Jobs => "ジョブ・操作ログ",
@@ -232,6 +236,7 @@ fn Shell(user: User, on_logout: impl Fn() + 'static + Copy + Send + Sync) -> imp
                 {nav(Page::Containers, "▣", "コンテナ")}
                 {nav(Page::Images, "◈", "イメージ")}
                 {nav(Page::Volumes, "▤", "ボリューム")}
+                {nav(Page::Secrets, "⚿", "シークレット")}
                 {nav(Page::Networks, "⌘", "ネットワーク")}
                 <div class="navlabel">"OPERATIONS"</div>
                 {nav(Page::Schedule, "◴", "スケジュール")}
@@ -261,6 +266,7 @@ fn Shell(user: User, on_logout: impl Fn() + 'static + Copy + Send + Sync) -> imp
                         Page::Containers => view! { <pages::Containers /> }.into_any(),
                         Page::Images => view! { <pages::Images /> }.into_any(),
                         Page::Volumes => view! { <pages::Resources kind="volumes" title="ボリューム" /> }.into_any(),
+                        Page::Secrets => view! { <secrets::Secrets /> }.into_any(),
                         Page::Networks => view! { <pages::Resources kind="networks" title="ネットワーク" /> }.into_any(),
                         Page::Schedule => view! { <schedule::Schedule /> }.into_any(),
                         Page::Jobs => view! { <pages::Jobs /> }.into_any(),

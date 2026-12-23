@@ -281,6 +281,48 @@ await step("イメージをビルドでき、シークレットの値は画面�
   }
 });
 
+await step("共通のシークレットを登録し、コンテナの作成で選べる", async () => {
+  await page.click("a.navitem:has-text('シークレット')");
+  const row = page.locator("tr[data-secret='db_password']");
+  await row.waitFor();
+  assert.match(await row.innerText(), /web[\s\S]*db/);
+  if (process.env.SHOT_SECRETS) await page.screenshot({ path: process.env.SHOT_SECRETS });
+  await page.click("#shared-secret-add");
+  await page.fill("#shared-secret-name", "db_password");
+  await page.fill("#shared-secret-value", "himitsu-shared");
+  await page.click("#shared-secret-save");
+  assert.match(await page.locator("#shared-secret-error").innerText(), /既にあります/);
+  assert.equal(await page.locator("#shared-secret-value").evaluate((e) => getComputedStyle(e).webkitTextSecurity), "disc");
+  await page.fill("#shared-secret-name", "api_key");
+  await page.fill("#shared-secret-value", "himitsu-shared\n2 行目");
+  if (process.env.SHOT_SECRET_ADD) await page.locator(".dialog").screenshot({ path: process.env.SHOT_SECRET_ADD });
+  await page.click("#shared-secret-save");
+  await page.waitForSelector(".msg.ok:has-text('api_key を登録しました')");
+  await row.locator("button:has-text('値を変更')").click();
+  assert.equal(await page.locator("#shared-secret-value").inputValue(), "");
+  await page.fill("#shared-secret-value", "himitsu-shared-2");
+  await page.click("#shared-secret-save");
+  await page.waitForSelector(".msg.ok:has-text('再起動')");
+  await page.setViewportSize({ width: 420, height: 900 });
+  assert.equal(await noOverflow(), true);
+  await page.setViewportSize({ width: 1440, height: 900 });
+
+  await page.click("a.navitem:has-text('コンテナ')");
+  await page.click("button.primary:has-text('実行')");
+  const box = page.locator("#run-secrets input[data-secret='db_password']");
+  await box.check();
+  const volumes = page.locator("#run-volumes");
+  assert.equal(await volumes.inputValue(), "tsw-secret-db_password:/run/secrets/db_password:ro");
+  if (process.env.SHOT_SECRET_RUN) await page.locator(".dialog").screenshot({ path: process.env.SHOT_SECRET_RUN });
+  await volumes.fill("data:/data\ntsw-secret-db_password:/run/secrets/db_password:ro");
+  await box.uncheck();
+  assert.equal(await volumes.inputValue(), "data:/data");
+  await page.click(".dialog button:has-text('キャンセル')");
+  for (const url of ["jobs", "console", "secrets"]) {
+    assert.ok(!(await (await ctx.request.get(`${origin}/api/${url}`)).text()).includes("himitsu-shared"), url);
+  }
+});
+
 await step("コンソールを開くと、実行ごとのタブにコマンドと結果が出る", async () => {
   await page.click("#console-toggle");
   await page.waitForSelector("#console");
@@ -364,7 +406,7 @@ await step("接続図の線の図につながりと通信先のポートが出�
   // db は停止中なので web からは届かない。web は実行中なので db の設定から推定した線が出る
   assert.match(await page.locator(".mcard[data-key='ct|web']").innerText(), /db:5432 に届かない（相手が停止中）/);
   await page.waitForFunction(() => document.querySelectorAll("#map-wires .link").length === 1);
-  assert.equal(await page.locator("#map-wires .store").count(), 2);
+  assert.equal(await page.locator("#map-wires .store").count(), 4);
   await page.click(".mcard[data-key='ct|db']");
   assert.match(await page.locator("#map-detail").innerText(), /web:80.*HOOK から推定/s);
   assert.ok(!(await page.content()).includes("himitsu"), "環境変数の値は画面に出さない");
@@ -387,7 +429,7 @@ await step("接続図で設定を変え、確認してから反映できる", as
   await host.pressSequentially("8081");
   assert.match(await page.locator(".mcard[data-key='ct|web']").innerText(), /localhost:8081/);
   await page.click(".mnode[data-key='store|data']"); // 図のクリックで保存先を付ける
-  assert.equal(await page.locator("#map-mounts .frow").count(), 2);
+  assert.equal(await page.locator("#map-mounts .frow").count(), 3);
   await page.click("#map-review");
   assert.match(await page.locator("#map-confirm").innerText(), /作り直します[\s\S]*失われます/);
   await page.click("#map-apply");

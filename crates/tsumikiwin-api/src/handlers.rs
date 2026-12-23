@@ -312,6 +312,7 @@ pub async fn containers_stats(State(state): St, Authed(s): Authed) -> R {
 pub async fn containers_run(State(state): St, Authed(s): Authed, Json(spec): Json<RunBody>) -> R {
     // 置き換える場合も、先に新しい設定を検査する（不正な入力で元のコンテナを失わない）
     let cmd = c::container_run(&spec.spec, spec.create_only)?;
+    crate::secrets::require(&state, &s, &spec.spec.volumes).await?;
     let display = cmd.display();
     if let Some(old) = spec.replace.as_deref() {
         let remove = c::container_action(ContainerAction::Remove, &[old.to_string()], true, false, state.cfg.stop_timeout_sec)?;
@@ -576,13 +577,23 @@ pub async fn images_prune(State(state): St, Authed(s): Authed, body: Option<Json
 // ---------- ボリューム・ネットワーク ----------
 
 pub async fn volumes_list(State(state): St, Authed(s): Authed) -> R {
-    query(&state, &s, c::volume_list(), parse_list::<NamedResource>).await
+    // シークレットの中身のボリュームは「シークレット」の画面で扱う
+    query(&state, &s, c::volume_list(), |t| {
+        parse_list::<NamedResource>(t).map(|v| v.into_iter().filter(|x| c::secret_name(&x.name).is_none()).collect::<Vec<_>>())
+    })
+    .await
 }
 #[derive(Deserialize)]
 pub struct NameBody {
     name: String,
 }
 pub async fn volumes_create(State(state): St, Authed(s): Authed, Json(b): Json<NameBody>) -> R {
+    if c::secret_name(&b.name).is_some() {
+        return Err(ApiError::bad(format!(
+            "{} で始まる名前はシークレット用です。「シークレット」の画面で作成してください",
+            c::SECRET_VOLUME_PREFIX
+        )));
+    }
     mutate(&state, &s, "volume create", &b.name, c::volume_create(&b.name)?).await
 }
 #[derive(Deserialize)]

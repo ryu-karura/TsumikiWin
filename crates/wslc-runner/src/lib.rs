@@ -131,10 +131,13 @@ fn run_blocking<S: Spawner>(sp: &S, id: &Identity, path: &std::path::Path, cmd: 
             return r;
         }
     };
-    if let Some(data) = &cmd.stdin {
+    if let Some(data) = cmd.stdin.clone() {
+        // 相手が読まないと書き込みが止まるため、時間切れと取消が効くように別スレッドで書く
         if let Some(mut w) = child.stdin.take() {
-            let _ = w.write_all(data);
-        } // drop で閉じる
+            std::thread::spawn(move || {
+                let _ = w.write_all(&data);
+            }); // drop で閉じる
+        }
     } else {
         drop(child.stdin.take());
     }
