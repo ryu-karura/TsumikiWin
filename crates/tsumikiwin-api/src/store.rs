@@ -51,7 +51,7 @@ pub struct ScheduleRun {
     /// `running` / `success` / `failure` / `cancelled` / `skipped` / `interrupted`
     pub outcome: String,
     pub message: String,
-    /// コンテナごとの結果（`schedule::Item` の配列）
+    /// 手順ごとの結果（`schedule::Item` の配列）
     pub items: serde_json::Value,
 }
 
@@ -94,6 +94,7 @@ CREATE TABLE IF NOT EXISTS schedule (
 CREATE TABLE IF NOT EXISTS schedule_run (
   id INTEGER PRIMARY KEY AUTOINCREMENT, schedule_id INTEGER NOT NULL, started_at INTEGER NOT NULL, finished_at INTEGER NOT NULL,
   trigger TEXT NOT NULL, outcome TEXT NOT NULL, message TEXT NOT NULL, items TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS schedule_seen (schedule_id INTEGER NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (schedule_id, key));
 CREATE INDEX IF NOT EXISTS schedule_run_schedule ON schedule_run (schedule_id, id DESC);
 -- 前回の終了時に実行中だったもの（結果は分からない）
 UPDATE schedule_run SET outcome = 'interrupted', message = 'TsumikiWin が終了したため、結果を確認できません' WHERE outcome = 'running';
@@ -266,6 +267,7 @@ impl Store {
         let found = tx.execute("DELETE FROM schedule WHERE sid = ?1 AND id = ?2", params![sid, id])? > 0;
         if found {
             tx.execute("DELETE FROM schedule_run WHERE schedule_id = ?1", params![id])?;
+            tx.execute("DELETE FROM schedule_seen WHERE schedule_id = ?1", params![id])?;
         }
         tx.commit()?;
         Ok(found)
@@ -283,6 +285,21 @@ impl Store {
             params![row.id, row.json, row.next_run, next_run],
         )?;
         Ok(n > 0)
+    }
+
+    /// 「変化の確認」で前回見た値（出力のハッシュ）。
+    pub fn schedule_seen(&self, id: i64, key: &str) -> Option<String> {
+        let c = self.db.lock().unwrap();
+        c.query_row("SELECT value FROM schedule_seen WHERE schedule_id = ?1 AND key = ?2", params![id, key], |r| r.get(0)).ok()
+    }
+    /// 実行中に削除されたスケジュールの分は残さない。
+    pub fn set_schedule_seen(&self, id: i64, key: &str, value: &str) -> rusqlite::Result<()> {
+        let c = self.db.lock().unwrap();
+        c.execute(
+            "INSERT OR REPLACE INTO schedule_seen (schedule_id, key, value) SELECT id, ?2, ?3 FROM schedule WHERE id = ?1",
+            params![id, key, value],
+        )?;
+        Ok(())
     }
 
     /// 実行記録を足して ID を返す。古いものは消す。

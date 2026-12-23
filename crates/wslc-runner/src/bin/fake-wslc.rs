@@ -4,7 +4,7 @@
 //! - `hang` を含む引数があれば無期限に待つ
 //! - `utf16` を含む引数があれば UTF-16LE（BOM 付き）で出力する
 //! - コンテナは実行中の `web` と停止中の `db`。状態は持たない（操作しても変わらない）
-//! - `container exec <ID> /bin/sh -c <行>` は行をそのまま出力する。行が `exit <n>` ならその終了コードで終わる
+//! - `container exec <ID> /bin/sh -c <行>` は行をそのまま出力する。行が `exit <n>` ならその終了コードで終わる。`now` なら毎回違う値を出す
 //! - `big` を含む引数があれば大量の出力を続ける
 
 use std::io::{Read, Write};
@@ -100,7 +100,7 @@ fn main() {
             std::process::exit(1);
         }
         ["image", "inspect", .., img] => out(&args, &format!("[{{\"Id\":\"{img}\",\"Config\":{{\"Env\":[\"PATH=/usr/bin\"]}}}}]\n")),
-        ["container", "create", ..] if a.contains(&"bad-image") => {
+        ["container", "create" | "run", ..] if a.contains(&"bad-image") => {
             eprintln!("Error: cannot create container");
             std::process::exit(1);
         }
@@ -118,6 +118,11 @@ fn main() {
             }
         }
         ["container", "exec", _, "/bin/sh", "-c", line] => {
+            if *line == "now" {
+                let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap();
+                out(&args, &format!("{}\n", t.as_nanos()));
+                return;
+            }
             out(&args, &format!("exec: {line}\n"));
             if let Some(code) = line.strip_prefix("exit ").and_then(|n| n.parse().ok()) {
                 std::process::exit(code);

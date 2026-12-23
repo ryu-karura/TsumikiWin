@@ -262,7 +262,14 @@ button.cl-tab { padding:5px 12px; } button.cl-tab:hover, .cl-tab:hover { backgro
 .schedules { display:grid; gap:10px; }
 .sched { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:14px; align-items:center; } .sched.off .sched-main { opacity:.6; }
 .sched-main { min-width:0; overflow-wrap:anywhere; } .sched-title { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
-.sched-cmd { display:block; font:12px/1.6 Consolas,monospace; background:var(--bg); border-radius:6px; padding:3px 8px; margin:4px 0; }
+.sched-steps { margin:4px 0; padding-left:20px; font-size:12px; }
+.sched-edit { width:min(760px,95vw); } .sched-samples { margin:0; }
+.dialog .sched-rows { margin:0; padding:0; list-style:none; display:grid; gap:8px; counter-reset:step; }
+.sched-row { counter-increment:step; border:1px solid var(--line); border-radius:9px; padding:8px 10px; background:var(--bg); }
+.sched-rowhead { display:flex; gap:6px; align-items:center; flex-wrap:wrap; } .sched-rowhead::before { content:counter(step); font-weight:700; color:var(--muted); min-width:16px; }
+.sched-rowhead select { flex:1 1 150px; min-width:0; } .sched-fields { display:grid; grid-template-columns:1fr 1fr; gap:6px 10px; margin-top:6px; }
+.sched-fields label { min-width:0; } .sched-fields input, .sched-fields select { width:100%; } .sched-fields .wide { grid-column:1 / -1; }
+@media (max-width:600px) { .sched-fields { grid-template-columns:1fr; } }
 .sched-act { display:flex; gap:6px; flex-wrap:wrap; justify-content:flex-end; align-items:center; }
 .sched-set { border:1px solid var(--line); border-radius:8px; margin:0; padding:6px 10px; display:flex; flex-wrap:wrap; gap:4px 14px; } .sched-set legend { font-size:12px; color:var(--muted); }
 .sched-history { width:min(900px,95vw); } .sched-history pre.log { width:100%; height:auto; max-height:30vh; margin:0; }

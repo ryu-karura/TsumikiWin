@@ -1,13 +1,14 @@
-//! スケジュール実行：決めた日時に、コンテナの起動・停止・再起動・コンテナ内のコマンドを実行する。
+//! スケジュール実行：決めた日時に、手順（コンテナの起動・停止、コマンド、確認、ボリュームのバックアップ）を順に実行する。
 //!
 //! - 登録はユーザー（SID）ごとに DB に保存する。実行は必ずそのユーザー本人の通常のトークンで行う（呼び出し側が渡す）
 //! - 「次回の予定」も DB に持つ。止まっていた間に過ぎた予定は、設定により 1 回だけ実行するか、見送る
 //! - 同じスケジュールは重ねて実行しない。結果はスケジュールごとに `SCHEDULE_RUN_MAX` 件まで残す
+//! - 手順が失敗したら、後の手順は「必ず」のもの（止めたコンテナの起動など）だけを実行する。取り消したときも同じ
 
 use crate::handlers::{audit, internal};
 use crate::http::{ApiError, Authed};
 use crate::session::Session;
-use crate::store::{ScheduleRow, ScheduleRun};
+use crate::store::{ExportRecord, ScheduleRow, ScheduleRun};
 use crate::{AppState, AuditEvent};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -15,6 +16,7 @@ use axum::Json;
 use chrono::{DateTime, Datelike, Days, Local, Months, NaiveDate, NaiveDateTime, NaiveTime, TimeDelta, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::{Arc, Mutex};
@@ -23,7 +25,7 @@ use tokio::sync::Semaphore;
 use winauth::UserContext;
 use wslc_commands as c;
 use wslc_commands::ContainerAction;
-use wslc_model::{parse_list, ContainerSummary};
+use wslc_model::{parse_list, ContainerSummary, NamedResource};
 use wslc_runner::{CancelToken, CommandResult, Outcome, WslcCommand};
 
 /// 予定からこの秒数を過ぎていたら「過ぎた予定」として扱う。
@@ -31,10 +33,12 @@ const LATE_SEC: i64 = 300;
 const TICK: Duration = Duration::from_secs(10);
 /// 起動直後は自動起動を先に始めさせる。
 const FIRST_TICK: Duration = Duration::from_secs(15);
-/// 1 コンテナあたりに残す出力の文字数（末尾）。
+/// 手順 1 つあたりに残す出力の文字数（末尾）。
 const OUTPUT_LIMIT: usize = 4000;
 const MAX_SCHEDULES: usize = 100;
-const MAX_CONTAINERS: usize = 50;
+const MAX_STEPS: usize = 50;
+/// 「状態の確認」で一覧を取り直す間隔。
+const CONFIRM_INTERVAL: Duration = Duration::from_secs(2);
 
 /// いつ実行するか。時刻はこの PC の現地時刻。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -50,14 +54,68 @@ pub enum When {
     Once { at: String },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// 手順の内容。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "kebab-case")]
+pub enum Op {
+    Start {
+        container: String,
+    },
+    Stop {
+        container: String,
+    },
+    Restart {
+        container: String,
+    },
+    /// コンテナの中で 1 行のコマンドを実行する（`/bin/sh -c` に渡す）
+    Exec {
+        container: String,
+        command: String,
+    },
+    /// 変化の確認：コンテナの中のコマンドの標準出力を、前回成功した実行のときと比べる
+    Check {
+        container: String,
+        command: String,
+    },
+    /// 状態の確認：実行中（`running`）か停止中になるまで、制限時間まで待つ
+    Confirm {
+        container: String,
+        running: bool,
+    },
+    /// ボリュームを `<dir>/<volume>-<日時>.tar` に書き出し、新しい `keep` 個だけ残す（0 は消さない）
+    Backup {
+        volume: String,
+        dir: String,
+        #[serde(default)]
+        keep: u32,
+        /// 補助コンテナのイメージ（空なら既定）
+        #[serde(default)]
+        image: String,
+    },
+}
+
+/// 手順を実行する条件。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum Action {
-    Start,
-    Stop,
-    Restart,
-    /// コンテナの中で `command` を実行する
-    Exec,
+pub enum RunIf {
+    /// ここまでに失敗が無いとき
+    #[default]
+    Ok,
+    /// 失敗が無く、直前の「変化の確認」で変化があったとき
+    Changed,
+    /// 失敗・取消の後でも必ず（後片付け）
+    Always,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Step {
+    #[serde(flatten)]
+    pub op: Op,
+    #[serde(default)]
+    pub run: RunIf,
+    /// 制限時間（分）。起動・停止・再起動は wslc の操作の既定（120 秒）を使う
+    #[serde(default = "default_timeout")]
+    pub timeout_min: u32,
 }
 
 fn default_timeout() -> u32 {
@@ -69,26 +127,20 @@ fn default_timeout() -> u32 {
 pub struct Spec {
     pub name: String,
     pub enabled: bool,
-    pub action: Action,
-    /// 対象のコンテナ名（この順に 1 つずつ実行する）
-    pub containers: Vec<String>,
-    /// `Exec` のコマンド（1 行）。コンテナの `/bin/sh -c` に渡す
-    #[serde(default)]
-    pub command: String,
     pub when: When,
+    /// 上から順に実行する
+    pub steps: Vec<Step>,
     /// 止まっていた間に過ぎた予定を、動ける状態になったときに 1 回だけ実行する
     #[serde(default)]
     pub catch_up: bool,
-    /// `Exec` の制限時間（分、コンテナごと）
-    #[serde(default = "default_timeout")]
-    pub timeout_min: u32,
 }
 
-/// コンテナ 1 つの結果。
+/// 手順 1 つの結果。
 #[derive(Debug, Clone, Serialize)]
 struct Item {
     name: String,
-    ok: bool,
+    /// `ok` / `failed` / `skipped`
+    state: &'static str,
     exit_code: Option<u32>,
     message: String,
     output: String,
@@ -150,6 +202,78 @@ impl When {
     }
 }
 
+impl Op {
+    /// 値を整えて検査する。引数インジェクション（`-` 始まり）・空や改行入りのコマンドは、ここで拒否する。
+    fn check(&mut self) -> Result<(), String> {
+        match self {
+            Op::Exec { command, .. } | Op::Check { command, .. } => {
+                *command = command.trim().to_string();
+                if command.chars().count() > 4000 {
+                    return Err("コマンドは 4000 文字までです".into());
+                }
+            }
+            Op::Backup { volume, dir, keep, image } => {
+                for v in [volume, dir, image] {
+                    *v = v.trim().to_string();
+                }
+                if *keep > 1000 {
+                    return Err("残す世代は 1000 個までです".into());
+                }
+            }
+            _ => {}
+        }
+        self.command(0).map(|_| ()).map_err(|e| e.to_string())
+    }
+
+    /// 実行する `wslc`（「状態の確認」は一覧）。バックアップは書き出すファイルのパスも返す。
+    fn command(&self, stop_timeout: u32) -> Result<(WslcCommand, Option<String>), c::CommandError> {
+        let act = |a, n: &str| c::container_action(a, &[n.to_string()], false, false, stop_timeout);
+        let cmd = match self {
+            Op::Start { container } => act(ContainerAction::Start, container)?,
+            Op::Stop { container } => act(ContainerAction::Stop, container)?,
+            Op::Restart { container } => act(ContainerAction::Restart, container)?,
+            Op::Exec { container, command } | Op::Check { container, command } => c::container_exec_line(container, command)?,
+            Op::Confirm { container, .. } => {
+                c::check_ref("コンテナ ID", container)?;
+                c::container_list(true)
+            }
+            Op::Backup { volume, dir, keep, image } => {
+                let image = if image.is_empty() { c::HELPER_IMAGE } else { image };
+                let stamp = Local::now().format("%Y%m%d-%H%M%S").to_string();
+                let (cmd, path) = c::volume_backup(volume, dir, &stamp, *keep, image)?;
+                return Ok((cmd, Some(path)));
+            }
+        };
+        Ok((cmd, None))
+    }
+
+    /// 対象のコンテナ。バックアップは無い。
+    fn container(&self) -> Option<&str> {
+        match self {
+            Op::Start { container }
+            | Op::Stop { container }
+            | Op::Restart { container }
+            | Op::Exec { container, .. }
+            | Op::Check { container, .. }
+            | Op::Confirm { container, .. } => Some(container),
+            Op::Backup { .. } => None,
+        }
+    }
+
+    /// 記録に出す名前。
+    fn label(&self) -> String {
+        match self {
+            Op::Start { container } => format!("起動：{container}"),
+            Op::Stop { container } => format!("停止：{container}"),
+            Op::Restart { container } => format!("再起動：{container}"),
+            Op::Exec { container, .. } => format!("コマンド：{container}"),
+            Op::Check { container, .. } => format!("変化の確認：{container}"),
+            Op::Confirm { container, running } => format!("{}の確認：{container}", if *running { "起動" } else { "停止" }),
+            Op::Backup { volume, .. } => format!("バックアップ：{volume}"),
+        }
+    }
+}
+
 impl Spec {
     /// 保存できる形に整える。
     fn checked(mut self) -> Result<Self, ApiError> {
@@ -157,38 +281,23 @@ impl Spec {
         if self.name.is_empty() || self.name.chars().count() > 64 || self.name.chars().any(char::is_control) {
             return Err(ApiError::bad("名前は 1〜64 文字で指定してください"));
         }
-        let mut seen = std::collections::HashSet::new();
-        self.containers.retain(|n| seen.insert(n.clone()));
-        if self.containers.is_empty() || self.containers.len() > MAX_CONTAINERS {
-            return Err(ApiError::bad(format!("対象のコンテナを 1〜{MAX_CONTAINERS} 件選んでください")));
+        if self.steps.is_empty() || self.steps.len() > MAX_STEPS {
+            return Err(ApiError::bad(format!("手順を 1〜{MAX_STEPS} 件追加してください")));
         }
-        self.command = if self.action == Action::Exec { self.command.trim().to_string() } else { String::new() };
-        if self.command.chars().count() > 4000 {
-            return Err(ApiError::bad("コマンドは 4000 文字までです"));
-        }
-        if !(1..=1440).contains(&self.timeout_min) {
-            return Err(ApiError::bad("制限時間は 1〜1440 分で指定してください"));
+        let mut checked = false;
+        for (i, step) in self.steps.iter_mut().enumerate() {
+            let bad = |m: String| ApiError::bad(format!("手順 {}：{m}", i + 1));
+            step.op.check().map_err(bad)?;
+            if !(1..=1440).contains(&step.timeout_min) {
+                return Err(bad("制限時間は 1〜1440 分で指定してください".into()));
+            }
+            if step.run == RunIf::Changed && !checked {
+                return Err(bad("「変化があったとき」を使うには、前に「変化の確認」の手順が要ります".into()));
+            }
+            checked |= matches!(step.op, Op::Check { .. });
         }
         self.when.validate().map_err(ApiError::bad)?;
-        // 引数インジェクション（`-` 始まり）・空や改行入りのコマンドは、ここで拒否する
-        for n in &self.containers {
-            self.build(n, 0)?;
-        }
         Ok(self)
-    }
-
-    fn build(&self, container: &str, stop_timeout: u32) -> Result<WslcCommand, c::CommandError> {
-        let act = |a| c::container_action(a, &[container.to_string()], false, false, stop_timeout);
-        match self.action {
-            Action::Start => act(ContainerAction::Start),
-            Action::Stop => act(ContainerAction::Stop),
-            Action::Restart => act(ContainerAction::Restart),
-            Action::Exec => {
-                let mut cmd = c::container_exec_line(container, &self.command)?;
-                cmd.timeout = Some(Duration::from_secs(u64::from(self.timeout_min) * 60));
-                Ok(cmd)
-            }
-        }
     }
 
     /// 登録・変更したときの次回の予定。
@@ -282,7 +391,14 @@ where
 pub fn tick(state: &Arc<AppState>, user: &Arc<UserContext>, now: i64) {
     for row in state.store.schedules(&user.sid) {
         let Some(due) = row.next_run.filter(|t| *t <= now) else { continue };
-        let Ok(spec) = serde_json::from_str::<Spec>(&row.json) else { continue };
+        let spec = match serde_json::from_str::<Spec>(&row.json) {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::warn!("スケジュール {} の内容を読めないため、予定を止めます: {e}", row.id);
+                let _ = state.store.claim_schedule(&row, None);
+                continue;
+            }
+        };
         let late = now - due > LATE_SEC;
         // 起動直後の埋め合わせは、自動起動（対象のコンテナを起動中かもしれない）が終わるのを待つ
         if late && spec.catch_up && state.autostart.is_running(&user.sid) {
@@ -342,25 +458,64 @@ async fn run(state: &Arc<AppState>, user: &UserContext, id: i64, spec: &Spec, tr
         ScheduleRun { started_at: now(), finished_at: 0, trigger, outcome: "running".into(), message: String::new(), items: json!([]) };
     let run_id = state.store.add_schedule_run(id, &rec).inspect_err(|e| tracing::warn!("スケジュールの記録を保存できません: {e}")).ok();
 
-    // 現在の状態（取れなければ、そのまま実行を試す）
-    let r = run_logged(state, user, c::container_list(true), cancel).await;
-    let known: Option<Vec<ContainerSummary>> = if r.outcome.is_ok() { parse_list(&r.stdout).ok() } else { None };
-    let mut items = vec![];
-    for name in &spec.containers {
-        if cancel.is_cancelled() {
-            break;
+    let save = |rec: &ScheduleRun| {
+        if let Some(Err(e)) = run_id.map(|i| state.store.finish_schedule_run(i, rec)) {
+            tracing::warn!("スケジュールの記録を保存できません: {e}");
         }
-        items.push(run_one(state, user, spec, name, known.as_deref(), cancel).await);
+    };
+    let total = spec.steps.len();
+    let mut items: Vec<Item> = Vec::with_capacity(total);
+    let mut failed = None::<String>; // 最初に失敗した手順
+    let mut changed = false; // 直前の「変化の確認」の結果
+    let mut seen = vec![];
+    for (i, step) in spec.steps.iter().enumerate() {
+        rec.message = format!("手順 {} / {total} を実行中", i + 1);
+        rec.items = json!(items);
+        save(&rec);
+        let label = step.op.label();
+        let skip = match step.run {
+            RunIf::Always => None,
+            _ if cancel.is_cancelled() => Some("取り消したため、実行していません"),
+            _ if failed.is_some() => Some("前の手順が失敗したため、実行していません"),
+            RunIf::Changed if !changed => Some("変化が無いため、実行していません"),
+            _ => None,
+        };
+        if let Some(m) = skip {
+            items.push(Item { name: label, state: "skipped", exit_code: None, message: m.into(), output: String::new() });
+            continue;
+        }
+        // 後片付けは、取り消した後でも最後まで行う
+        let token = if step.run == RunIf::Always { CancelToken::new() } else { cancel.clone() };
+        let ctx = Ctx { state, user, id, cancel: &token };
+        let done = run_step(&ctx, step).await;
+        if let Some((key, value, diff)) = done.seen {
+            changed = diff;
+            seen.push((key, value));
+        }
+        if !done.ok && failed.is_none() {
+            failed = Some(format!("手順 {}「{label}」で失敗しました", i + 1));
+        }
+        let state = if done.ok { "ok" } else { "failed" };
+        items.push(Item { name: label, state, exit_code: done.exit_code, message: done.message, output: done.output });
     }
 
-    let failed = items.iter().filter(|i| !i.ok).count();
     let (outcome, message) = if cancel.is_cancelled() {
         ("cancelled", "取り消しました".to_string())
-    } else if failed > 0 {
-        ("failure", format!("{} 件中 {failed} 件失敗しました", items.len()))
+    } else if let Some(m) = failed {
+        ("failure", m)
     } else {
-        ("success", format!("{} 件成功しました", items.len()))
+        let n = items.iter().filter(|i| i.state == "skipped").count();
+        let note = if n > 0 { format!("（{n} 件は変化が無いため省略）") } else { String::new() };
+        ("success", format!("{} 件の手順が終わりました{note}", total - n))
     };
+    // 見た値は、最後まで成功したときだけ覚える。途中で失敗したら、次回も「変化あり」としてやり直す
+    if outcome == "success" {
+        for (key, value) in &seen {
+            if let Err(e) = state.store.set_schedule_seen(id, key, value) {
+                tracing::warn!("変化の確認の結果を保存できません: {e}");
+            }
+        }
+    }
     state.audit.record(AuditEvent {
         event_id: 1100,
         user: user.account.clone(),
@@ -372,35 +527,34 @@ async fn run(state: &Arc<AppState>, user: &UserContext, id: i64, spec: &Spec, tr
     rec.outcome = outcome.into();
     rec.message = message;
     rec.items = json!(items);
-    if let Some(Err(e)) = run_id.map(|i| state.store.finish_schedule_run(i, &rec)) {
-        tracing::warn!("スケジュールの記録を保存できません: {e}");
+    save(&rec);
+}
+
+struct Ctx<'a> {
+    state: &'a AppState,
+    user: &'a UserContext,
+    /// スケジュールの ID
+    id: i64,
+    cancel: &'a CancelToken,
+}
+
+struct Done {
+    ok: bool,
+    exit_code: Option<u32>,
+    message: String,
+    output: String,
+    /// 「変化の確認」の（キー、今回の値、変化したか）
+    seen: Option<(String, String, bool)>,
+}
+
+impl Done {
+    fn of(ok: bool, message: impl Into<String>) -> Self {
+        Done { ok, exit_code: None, message: message.into(), output: String::new(), seen: None }
     }
 }
 
-async fn run_one(
-    state: &AppState,
-    user: &UserContext,
-    spec: &Spec,
-    name: &str,
-    known: Option<&[ContainerSummary]>,
-    cancel: &CancelToken,
-) -> Item {
-    let done = |ok: bool, message: &str| Item { name: name.into(), ok, exit_code: None, message: message.into(), output: String::new() };
-    if let Some(list) = known {
-        match (spec.action, list.iter().find(|x| x.names.split(',').any(|n| n.trim() == name)).map(|x| x.is_running())) {
-            (_, None) => return done(false, "コンテナが見つかりません。削除されたか名前が変わっています"),
-            (Action::Start, Some(true)) => return done(true, "起動済み"),
-            (Action::Stop, Some(false)) => return done(true, "停止済み"),
-            (Action::Exec, Some(false)) => return done(false, "コンテナが停止中のため、コマンドを実行できません"),
-            _ => {}
-        }
-    }
-    let cmd = match spec.build(name, state.cfg.stop_timeout_sec) {
-        Ok(cmd) => cmd,
-        Err(e) => return done(false, &e.to_string()),
-    };
-    let r = run_logged(state, user, cmd, cancel).await;
-    let message = match &r.outcome {
+fn outcome_message(r: &CommandResult) -> String {
+    match &r.outcome {
         Outcome::Success => "成功".to_string(),
         Outcome::Timeout => "制限時間を超えたため中断しました".into(),
         Outcome::Cancelled => "取り消しました".into(),
@@ -409,23 +563,118 @@ async fn run_one(
             Some(code) => format!("失敗しました（終了コード {code}）"),
             None => "失敗しました".into(),
         },
-    };
-    Item {
-        name: name.into(),
-        ok: r.outcome.is_ok(),
-        exit_code: r.exit_code,
-        message,
-        output: tail(&crate::console::join_output(&r.stdout, &r.stderr)),
     }
 }
 
+/// コンテナが実行中か。`Err` は一覧を取れないとき、`Ok(None)` は無いとき。
+async fn is_running(x: &Ctx<'_>, name: &str) -> Result<Option<bool>, String> {
+    let r = run_logged(x, c::container_list(true)).await;
+    if !r.outcome.is_ok() {
+        return Err(format!("コンテナの一覧を取得できません：{}", outcome_message(&r)));
+    }
+    let list = parse_list::<ContainerSummary>(&r.stdout).map_err(|e| format!("コンテナの一覧を読み取れません：{e}"))?;
+    Ok(list.iter().find(|x| x.names.split(',').any(|n| n.trim() == name)).map(|x| x.is_running()))
+}
+
+async fn run_step(x: &Ctx<'_>, step: &Step) -> Done {
+    const MISSING: &str = "コンテナが見つかりません。削除されたか名前が変わっています";
+    let timeout = Duration::from_secs(u64::from(step.timeout_min) * 60);
+    if let Op::Confirm { container, running } = &step.op {
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            let now = is_running(x, container).await;
+            match &now {
+                Ok(None) => return Done::of(false, MISSING),
+                Ok(Some(r)) if r == running => return Done::of(true, if *running { "起動しています" } else { "停止しています" }),
+                _ => {}
+            }
+            if x.cancel.is_cancelled() {
+                return Done::of(false, "取り消しました");
+            }
+            if tokio::time::Instant::now() + CONFIRM_INTERVAL > deadline {
+                return Done::of(
+                    false,
+                    now.err().unwrap_or_else(|| format!("制限時間までに{}しませんでした", if *running { "起動" } else { "停止" })),
+                );
+            }
+            tokio::time::sleep(CONFIRM_INTERVAL).await;
+        }
+    }
+    // 状態が取れなければ、そのまま実行を試す
+    if let Some(name) = step.op.container() {
+        match (&step.op, is_running(x, name).await) {
+            (_, Ok(None)) => return Done::of(false, MISSING),
+            (Op::Start { .. }, Ok(Some(true))) => return Done::of(true, "起動済み"),
+            (Op::Stop { .. }, Ok(Some(false))) => return Done::of(true, "停止済み"),
+            (Op::Exec { .. } | Op::Check { .. }, Ok(Some(false))) => {
+                return Done::of(false, "コンテナが停止中のため、コマンドを実行できません");
+            }
+            _ => {}
+        }
+    }
+    // 無いボリュームを指定すると空のボリュームが作られ、空のバックアップが「成功」してしまうため、先に確かめる
+    if let Op::Backup { volume, .. } = &step.op {
+        let r = run_logged(x, c::volume_list()).await;
+        if !r.outcome.is_ok() {
+            return Done::of(false, format!("ボリュームの一覧を取得できません：{}", outcome_message(&r)));
+        }
+        if !parse_list::<NamedResource>(&r.stdout).is_ok_and(|v| v.iter().any(|n| n.name == *volume)) {
+            return Done::of(false, "ボリュームが見つかりません");
+        }
+    }
+    let (mut cmd, file) = match step.op.command(x.state.cfg.stop_timeout_sec) {
+        Ok(v) => v,
+        Err(e) => return Done::of(false, e.to_string()),
+    };
+    if matches!(step.op, Op::Exec { .. } | Op::Check { .. } | Op::Backup { .. }) {
+        cmd.timeout = Some(timeout);
+    }
+    let r = run_logged(x, cmd).await;
+    let mut done = Done {
+        ok: r.outcome.is_ok(),
+        exit_code: r.exit_code,
+        message: outcome_message(&r),
+        output: tail(&crate::console::join_output(&r.stdout, &r.stderr)),
+        seen: None,
+    };
+    if !done.ok {
+        return done;
+    }
+    match (&step.op, file) {
+        (Op::Check { container, command }, _) => {
+            let key = format!("{container}\n{command}");
+            let value: String = Sha256::digest(r.stdout.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+            let before = x.state.store.schedule_seen(x.id, &key);
+            done.message = match &before {
+                None => "初回のため、変化ありとして扱います",
+                Some(v) if *v == value => "変化はありません",
+                Some(_) => "変化がありました",
+            }
+            .into();
+            let diff = before.as_ref() != Some(&value);
+            done.seen = Some((key, value, diff));
+        }
+        (Op::Backup { volume, .. }, Some(path)) => {
+            done.message = format!("{path} に書き出しました");
+            // インポートの候補に出す
+            let rec = ExportRecord { path, target: volume.clone(), created_at: Utc::now().timestamp_millis() };
+            if let Err(e) = x.state.store.add_export(&x.user.sid, "volume", &rec) {
+                tracing::warn!("エクスポート先の履歴を保存できません: {e}");
+            }
+        }
+        _ => {}
+    }
+    done
+}
+
 /// 実行して、そのユーザーの画面下のコンソールにも記録する（通常の権限だけ）。
-async fn run_logged(state: &AppState, user: &UserContext, cmd: WslcCommand, cancel: &CancelToken) -> CommandResult {
+async fn run_logged(x: &Ctx<'_>, cmd: WslcCommand) -> CommandResult {
+    let Ctx { state, user, cancel, .. } = x;
     let limiter = state.schedule.limiter(&user.sid, || state.exec.new_limiter());
     let _p = limiter.acquire().await; // 閉じることはない
     let key = crate::console::key(&user.sid, false);
     let seq = state.console.begin(&key, "schedule", &cmd);
-    let r = state.exec.run(&user.identity, cmd, cancel.clone()).await;
+    let r = state.exec.run(&user.identity, cmd, CancelToken::clone(cancel)).await;
     state.console.finish_result(&key, seq, &r);
     r
 }

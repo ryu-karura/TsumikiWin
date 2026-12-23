@@ -1,4 +1,4 @@
-//! スケジュール：決めた日時に、コンテナの起動・停止・再起動・コンテナ内のコマンドを実行する設定と結果。
+//! スケジュール：決めた日時に順に実行する手順（コンテナの操作、コマンド、確認、バックアップ）の設定と結果。
 
 use crate::api::call;
 use crate::pages::{confirm, container_name, every, fmt_unix, notify, Notice, NoticeBar};
@@ -8,10 +8,118 @@ use serde_json::{json, Value};
 use std::time::Duration;
 
 const WEEKDAYS: [&str; 7] = ["日", "月", "火", "水", "木", "金", "土"];
-const ACTIONS: [(&str, &str); 4] = [("start", "起動"), ("stop", "停止"), ("restart", "再起動"), ("exec", "コマンド実行")];
+/// 手順の種類（値、名前）。
+const OPS: [(&str, &str); 7] = [
+    ("start", "コンテナを起動"),
+    ("stop", "コンテナを停止"),
+    ("restart", "コンテナを再起動"),
+    ("confirm", "状態を確認（なるまで待つ）"),
+    ("exec", "コマンドを実行"),
+    ("check", "変化を確認"),
+    ("backup", "ボリュームをバックアップ"),
+];
 
-fn action_label(a: &str) -> &'static str {
-    ACTIONS.iter().find(|x| x.0 == a).map(|x| x.1).unwrap_or("—")
+/// 手順の短い説明（一覧）。
+fn step_label(s: &Value) -> String {
+    let t = |k: &str| s[k].as_str().unwrap_or("").to_string();
+    let c = t("container");
+    let body = match s["op"].as_str().unwrap_or("") {
+        "start" => format!("{c} を起動"),
+        "stop" => format!("{c} を停止"),
+        "restart" => format!("{c} を再起動"),
+        "confirm" => format!("{c} の{}を確認", if s["running"] == true { "起動" } else { "停止" }),
+        "exec" => format!("{c} で {}", t("command")),
+        "check" => format!("{c} の変化を確認：{}", t("command")),
+        "backup" => format!("{} を {} へバックアップ", t("volume"), t("dir")),
+        _ => String::new(),
+    };
+    match s["run"].as_str().unwrap_or("ok") {
+        "changed" => format!("変化があれば、{body}"),
+        "always" => format!("必ず、{body}"),
+        _ => body,
+    }
+}
+
+/// 編集中の手順 1 つ。入力の途中の値を、種類を切り替えても失わないように文字列で持つ。
+#[derive(Clone, Copy)]
+struct Row {
+    key: u32,
+    op: RwSignal<String>,
+    container: RwSignal<String>,
+    command: RwSignal<String>,
+    state: RwSignal<String>,
+    volume: RwSignal<String>,
+    dir: RwSignal<String>,
+    keep: RwSignal<String>,
+    image: RwSignal<String>,
+    run: RwSignal<String>,
+    timeout: RwSignal<String>,
+}
+
+impl Row {
+    fn new(key: u32, s: &Value) -> Self {
+        let t = |k: &str, d: &str| RwSignal::new(s[k].as_str().unwrap_or(d).to_string());
+        let n = |k: &str, d: u64| RwSignal::new(s[k].as_u64().unwrap_or(d).to_string());
+        Row {
+            key,
+            op: t("op", "start"),
+            container: t("container", ""),
+            command: t("command", ""),
+            state: RwSignal::new(if s["running"] == true { "running" } else { "stopped" }.into()),
+            volume: t("volume", ""),
+            dir: t("dir", ""),
+            keep: n("keep", 0),
+            image: t("image", ""),
+            run: t("run", "ok"),
+            timeout: n("timeout_min", 60),
+        }
+    }
+    fn to_json(self) -> Value {
+        let t = |s: RwSignal<String>| s.get_untracked().trim().to_string();
+        let op = t(self.op);
+        let mut v = json!({ "op": op, "run": t(self.run), "timeout_min": num(self.timeout) });
+        match op.as_str() {
+            "backup" => {
+                v["volume"] = json!(t(self.volume));
+                v["dir"] = json!(t(self.dir));
+                v["keep"] = json!(num(self.keep));
+                v["image"] = json!(t(self.image));
+            }
+            _ => v["container"] = json!(t(self.container)),
+        }
+        match op.as_str() {
+            "exec" | "check" => v["command"] = json!(t(self.command)),
+            "confirm" => v["running"] = json!(t(self.state) == "running"),
+            _ => {}
+        }
+        v
+    }
+}
+
+fn num(s: RwSignal<String>) -> u32 {
+    s.get_untracked().trim().parse().unwrap_or(0)
+}
+
+/// 見本の手順。コンテナ・ボリューム・フォルダは利用者が入れる。
+fn sample(kind: &str) -> (&'static str, Vec<Value>) {
+    match kind {
+        "backup" => (
+            "データベースのバックアップ",
+            vec![
+                json!({ "op": "stop" }),
+                json!({ "op": "confirm", "running": false, "timeout_min": 2 }),
+                json!({ "op": "backup", "keep": 7 }),
+                json!({ "op": "start", "run": "always" }),
+            ],
+        ),
+        _ => (
+            "証明書の更新を反映",
+            vec![
+                json!({ "op": "check", "command": "cat /etc/letsencrypt/live/*/fullchain.pem", "timeout_min": 1 }),
+                json!({ "op": "exec", "command": "nginx -t && nginx -s reload", "run": "changed", "timeout_min": 1 }),
+            ],
+        ),
+    }
 }
 
 fn outcome_label(o: &str) -> &'static str {
@@ -24,10 +132,6 @@ fn outcome_label(o: &str) -> &'static str {
         "interrupted" => "中断",
         _ => "—",
     }
-}
-
-fn strings(v: &Value) -> Vec<String> {
-    v.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default()
 }
 
 /// 実行の間隔の説明。
@@ -91,11 +195,11 @@ pub fn Schedule() -> impl IntoView {
     let items = move || data.with(|d| d["items"].as_array().cloned().unwrap_or_default());
     let when = move || data.with(|d| d["when"].as_str().map(String::from));
     let blank = || {
-        json!({ "name": "", "enabled": true, "action": "start", "containers": [], "command": "", "catch_up": false, "timeout_min": 60,
+        json!({ "name": "", "enabled": true, "steps": [{ "op": "start" }], "catch_up": false,
                 "when": { "kind": "weekly", "days": [0, 1, 2, 3, 4, 5, 6], "time": "09:00" } })
     };
     view! {
-        <div class="heading"><div><h1>"スケジュール"</h1><p>"決めた日時に、コンテナの起動・停止・再起動や、コンテナ内のコマンドを実行します"</p></div>
+        <div class="heading"><div><h1>"スケジュール"</h1><p>"決めた日時に、コンテナの操作・コマンド・バックアップなどの手順を順に実行します"</p></div>
             <button class="primary" id="schedule-add" disabled=move || !available() on:click=move |_| editing.set(Some((None, blank())))>"+ スケジュール追加"</button>
         </div>
         <NoticeBar n=notice />
@@ -132,11 +236,10 @@ pub fn Schedule() -> impl IntoView {
                             <section class="panel sched" class:off=!enabled data-name=name.clone()>
                                 <div class="sched-main">
                                     <div class="sched-title"><b>{name.clone()}</b>
-                                        <span class="badge">{action_label(spec["action"].as_str().unwrap_or(""))}</span>
                                         {running.then(|| view! { <span class="badge run">"実行中"</span> })}
                                     </div>
-                                    <div class="sm">{when_label(&spec["when"])}" ／ 対象："{strings(&spec["containers"]).join("、")}</div>
-                                    {(spec["action"] == "exec").then(|| view! { <code class="sched-cmd">{spec["command"].as_str().unwrap_or("").to_string()}</code> })}
+                                    <div class="sm">{when_label(&spec["when"])}</div>
+                                    <ol class="sched-steps">{spec["steps"].as_array().cloned().unwrap_or_default().iter().map(|s| view! { <li>{step_label(s)}</li> }).collect_view()}</ol>
                                     <div class="muted sm">{format!("次回：{next}")}
                                         {(!last.is_null()).then(|| view! { " ／ 前回："{fmt_unix(last["started_at"].as_u64().unwrap_or(0))}" "
                                             <span class="badge" class:run=outcome == "success" class:warn=bad>{outcome_label(&outcome)}</span>" "{last["message"].as_str().unwrap_or("").to_string()} })}
@@ -176,11 +279,14 @@ fn EditDialog(id: Option<i64>, spec: Value, on_close: impl Fn(bool) + 'static + 
     let text = |v: &Value, d: &str| v.as_str().unwrap_or(d).to_string();
     let w = spec["when"].clone();
     let name = RwSignal::new(text(&spec["name"], ""));
-    let action = RwSignal::new(text(&spec["action"], "start"));
-    let command = RwSignal::new(text(&spec["command"], ""));
-    let selected = RwSignal::new(strings(&spec["containers"]));
+    let next_key = StoredValue::new(0u32);
+    let make = move |s: &Value| {
+        let k = next_key.get_value();
+        next_key.set_value(k + 1);
+        Row::new(k, s)
+    };
+    let rows = RwSignal::new(spec["steps"].as_array().map(|a| a.iter().map(make).collect::<Vec<_>>()).unwrap_or_default());
     let catch_up = RwSignal::new(spec["catch_up"] == true);
-    let timeout = RwSignal::new(spec["timeout_min"].as_u64().unwrap_or(60).to_string());
     let kind = RwSignal::new(text(&w["kind"], "weekly"));
     let days = RwSignal::new(
         w["days"].as_array().map(|a| a.iter().filter_map(Value::as_u64).collect::<Vec<_>>()).unwrap_or_else(|| (0..7).collect()),
@@ -192,24 +298,37 @@ fn EditDialog(id: Option<i64>, spec: Value, on_close: impl Fn(bool) + 'static + 
     let enabled = spec["enabled"] == true;
     let error = RwSignal::new(String::new());
     let busy = RwSignal::new(false);
-    // 選べるコンテナ。今は無いものも、選んであれば残す
-    let known = RwSignal::new(Vec::<String>::new());
+    // 入力の候補（今は無い名前も入力できる）
+    let containers = RwSignal::new(Vec::<String>::new());
+    let volumes = RwSignal::new(Vec::<String>::new());
     spawn_local(async move {
         let r = call("GET", "/containers?all=true", None).await;
         if r.status == 200 {
-            known.set(r.body.as_array().map(|a| a.iter().map(container_name).filter(|n| !n.is_empty()).collect()).unwrap_or_default());
-        } else {
-            error.set(r.message());
+            containers.set(r.body.as_array().map(|a| a.iter().map(container_name).filter(|n| !n.is_empty()).collect()).unwrap_or_default());
+        }
+        let r = call("GET", "/volumes", None).await;
+        if r.status == 200 {
+            volumes.set(
+                r.body.as_array().map(|a| a.iter().filter_map(|v| v["Name"].as_str().map(String::from)).collect()).unwrap_or_default(),
+            );
         }
     });
-    let choices = Memo::new(move |_| {
-        let mut v = known.get();
-        v.sort();
-        let gone: Vec<String> = selected.get().into_iter().filter(|n| !v.contains(n)).collect();
-        v.extend(gone);
-        v
-    });
-    let num = |s: RwSignal<String>| s.get_untracked().trim().parse::<u32>().unwrap_or(0);
+    let shift = move |key: u32, delta: isize| {
+        rows.update(|v| {
+            let Some(i) = v.iter().position(|r| r.key == key) else { return };
+            let j = i as isize + delta;
+            if j >= 0 && (j as usize) < v.len() {
+                v.swap(i, j as usize);
+            }
+        })
+    };
+    let use_sample = move |kind: &'static str| {
+        let (title, steps) = sample(kind);
+        if name.with_untracked(|n| n.trim().is_empty()) {
+            name.set(title.into());
+        }
+        rows.set(steps.iter().map(make).collect());
+    };
     let save = move || {
         let when = match kind.get_untracked().as_str() {
             "interval" => json!({ "kind": "interval", "minutes": num(minutes) }),
@@ -217,8 +336,9 @@ fn EditDialog(id: Option<i64>, spec: Value, on_close: impl Fn(bool) + 'static + 
             "once" => json!({ "kind": "once", "at": at.get_untracked() }),
             _ => json!({ "kind": "weekly", "days": days.get_untracked(), "time": time.get_untracked() }),
         };
-        let body = json!({ "name": name.get_untracked(), "enabled": enabled, "action": action.get_untracked(), "containers": selected.get_untracked(),
-            "command": command.get_untracked(), "when": when, "catch_up": catch_up.get_untracked(), "timeout_min": num(timeout) });
+        let steps: Vec<Value> = rows.get_untracked().into_iter().map(Row::to_json).collect();
+        let body =
+            json!({ "name": name.get_untracked(), "enabled": enabled, "steps": steps, "when": when, "catch_up": catch_up.get_untracked() });
         busy.set(true);
         spawn_local(async move {
             let r = match id {
@@ -235,28 +355,25 @@ fn EditDialog(id: Option<i64>, spec: Value, on_close: impl Fn(bool) + 'static + 
     };
     let is = move |k: &'static str| kind.get() == k;
     view! {
-        <div class="dialog-bg"><form class="dialog" role="dialog" aria-labelledby="sched-title" on:submit=move |e| { e.prevent_default(); save(); }>
+        <div class="dialog-bg"><form class="dialog sched-edit" role="dialog" aria-labelledby="sched-title" on:submit=move |e| { e.prevent_default(); save(); }>
             <h2 id="sched-title">{if id.is_some() { "スケジュールの編集" } else { "スケジュールの追加" }}</h2>
             <label>"名前"<input id="sched-name" maxlength="64" placeholder="例：夜間バックアップ" prop:value=move || name.get() on:input=move |e| name.set(event_target_value(&e)) /></label>
-            <label>"内容"<select id="sched-action" prop:value=move || action.get() on:change=move |e| action.set(event_target_value(&e))>
-                {ACTIONS.iter().map(|&(v, l)| view! { <option value=v selected=move || action.get() == v>{l}</option> }).collect_view()}
-            </select></label>
-            <Show when=move || action.get() == "exec">
-                <label>"コマンド（コンテナの中の /bin/sh で実行する 1 行）"<input id="sched-command" placeholder="例：pg_dump -U app app > /backup/app.sql" prop:value=move || command.get() on:input=move |e| command.set(event_target_value(&e)) /></label>
-                <p class="fine">"コマンドと出力はそのまま記録に残ります。パスワードなどを書かないでください。停止中のコンテナと /bin/sh の無いコンテナでは失敗します。"</p>
-                <label>"制限時間（分、コンテナごと）"<input type="number" min="1" max="1440" prop:value=move || timeout.get() on:input=move |e| timeout.set(event_target_value(&e)) /></label>
+            <Show when=move || id.is_none()>
+                <div class="bar sched-samples"><span class="muted sm">"見本から始める："</span>
+                    <button type="button" id="sample-backup" on:click=move |_| use_sample("backup")>"DB を止めてバックアップ"</button>
+                    <button type="button" id="sample-cert" on:click=move |_| use_sample("cert")>"証明書が変わったらリロード"</button>
+                </div>
             </Show>
-            <fieldset class="sched-set" id="sched-containers"><legend>"対象のコンテナ（選んだ順に 1 つずつ実行）"</legend>
-                <For each=move || choices.get() key=|n| n.clone() let(n)>
-                    {
-                        let (n1, n2, n3) = (n.clone(), n.clone(), n.clone());
-                        view! { <label class="check"><input type="checkbox" prop:checked=move || selected.with(|s| s.contains(&n1))
-                            on:change=move |e| { let on = event_target_checked(&e); selected.update(|s| { s.retain(|x| x != &n2); if on { s.push(n2.clone()); } }) } />
-                            {n.clone()}{move || selected.with(|s| s.iter().position(|x| x == &n3)).map(|i| format!("（{}）", i + 1))}</label> }
-                    }
+            <datalist id="sched-dl-containers">{move || containers.get().into_iter().map(|n| view! { <option value=n></option> }).collect_view()}</datalist>
+            <datalist id="sched-dl-volumes">{move || volumes.get().into_iter().map(|n| view! { <option value=n></option> }).collect_view()}</datalist>
+            <h3>"手順（上から順に実行）"</h3>
+            <ol class="sched-rows" id="sched-rows">
+                <For each=move || rows.get() key=|r| r.key let(r)>
+                    <StepEditor row=r on_shift=move |d| shift(r.key, d) on_remove=move || rows.update(|v| v.retain(|x| x.key != r.key)) />
                 </For>
-                <Show when=move || choices.get().is_empty()><span class="muted sm">"コンテナがありません。"</span></Show>
-            </fieldset>
+            </ol>
+            <div class="bar"><button type="button" id="step-add" on:click=move |_| { let r = make(&json!({ "op": "start" })); rows.update(|v| v.push(r)); }>"+ 手順を追加"</button></div>
+            <p class="fine">"手順が失敗すると、後の手順は「必ず」のものだけを実行します。止めたコンテナを起動する手順は「必ず」にしてください。コマンドと出力はそのまま記録に残るため、パスワードなどを書かないでください。"</p>
             <label>"実行する時期"<select id="sched-kind" on:change=move |e| kind.set(event_target_value(&e))>
                 {[("weekly", "曜日と時刻"), ("monthly", "毎月"), ("interval", "一定間隔"), ("once", "1 回だけ")].into_iter()
                     .map(|(v, l)| view! { <option value=v selected=move || kind.get() == v>{l}</option> }).collect_view()}
@@ -291,6 +408,57 @@ fn EditDialog(id: Option<i64>, spec: Value, on_close: impl Fn(bool) + 'static + 
     }
 }
 
+/// 手順 1 つの入力欄。
+#[component]
+fn StepEditor(
+    row: Row,
+    on_shift: impl Fn(isize) + 'static + Copy + Send + Sync,
+    on_remove: impl Fn() + 'static + Copy + Send + Sync,
+) -> impl IntoView {
+    let op = row.op;
+    let is = move |list: &'static [&'static str]| op.with(|o| list.contains(&o.as_str()));
+    let options = move |list: &'static [(&'static str, &'static str)], sig: RwSignal<String>| {
+        list.iter().map(|&(v, l)| view! { <option value=v selected=move || sig.with(|x| x == v)>{l}</option> }).collect_view()
+    };
+    view! {
+        <li class="sched-row">
+            <div class="sched-rowhead">
+                <select data-f="op" aria-label="手順の種類" on:change=move |e| op.set(event_target_value(&e))>{options(&OPS, op)}</select>
+                <select data-f="run" aria-label="実行する条件" on:change=move |e| row.run.set(event_target_value(&e))>
+                    {options(&[("ok", "前の手順が成功したら"), ("changed", "変化があったら"), ("always", "必ず（失敗・取消の後も）")], row.run)}
+                </select>
+                <button type="button" class="ib" title="前へ" aria-label="手順を前へ" on:click=move |_| on_shift(-1)>"↑"</button>
+                <button type="button" class="ib" title="後へ" aria-label="手順を後へ" on:click=move |_| on_shift(1)>"↓"</button>
+                <button type="button" class="ib danger" title="手順を外す" aria-label="手順を外す" on:click=move |_| on_remove()>"✕"</button>
+            </div>
+            <div class="sched-fields">
+                <Show when=move || !is(&["backup"])>
+                    <label>"コンテナ"<input data-f="container" list="sched-dl-containers" prop:value=move || row.container.get() on:input=move |e| row.container.set(event_target_value(&e)) /></label>
+                </Show>
+                <Show when=move || is(&["confirm"])>
+                    <label>"状態"<select data-f="state" on:change=move |e| row.state.set(event_target_value(&e))>{options(&[("stopped", "停止している"), ("running", "起動している")], row.state)}</select></label>
+                </Show>
+                <Show when=move || is(&["exec", "check"])>
+                    <label class="wide">"コマンド（コンテナの中の /bin/sh で実行する 1 行）"<input data-f="command" prop:value=move || row.command.get() on:input=move |e| row.command.set(event_target_value(&e)) /></label>
+                </Show>
+                <Show when=move || is(&["backup"])>
+                    <label>"ボリューム"<input data-f="volume" list="sched-dl-volumes" prop:value=move || row.volume.get() on:input=move |e| row.volume.set(event_target_value(&e)) /></label>
+                    <label>"保存先のフォルダ（この PC の絶対パス）"<input data-f="dir" placeholder="C:\\backup" prop:value=move || row.dir.get() on:input=move |e| row.dir.set(event_target_value(&e)) /></label>
+                    <label>"残す世代の数（0 は消さない）"<input data-f="keep" type="number" min="0" max="1000" prop:value=move || row.keep.get() on:input=move |e| row.keep.set(event_target_value(&e)) /></label>
+                    <label>"補助イメージ（空なら alpine:latest）"<input data-f="image" prop:value=move || row.image.get() on:input=move |e| row.image.set(event_target_value(&e)) /></label>
+                </Show>
+                <Show when=move || is(&["confirm", "exec", "check", "backup"])>
+                    <label>"制限時間（分）"<input data-f="timeout" type="number" min="1" max="1440" prop:value=move || row.timeout.get() on:input=move |e| row.timeout.set(event_target_value(&e)) /></label>
+                </Show>
+            </div>
+            <Show when=move || is(&["check"])><p class="fine">"コマンドの標準出力を、前回最後まで成功した実行のときと比べます。初回は変化ありとして扱います。"</p></Show>
+            <Show when=move || is(&["backup"]) && row.keep.with(|k| k.trim().parse::<u32>().unwrap_or(0) > 0)>
+                <p class="fine">"書き出しに成功した後、フォルダの「ボリューム名-日時.tar」のうち古いものを削除します。"</p>
+            </Show>
+        </li>
+    }
+}
+
 #[component]
 fn HistoryDialog(id: i64, name: String, on_close: impl Fn() + 'static + Copy + Send + Sync) -> impl IntoView {
     let runs = RwSignal::new(None::<Vec<Value>>);
@@ -316,16 +484,17 @@ fn HistoryDialog(id: i64, name: String, on_close: impl Fn() + 'static + Copy + S
                         <summary>{fmt_unix(r["started_at"].as_u64().unwrap_or(0))}" "<span class="badge" class:run=o == "success" class:warn=bad>{outcome_label(&o)}</span>
                             {format!(" {}（{}）", r["message"].as_str().unwrap_or(""), r["trigger"].as_str().unwrap_or(""))}</summary>
                         <ul>{r["items"].as_array().cloned().unwrap_or_default().into_iter().map(|i| {
-                            let ok = i["ok"] == true;
+                            let ng = i["state"] == "failed";
+                            let mark = match i["state"].as_str() { Some("ok") => "✓", Some("failed") => "✕", _ => "－" };
                             let out = i["output"].as_str().unwrap_or("").to_string();
-                            view! { <li class:ng=!ok><span class="mark">{if ok { "✓" } else { "✕" }}</span><b>{i["name"].as_str().unwrap_or("").to_string()}</b>
+                            view! { <li class:ng=ng><span class="mark">{mark}</span><b>{i["name"].as_str().unwrap_or("").to_string()}</b>
                                 <span class="muted">{i["message"].as_str().unwrap_or("").to_string()}</span>
                                 {(!out.is_empty()).then(|| view! { <pre class="log">{out}</pre> })}</li> }
                         }).collect_view()}</ul>
                     </details>
                 }
             }).collect_view()}
-            <p class="fine">"新しい順に 30 件まで残ります。出力は末尾の 4000 文字までです。"</p>
+            <p class="fine">"新しい順に 30 件まで残ります。出力は手順ごとに末尾の 4000 文字までです。"</p>
             <div class="bar"><span class="spacer"></span><button on:click=move |_| on_close()>"閉じる"</button></div>
         </div></div>
     }
@@ -342,5 +511,15 @@ mod tests {
         assert_eq!(when_label(&json!({ "kind": "weekly", "days": [5, 1], "time": "09:00" })), "毎週 月・金 09:00");
         assert_eq!(when_label(&json!({ "kind": "weekly", "days": [0, 1, 2, 3, 4, 5, 6], "time": "09:00" })), "毎日 09:00");
         assert_eq!(when_label(&json!({ "kind": "once", "at": "2027-01-01T09:00" })), "1 回だけ 2027-01-01 09:00");
+    }
+
+    #[test]
+    fn step_labels() {
+        let v = json!({ "op": "confirm", "container": "db", "running": false });
+        assert_eq!(step_label(&v), "db の停止を確認");
+        let v = json!({ "op": "start", "container": "db", "run": "always" });
+        assert_eq!(step_label(&v), "必ず、db を起動");
+        let v = json!({ "op": "exec", "container": "web", "command": "nginx -s reload", "run": "changed" });
+        assert_eq!(step_label(&v), "変化があれば、web で nginx -s reload");
     }
 }
