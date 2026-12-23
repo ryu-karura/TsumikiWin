@@ -1,6 +1,7 @@
 //! 各画面。一覧は 10 秒ごとのポーリングで更新（6.2 節）。
 
 use crate::api::{self, call, first_host_port};
+use crate::image_build::BuildDialog;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::{json, Value};
@@ -303,7 +304,7 @@ pub(crate) fn confirm(msg: &str) -> bool {
     web_sys::window().and_then(|w| w.confirm_with_message(msg).ok()).unwrap_or(false)
 }
 
-fn lines(s: &str) -> Vec<String> {
+pub(crate) fn lines(s: &str) -> Vec<String> {
     s.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect()
 }
 
@@ -783,6 +784,7 @@ pub fn Images() -> impl IntoView {
     let export_of = RwSignal::new(None::<String>);
     let importing = RwSignal::new(false);
     let creating = RwSignal::new(None::<String>);
+    let building = RwSignal::new(false);
     let delete = move |reference: String| {
         if !confirm(&format!("イメージ {reference} を削除します。よろしいですか？")) {
             return;
@@ -824,6 +826,7 @@ pub fn Images() -> impl IntoView {
             <input placeholder="Pull するイメージ（例: nginx:latest）" size="34" on:input=move |e| pull_ref.set(event_target_value(&e)) />
             <button class="primary" disabled=move || pull_ref.get().is_empty() on:click=pull>"Pull"</button>
             <span class="spacer"></span>
+            <button id="build-open" on:click=move |_| building.set(true)>"ビルド"</button>
             <button on:click=move |_| importing.set(true)>"インポート"</button>
             <button on:click=prune>"クリーンアップ"</button>
         </div>
@@ -855,6 +858,7 @@ pub fn Images() -> impl IntoView {
         {move || export_of.get().map(|t| view! { <ExportDialog kind="image" target=t on_close=move || export_of.set(None) notice=notice /> })}
         {move || creating.get().map(|i| view! { <RunDialog on_close=move |done| { creating.set(None); if done { bump.update(|b| *b += 1); } } notice=notice recreate=None initial_image=i /> })}
         <Show when=move || importing.get()><ImportDialog kind="image" on_close=move || importing.set(false) notice=notice /></Show>
+        <Show when=move || building.get()><BuildDialog on_close=move || building.set(false) notice=notice /></Show>
     }
 }
 

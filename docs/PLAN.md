@@ -7,7 +7,7 @@
 
 ### API だけあり画面が無い
 
-- イメージの push・build・タグ付け
+- イメージの push・タグ付け
 - レジストリのログイン・ログアウト
 - コンテナ・ボリューム・ネットワークのクリーンアップ（prune）
 - wslc のイベント表示
@@ -19,6 +19,7 @@
 - wslc の `settings.yaml` の編集
 - 名前付きパイプ SSO、証明書ピン留め
 - Compose
+- 実行中のコンテナへのシークレットの受け渡し（`container run` に `--secret` は無い）
 - 英語 UI
 - スケジュール：失敗したときの通知（トースト・メール）と再試行、ヘルスチェックが正常になるまで待つ手順、イメージの pull・クリーンアップ・コンテナの作り直しの手順、途中で終了したときの残りの手順（後片付け）の再開
 - pull などが `TLS handshake timeout` で失敗したときの、セキュリティソフトについての案内（`FACTS.md` 6 章）
@@ -41,6 +42,13 @@ Linux と GitHub Actions（windows-latest）のテストは偽 wslc を使う。
 - `container run` のボリューム指定での Windows パスと `:ro`、補助コンテナの `tar`
 - `image save` / `image load` の実行（引数は help で確認済み）
 - サービスからのファイル有無の確認
+
+### ビルド
+
+- `image build` の実行と、`--progress plain` の出力の形式
+- `--secret` の 3 つの渡し方（`type=file,src=`、`type=env,env=` の入力した値と PC の環境変数）で値が届くこと。サービスからの起動では、環境変数を足した環境ブロックでの `CreateProcessAsUserW` も確かめる
+- 渡した値が、イメージ（`image save` の中身と履歴）・`logs\`・データベースに残らないこと
+- フォルダ名に `,` を含むパスと、日本語のファイル名のシークレット
 
 ### コンテナの作成
 

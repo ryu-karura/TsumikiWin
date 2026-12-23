@@ -3,6 +3,7 @@
 mod api;
 mod charts;
 mod console;
+mod image_build;
 mod map;
 mod pages;
 mod schedule;

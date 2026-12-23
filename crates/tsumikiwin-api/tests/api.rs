@@ -241,6 +241,43 @@ async fn pull_job_runs_and_is_owner_scoped() {
     assert_eq!(call(&a, "DELETE", &format!("/api/jobs/{id}"), Some(&other), Some(&other_csrf), None).await.status, StatusCode::NOT_FOUND);
 }
 
+/// 値はビルドに届くが、ジョブの出力・履歴・コンソールには残らない。
+#[tokio::test]
+async fn build_secret_reaches_wslc_but_not_logs() {
+    let a = app();
+    let (sid, csrf) = login(&a, "rt", false).await;
+    let body = |secrets: Value| json!({ "context": "C:\\work\\app", "tags": ["app:1"], "secrets": secrets });
+    let secrets = json!([
+        { "id": "key", "type": "value", "value": "himitsu-value" },
+        { "id": "cred", "type": "file", "path": "C:\\keys\\cred.txt" },
+    ]);
+    let r = call(&a, "POST", "/api/images/build", Some(&sid), Some(&csrf), Some(body(secrets))).await;
+    assert_eq!(r.status, StatusCode::ACCEPTED, "{:?}", r.body);
+    let id = r.body["job_id"].as_str().unwrap().to_string();
+    let mut job = Value::Null;
+    for _ in 0..50 {
+        let j = call(&a, "GET", "/api/jobs", Some(&sid), None, None).await.body;
+        if let Some(h) = j["history"].as_array().and_then(|h| h.iter().find(|x| x["id"] == id.as_str())) {
+            job = h.clone();
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(job["outcome"], "success", "{job}");
+    let log = job["log"].as_str().unwrap();
+    // 偽 wslc は変数が無いと失敗するため、伏せ字の行が出ていれば値は届いている
+    assert!(log.contains("key=***") && log.contains(r"cred=C:\keys\cred.txt"), "{log}");
+    let console = call(&a, "GET", "/api/console", Some(&sid), None, None).await.body.to_string();
+    assert!(console.contains("env=TSW_SECRET_0"), "{console}");
+    assert!(!job.to_string().contains("himitsu") && !console.contains("himitsu"));
+
+    // 不正な指定は、値を返さずに断る
+    let bad = json!([{ "id": "a b", "type": "value", "value": "himitsu-value" }]);
+    let r = call(&a, "POST", "/api/images/build", Some(&sid), Some(&csrf), Some(body(bad))).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    assert!(!r.body.to_string().contains("himitsu"));
+}
+
 #[tokio::test]
 async fn registry_password_not_leaked_in_response() {
     let a = app();

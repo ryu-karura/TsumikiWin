@@ -5,6 +5,7 @@
 //! - `utf16` を含む引数があれば UTF-16LE（BOM 付き）で出力する
 //! - コンテナは実行中の `web` と停止中の `db`。状態は持たない（操作しても変わらない）
 //! - `container exec <ID> /bin/sh -c <行>` は行をそのまま出力する。行が `exit <n>` ならその終了コードで終わる。`now` なら毎回違う値を出す
+//! - `image build` は、受け取ったシークレットを `id=値`（ファイルは `id=パス`）の形で出力する（伏せ字のテスト用）。変数が無ければ失敗
 //! - `big` を含む引数があれば大量の出力を続ける
 
 use std::io::{Read, Write};
@@ -107,6 +108,22 @@ fn main() {
         ["container", "create", ..] => out(&args, "cccc3333\n"),
         ["container", "logs", ..] => out(&args, "line1\nline2\nline3\n"),
         ["image", "pull", .., img] => out(&args, &format!("pulling {img}\ndone\n")),
+        ["image", "build", .., dir] => {
+            let mut o = format!("#1 building {dir}\n");
+            for w in a.windows(2).filter(|w| w[0] == "--secret") {
+                let field = |k: &str| w[1].split(',').find_map(|f| f.trim_matches('"').strip_prefix(k));
+                let id = field("id=").unwrap_or_default();
+                let value = match field("env=") {
+                    Some(name) => std::env::var(name).unwrap_or_else(|_| {
+                        eprintln!("environment variable '{name}' is not set");
+                        std::process::exit(1);
+                    }),
+                    None => field("src=").unwrap_or_default().to_string(),
+                };
+                o += &format!("#2 0.1 {id}={value}\n");
+            }
+            out(&args, &(o + "#3 DONE\n"));
+        }
         ["registry", "login", ..] => {
             let mut s = String::new();
             let _ = std::io::stdin().read_to_string(&mut s);

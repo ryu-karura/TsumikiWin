@@ -14,6 +14,33 @@ pub enum CommandError {
     Empty { field: &'static str },
     #[error("{field} の形式が正しくありません: {value}")]
     Invalid { field: &'static str, value: String },
+    /// 値は載せない（画面やログに出るため）
+    #[error("シークレット {id}: {reason}")]
+    Secret { id: String, reason: &'static str },
+}
+
+/// 秘密の文字列。使い終わったら消去し、`{:?}` でも中身を出さない。
+#[derive(Clone, Default)]
+pub struct SecretText(Zeroizing<String>);
+
+impl SecretText {
+    pub fn new(v: String) -> Self {
+        Self(Zeroizing::new(v))
+    }
+    /// 中身。`wslc` の起動と伏せ字の処理だけで使う。
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+impl std::fmt::Debug for SecretText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("***")
+    }
+}
+impl<'de> serde::Deserialize<'de> for SecretText {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        String::deserialize(d).map(Self::new)
+    }
 }
 
 /// 実行の種別（タイムアウトと扱いを決める）。
@@ -51,6 +78,8 @@ pub struct WslcCommand {
     pub args: Vec<OsString>,
     /// 標準入力に渡す内容。`None` は `NUL`（閉じる）。パスワードは消去付き
     pub stdin: Option<Zeroizing<Vec<u8>>>,
+    /// 子プロセスだけに渡す環境変数（名前と秘密の値）。引数やログには名前しか出ない
+    pub secret_env: Vec<(String, SecretText)>,
     pub kind: CommandKind,
     /// 一部失敗判定用の対象 ID（stdout の成功 ID と突き合わせる）
     pub targets: Vec<String>,
@@ -59,7 +88,7 @@ pub struct WslcCommand {
 
 impl WslcCommand {
     fn new(kind: CommandKind, args: Vec<OsString>) -> Self {
-        Self { args, stdin: None, kind, targets: vec![], timeout: kind.default_timeout() }
+        Self { args, stdin: None, secret_env: vec![], kind, targets: vec![], timeout: kind.default_timeout() }
     }
     fn with_targets(mut self, t: &[String]) -> Self {
         self.targets = t.to_vec();
@@ -76,7 +105,7 @@ impl WslcCommand {
     }
 
     /// ログ用の文字列。`--env` / `--build-arg` の値（`KEY=` より後ろ）を `***` に伏せる。
-    /// パスワードは標準入力で渡すため、引数には現れない。
+    /// パスワードは標準入力、シークレットの値は環境変数で渡すため、引数には現れない。
     pub fn display_redacted(&self) -> String {
         const SECRET_VALUE_FLAGS: [&str; 3] = ["--env", "-e", "--build-arg"];
         let mut s = String::from("wslc");
@@ -92,6 +121,34 @@ impl WslcCommand {
             s.push_str(&shell_quote(&shown));
         }
         s
+    }
+}
+
+/// 出力に混ざった秘密の値を `***` に置き換える（ビルドの `RUN` が値を表示した場合に、画面や履歴に残さないため）。
+#[derive(Debug, Clone, Default)]
+pub struct Redactor(Vec<SecretText>);
+
+impl Redactor {
+    /// これより短い行は、関係のない文字まで伏せてしまうため置き換えない。
+    const MIN_CHARS: usize = 4;
+
+    pub fn new(cmd: &WslcCommand) -> Self {
+        // 出力は行ごとに届くため、複数行の値は行に分けて探す
+        let mut v: Vec<SecretText> = cmd
+            .secret_env
+            .iter()
+            .flat_map(|(_, s)| s.expose().lines())
+            .map(str::trim)
+            .filter(|l| l.chars().count() >= Self::MIN_CHARS)
+            .map(|l| SecretText::new(l.to_string()))
+            .collect();
+        // 一方が他方を含むときに、長いほうの残りが見えないようにする
+        v.sort_by_key(|s| std::cmp::Reverse(s.expose().len()));
+        Self(v)
+    }
+
+    pub fn apply(&self, line: String) -> String {
+        self.0.iter().fold(line, |l, s| if l.contains(s.expose()) { l.replace(s.expose(), "***") } else { l })
     }
 }
 
@@ -465,6 +522,80 @@ pub fn image_import(file: &str, name: Option<&str>) -> Result<WslcCommand, Comma
     Ok(WslcCommand::new(CommandKind::Job { build: false }, a.0))
 }
 
+/// ビルドに一時的に渡すシークレット。Dockerfile の `RUN --mount=type=secret,id=<id>` で受け取る。
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct BuildSecret {
+    pub id: String,
+    #[serde(flatten)]
+    pub source: SecretSource,
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum SecretSource {
+    /// この PC のファイル（絶対パス）
+    File { path: String },
+    /// 画面で入力した値
+    Value { value: SecretText },
+    /// 実行するユーザーの環境変数の名前
+    Env { name: String },
+}
+
+/// 環境変数で渡す値の上限（UTF-16 の文字数）。Windows の上限 32,767 より少し小さくする。
+const SECRET_MAX_UTF16: usize = 32_000;
+
+/// `--secret` の値を作る。入力された値は `env` に積み、引数には変数名だけを書く。
+fn secret_arg(s: &BuildSecret, index: usize, env: &mut Vec<(String, SecretText)>) -> Result<String, CommandError> {
+    let id = &s.id;
+    let bad = |reason| Err(CommandError::Secret { id: id.clone(), reason });
+    match &s.source {
+        SecretSource::File { path } => {
+            check_file_path("シークレットのファイル", path)?;
+            if path.contains('"') || path.rsplit(['\\', '/']).next().is_some_and(|f| f.contains(',')) {
+                return bad("ファイル名に , と \" は使えません。名前を変えてください");
+            }
+            // `--secret` は CSV として解釈されるため、フォルダ名の `,` は項目ごと引用する
+            let src = if path.contains(',') { format!("\"src={path}\"") } else { format!("src={path}") };
+            Ok(format!("id={id},type=file,{src}"))
+        }
+        SecretSource::Value { value } => {
+            let v = value.expose();
+            if v.is_empty() {
+                return bad("値を入力してください");
+            }
+            if v.contains('\0') {
+                return bad("値に使えない文字（NUL）があります。ファイルで渡してください");
+            }
+            if v.encode_utf16().count() > SECRET_MAX_UTF16 {
+                return bad("値が長すぎます。ファイルで渡してください");
+            }
+            let name = format!("TSW_SECRET_{index}");
+            env.push((name.clone(), value.clone()));
+            Ok(format!("id={id},type=env,env={name}"))
+        }
+        SecretSource::Env { name } => {
+            let ok = name.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+            if !ok {
+                return bad("環境変数の名前は英数字と _ で指定してください（値ではなく名前）");
+            }
+            Ok(format!("id={id},type=env,env={name}"))
+        }
+    }
+}
+
+fn check_secret_id(id: &str) -> Result<(), CommandError> {
+    if id.is_empty() {
+        return Err(CommandError::Empty { field: "シークレットの ID" });
+    }
+    let ok = id.len() <= 128 && !id.starts_with('-') && id.chars().all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c));
+    if ok {
+        Ok(())
+    } else {
+        Err(CommandError::Invalid { field: "シークレットの ID", value: id.into() })
+    }
+}
+
 #[derive(Debug, Clone, Default, serde::Deserialize)]
 #[serde(default)]
 pub struct BuildSpec {
@@ -475,10 +606,20 @@ pub struct BuildSpec {
     pub target: Option<String>,
     pub no_cache: bool,
     pub pull: bool,
+    pub secrets: Vec<BuildSecret>,
+}
+
+fn is_absolute(path: &str) -> bool {
+    let b = path.as_bytes();
+    let drive = b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/');
+    drive || path.starts_with("\\\\") || path.starts_with('/')
 }
 
 pub fn image_build(spec: &BuildSpec) -> Result<WslcCommand, CommandError> {
-    check_free("コンテキスト", &spec.context)?;
+    check_free("フォルダ", &spec.context)?;
+    if !is_absolute(&spec.context) {
+        return Err(CommandError::Invalid { field: "フォルダ（絶対パスで指定）", value: spec.context.clone() });
+    }
     let mut a = Args::of(&["image", "build", "--progress", "plain"]);
     for t in &spec.tags {
         check_ref("タグ", t)?;
@@ -486,7 +627,13 @@ pub fn image_build(spec: &BuildSpec) -> Result<WslcCommand, CommandError> {
     }
     if let Some(f) = spec.dockerfile.as_deref().filter(|f| !f.is_empty()) {
         check_free("Dockerfile", f)?;
-        a.opt("-f", f);
+        // wslc は相対パスを実行時のフォルダから探すため、ビルドするフォルダからの絶対パスにする
+        if is_absolute(f) {
+            a.opt("-f", f);
+        } else {
+            let sep = if spec.context.starts_with('/') { '/' } else { '\\' };
+            a.opt("-f", &format!("{}{sep}{f}", spec.context.trim_end_matches(['\\', '/'])));
+        }
     }
     spec.build_args.iter().try_for_each(|e| check_env(e))?;
     a.many("--build-arg", &spec.build_args);
@@ -495,8 +642,19 @@ pub fn image_build(spec: &BuildSpec) -> Result<WslcCommand, CommandError> {
         a.opt("--target", t);
     }
     a.flag(spec.no_cache, "--no-cache").flag(spec.pull, "--pull");
-    a.s("--").s(spec.context.as_str());
-    Ok(WslcCommand::new(CommandKind::Job { build: true }, a.0))
+    let mut env = vec![];
+    for (i, s) in spec.secrets.iter().enumerate() {
+        check_secret_id(&s.id)?;
+        if spec.secrets[..i].iter().any(|x| x.id == s.id) {
+            return Err(CommandError::Secret { id: s.id.clone(), reason: "同じ ID が 2 つあります" });
+        }
+        a.opt("--secret", &secret_arg(s, i, &mut env)?);
+    }
+    // wslc は `--` を位置引数として扱うため付けない。フォルダは絶対パスなのでオプションと紛れない
+    a.s(spec.context.as_str());
+    let mut cmd = WslcCommand::new(CommandKind::Job { build: true }, a.0);
+    cmd.secret_env = env;
+    Ok(cmd)
 }
 
 // ---------- エクスポート先のパス・ボリュームの書き出しと取り込み ----------
@@ -838,7 +996,7 @@ mod tests {
     }
 
     #[test]
-    fn build_args_and_double_dash() {
+    fn build_args() {
         let spec = BuildSpec {
             context: r"C:\src\app".into(),
             dockerfile: Some("Dockerfile".into()),
@@ -847,13 +1005,76 @@ mod tests {
             target: Some("prod".into()),
             no_cache: true,
             pull: true,
+            secrets: vec![],
         };
         let c = image_build(&spec).unwrap();
         let s = strs(&c);
         assert_eq!(&s[..4], ["image", "build", "--progress", "plain"]);
-        assert_eq!(&s[s.len() - 2..], ["--", r"C:\src\app"]);
+        // wslc は `--` を位置引数として扱うため、付けるとフォルダの指定が崩れる
+        assert!(!s.contains(&"--".to_string()));
+        assert_eq!(s.last().unwrap(), r"C:\src\app");
+        assert!(s.windows(2).any(|w| w == ["-f", r"C:\src\app\Dockerfile"]));
+        for bad in ["", "app", "--output=x", "-"] {
+            assert!(image_build(&BuildSpec { context: bad.into(), ..Default::default() }).is_err(), "{bad:?}");
+        }
         assert_eq!(c.kind, CommandKind::Job { build: true });
         assert_eq!(c.timeout, Some(Duration::from_secs(7200)));
+    }
+
+    fn build_with(secrets: serde_json::Value) -> Result<WslcCommand, CommandError> {
+        image_build(&serde_json::from_value(serde_json::json!({ "context": r"C:\src", "secrets": secrets })).unwrap())
+    }
+
+    #[test]
+    fn build_secrets_never_put_values_in_args_or_debug() {
+        let c = build_with(serde_json::json!([
+            { "id": "cred", "type": "file", "path": r"C:\a,b\cred.txt" },
+            { "id": "key", "type": "value", "value": "himitsu\nline2" },
+            { "id": "tok", "type": "env", "name": "MY_TOKEN" },
+        ]))
+        .unwrap();
+        let s = strs(&c);
+        let got: Vec<&str> = s.windows(2).filter(|w| w[0] == "--secret").map(|w| w[1].as_str()).collect();
+        assert_eq!(got, [r#"id=cred,type=file,"src=C:\a,b\cred.txt""#, "id=key,type=env,env=TSW_SECRET_1", "id=tok,type=env,env=MY_TOKEN"]);
+        assert_eq!(c.secret_env.len(), 1);
+        assert_eq!((c.secret_env[0].0.as_str(), c.secret_env[0].1.expose()), ("TSW_SECRET_1", "himitsu\nline2"));
+        for shown in [format!("{c:?}"), c.display(), c.display_redacted()] {
+            assert!(!shown.contains("himitsu"), "{shown}");
+        }
+    }
+
+    #[test]
+    fn build_secrets_reject_bad_input() {
+        let value = |id: &str, v: &str| serde_json::json!([{ "id": id, "type": "value", "value": v }]);
+        for id in ["", "-x", "a,src=/etc/passwd", "a=b", "a b"] {
+            assert!(build_with(value(id, "secret")).is_err(), "{id:?}");
+        }
+        assert!(build_with(value("a", "")).is_err());
+        let e = build_with(value("a", "himitsu\0")).unwrap_err().to_string();
+        assert!(!e.contains("himitsu"), "{e}");
+        assert!(build_with(value("a", &"x".repeat(SECRET_MAX_UTF16 + 1))).is_err());
+        for path in ["cred.txt", r"C:\dir\", r"C:\dir\a,b.txt", "C:\\a\"b\\c"] {
+            assert!(build_with(serde_json::json!([{ "id": "a", "type": "file", "path": path }])).is_err(), "{path:?}");
+        }
+        for name in ["", "A,id=x", "A=B", "1A"] {
+            assert!(build_with(serde_json::json!([{ "id": "a", "type": "env", "name": name }])).is_err(), "{name:?}");
+        }
+        let twice = serde_json::json!([{ "id": "a", "type": "env", "name": "A" }, { "id": "a", "type": "env", "name": "B" }]);
+        assert!(build_with(twice).is_err());
+    }
+
+    #[test]
+    fn redactor_masks_values_per_line() {
+        let c = build_with(serde_json::json!([
+            { "id": "a", "type": "value", "value": "pass" },
+            { "id": "b", "type": "value", "value": "password1\n  second-line \nabc" },
+        ]))
+        .unwrap();
+        let r = Redactor::new(&c);
+        assert_eq!(r.apply("#5 0.1 password1 pass".into()), "#5 0.1 *** ***");
+        assert_eq!(r.apply("#5 second-line".into()), "#5 ***");
+        assert_eq!(r.apply("abc は短いのでそのまま".into()), "abc は短いのでそのまま");
+        assert!(!format!("{r:?}").contains("pass"));
     }
 
     #[test]

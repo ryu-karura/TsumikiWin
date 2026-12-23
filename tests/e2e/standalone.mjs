@@ -233,6 +233,54 @@ await step("履歴をテンプレートに保存して選べ、イメージ欄�
   await page.click(".dialog button:has-text('キャンセル')");
 });
 
+await step("イメージをビルドでき、シークレットの値は画面にも記録にも出ない", async () => {
+  await page.click("#build-open");
+  await page.fill("#build-context", '"C:\\work\\app"'); // 「パスのコピー」の引用符つき
+  await page.fill("#build-tags", "app:1.0");
+  await page.fill("#build-args", "VERSION=1");
+  assert.equal(await page.locator("#build-args-warn").count(), 0);
+  await page.fill("#build-args", "API_TOKEN=x");
+  assert.match(await page.locator("#build-args-warn").innerText(), /API_TOKEN/);
+  await page.fill("#build-args", "VERSION=1");
+  await page.click("#secret-add");
+  await page.click("#secret-add");
+  const rows = page.locator(".secret-row");
+  await rows.nth(0).locator(".secret-id").fill("aws_credentials");
+  await rows.nth(0).locator(".secret-text").fill("C:\\keys\\credentials");
+  await rows.nth(1).locator(".secret-id").fill("api_key");
+  await rows.nth(1).locator("select").selectOption("value");
+  const value = rows.nth(1).locator(".secret-text");
+  assert.equal(await value.getAttribute("type"), "password");
+  // 渡し方を変えると、入力した値は消える（伏せ字でない欄に出さない）
+  await value.fill("himitsu-build");
+  await rows.nth(1).locator("select").selectOption("env");
+  assert.equal(await value.inputValue(), "");
+  await rows.nth(1).locator("select").selectOption("value");
+  await page.click("#build-submit");
+  assert.match(await page.locator("#build-error").innerText(), /api_key: 値を入力/);
+  await value.fill("himitsu-build");
+  assert.match(await page.locator("#secret-example").innerText(), /id=aws_credentials[\s\S]*id=api_key,env=API_KEY/);
+  for (const width of [760, 420]) {
+    await page.setViewportSize({ width, height: 900 });
+    if (width === 760) assert.equal(await noOverflow(), true);
+    assert.equal(await page.evaluate(() => { const d = document.querySelector(".dialog"); return d.scrollWidth - d.clientWidth; }), 0, `幅 ${width}`);
+  }
+  await page.setViewportSize({ width: 1440, height: 1100 });
+  if (process.env.SHOT_BUILD) await page.locator("#build-dialog").screenshot({ path: process.env.SHOT_BUILD });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.click("#build-submit");
+  await page.waitForSelector(".msg.ok:has-text('ビルドを開始しました')");
+  await page.click("a.navitem:has-text('ジョブ')");
+  await page.locator("tr:has-text('app:1.0') button:has-text('ログ')").click();
+  const log = await page.locator("pre.log").innerText();
+  assert.match(log, /building C:\\work\\app/);
+  assert.match(log, /api_key=\*\*\*/);
+  await page.click(".dialog button:has-text('閉じる')");
+  for (const url of ["jobs", "console"]) {
+    assert.ok(!(await (await ctx.request.get(`${origin}/api/${url}`)).text()).includes("himitsu-build"), url);
+  }
+});
+
 await step("コンソールを開くと、実行ごとのタブにコマンドと結果が出る", async () => {
   await page.click("#console-toggle");
   await page.waitForSelector("#console");

@@ -274,3 +274,7 @@ button.cl-tab { padding:5px 12px; } button.cl-tab:hover, .cl-tab:hover { backgro
 .sched-set { border:1px solid var(--line); border-radius:8px; margin:0; padding:6px 10px; display:flex; flex-wrap:wrap; gap:4px 14px; } .sched-set legend { font-size:12px; color:var(--muted); }
 .sched-history { width:min(900px,95vw); } .sched-history pre.log { width:100%; height:auto; max-height:30vh; margin:0; }
 @media (max-width:1100px) { .sched { grid-template-columns:1fr; } .sched-act { justify-content:flex-start; } }
+/* ビルドのシークレット */
+.secret-head { margin:6px 0 0; } .secret-row { display:grid; grid-template-columns:minmax(0,1fr) auto minmax(0,1.6fr) auto; gap:6px; }
+.secret-row input { min-width:0; } .secret-row input, .secret-row select { font-size:12px; } .secret-note { margin:0; font-size:12px; } .secret-note p { margin:0 0 4px; } .secret-note code.cmd { white-space:pre-wrap; }
+@media (max-width:600px) { .secret-row { grid-template-columns:minmax(0,1fr) auto; } }
