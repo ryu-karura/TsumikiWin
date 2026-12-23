@@ -4,9 +4,8 @@
 [![配布物ビルド（MSVC）](https://github.com/ryu-karura/TsuminiWin/actions/workflows/build-binaries.yml/badge.svg?branch=main)](https://github.com/ryu-karura/TsuminiWin/actions/workflows/build-binaries.yml?query=branch%3Amain)
 [![脆弱性検査](https://github.com/ryu-karura/TsuminiWin/actions/workflows/advisories.yml/badge.svg?branch=main)](https://github.com/ryu-karura/TsuminiWin/actions/workflows/advisories.yml?query=branch%3Amain)
 
-CI のバッジは、`main` の fmt・clippy・テスト（Linux / Windows）、Web UI の E2E、ライセンス検査がすべて成功したときに passing になります。バッジを押すと実行ごとの結果を確認できます。
-
-WSL 標準のコンテナ CLI `wslc.exe` を画面で操作する、Windows 向けの管理ツールです。コンテナを積み木に見立て、どのネットワークの上にあり、どのコンテナのどのポートへつながり、どこに保存しているかを 1 枚の図で示します。図の中のコンテナを選ぶと、そのまま設定を変えられます。実装言語は Rust です。
+　WSL 標準のコンテナ CLI `wslc.exe` を画面で操作する、Windows 向けの管理ツールです。
+コンテナを積み木に見立て、どのネットワークの上にあり、どのコンテナのどのポートへつながり、どこに保存しているかを 1 枚の図で示します。図の中のコンテナを選ぶと、そのまま設定を変えられます。
 
 - ライセンス：MIT（`LICENSE`）。依存ライブラリの表記は `THIRD-PARTY-NOTICES.html`（リリース物に同梱）
 - 0.x は先行版（pre-release）です。サービスとしての導入は実機で検証中です
