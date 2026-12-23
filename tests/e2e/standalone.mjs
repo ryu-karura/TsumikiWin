@@ -104,6 +104,47 @@ await step("コンテナ一覧に起動方法が出て、手動に戻せる", as
   assert.deepEqual((await r.json()).containers, ["web"]);
 });
 
+await step("スケジュールを追加して今すぐ実行でき、記録に出力が残る", async () => {
+  await page.click("a.navitem:has-text('スケジュール')");
+  assert.match(await page.locator("#schedule-when").innerText(), /単体モード/);
+  await page.click("#schedule-add");
+  await page.fill("#sched-name", "夜間バックアップ");
+  await page.selectOption("#sched-action", "exec");
+  await page.locator("#sched-containers label", { hasText: "web" }).locator("input").check();
+  await page.fill("#sched-time", "03:30");
+  await page.click("#sched-save");
+  await page.waitForSelector(".dialog .msg.ng"); // コマンドが空
+  await page.fill("#sched-command", "tar czf /backup/a.tgz /data");
+  await page.click("#sched-save");
+  const row = page.locator(".sched[data-name='夜間バックアップ']");
+  await row.waitFor();
+  assert.match(await row.innerText(), /毎日 03:30/);
+  await row.locator("button:has-text('今すぐ実行')").click();
+  await row.locator(".badge.run:has-text('成功')").waitFor();
+  await row.locator("button:has-text('記録')").click();
+  await page.waitForSelector(".sched-history pre.log");
+  assert.match(await page.locator(".sched-history pre.log").innerText(), /exec: tar czf/);
+  await page.click(".sched-history button:has-text('閉じる')");
+  await page.setViewportSize({ width: 760, height: 900 });
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+  await page.setViewportSize({ width: 1440, height: 900 });
+});
+
+await step("スケジュールを編集・無効化・削除できる", async () => {
+  const row = page.locator(".sched");
+  await row.locator("button:has-text('編集')").click();
+  assert.equal(await page.inputValue("#sched-action"), "exec");
+  await page.selectOption("#sched-kind", "interval");
+  await page.fill("#sched-minutes", "120");
+  await page.click("#sched-save");
+  await page.locator(".sched:has-text('2 時間ごと')").waitFor();
+  await row.locator("button.pill.on").click();
+  await page.locator(".sched.off:has-text('予定なし')").waitFor();
+  page.once("dialog", (d) => d.accept());
+  await row.locator("button.danger").click();
+  await page.waitForFunction(() => !document.querySelector(".sched"));
+});
+
 await step("イメージから作成のみができ、設定が履歴に残る", async () => {
   await page.click("a.navitem:has-text('イメージ')");
   await page.locator("tbody tr", { hasText: "nginx" }).locator("button:has-text('コンテナ作成')").click();

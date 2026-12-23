@@ -13,6 +13,7 @@ pub struct Config {
     pub auth: Auth,
     pub log: Log,
     pub autostart: Autostart,
+    pub schedule: Schedule,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -62,6 +63,19 @@ pub struct Autostart {
     /// 失敗したときの再試行の間隔（秒）。回数は要素数
     pub retry_sec: Vec<u64>,
 }
+/// スケジュール実行（内容は画面でユーザーごとに登録する）。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct Schedule {
+    /// false にすると、予定の時刻になっても実行しない（画面の「今すぐ実行」は使える）
+    pub enabled: bool,
+}
+impl Default for Schedule {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
+}
+
 impl Default for Autostart {
     fn default() -> Self {
         Self { enabled: true, retry_sec: vec![10, 30] }
@@ -199,7 +213,7 @@ mod tests {
         assert_eq!(c.auth.lockout_threshold, 3);
         assert!(c.autostart.enabled);
         let c: Config = toml::from_str("[autostart]\nenabled = false\n").unwrap();
-        assert!(!c.autostart.enabled);
+        assert!(!c.autostart.enabled && c.schedule.enabled);
         assert_eq!(c.api_config().autostart_retry.len(), 2);
         assert_eq!(c.server.bind, "127.0.0.1:47800");
     }

@@ -300,6 +300,13 @@ pub fn container_exec(id: &str, shell: &str) -> Result<WslcCommand, CommandError
     Ok(WslcCommand::new(CommandKind::Interactive, Args::of(&["container", "exec", "--interactive", "--tty", id, shell]).0))
 }
 
+/// コンテナの中でコマンドを 1 行実行する（スケジュール実行）。コンテナの `/bin/sh -c` に 1 つの引数として渡し、Windows 側のシェルは通さない。
+pub fn container_exec_line(id: &str, line: &str) -> Result<WslcCommand, CommandError> {
+    check_ref("コンテナ ID", id)?;
+    check_free("コマンド", line.trim())?;
+    Ok(WslcCommand::new(CommandKind::Job { build: false }, Args::of(&["container", "exec", id, "/bin/sh", "-c", line.trim()]).0))
+}
+
 pub fn container_export(id: &str, output: &str) -> Result<WslcCommand, CommandError> {
     check_ref("コンテナ ID", id)?;
     check_free("出力先", output)?;
@@ -770,6 +777,15 @@ mod tests {
     fn exec_shell_restricted() {
         assert_eq!(strs(&container_exec("a", "/bin/sh").unwrap()), ["container", "exec", "--interactive", "--tty", "a", "/bin/sh"]);
         assert!(container_exec("a", "rm -rf /").is_err());
+    }
+
+    #[test]
+    fn exec_line_is_one_argument() {
+        let c = container_exec_line("db", " pg_dump \"a b\" > /x; echo $? ").unwrap();
+        assert_eq!(strs(&c), ["container", "exec", "db", "/bin/sh", "-c", "pg_dump \"a b\" > /x; echo $?"]);
+        for (id, line) in [("--all", "ls"), ("", "ls"), ("db", " "), ("db", "a\nb")] {
+            assert!(container_exec_line(id, line).is_err(), "{id:?} {line:?}");
+        }
     }
 
     #[test]

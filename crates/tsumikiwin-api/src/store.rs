@@ -29,6 +29,32 @@ pub struct RunRecord {
 /// 実行設定の履歴を残す件数（ユーザーごと）。
 pub const RUN_HISTORY_MAX: i64 = 50;
 
+/// スケジュールの実行記録を残す件数（スケジュールごと）。
+pub const SCHEDULE_RUN_MAX: i64 = 30;
+
+/// スケジュール 1 件。内容（`schedule::Spec`）は JSON で持つ。
+#[derive(Debug, Clone)]
+pub struct ScheduleRow {
+    pub id: i64,
+    pub json: String,
+    /// 次回の予定（UNIX 秒）。無効・1 回だけの実行が済んだものは `None`
+    pub next_run: Option<i64>,
+}
+
+/// スケジュールの実行記録 1 件。時刻は UNIX 秒。
+#[derive(Debug, Clone, Serialize)]
+pub struct ScheduleRun {
+    pub started_at: i64,
+    /// 実行中は 0
+    pub finished_at: i64,
+    pub trigger: String,
+    /// `running` / `success` / `failure` / `cancelled` / `skipped` / `interrupted`
+    pub outcome: String,
+    pub message: String,
+    /// コンテナごとの結果（`schedule::Item` の配列）
+    pub items: serde_json::Value,
+}
+
 pub struct Store {
     db: Mutex<Connection>,
 }
@@ -63,6 +89,14 @@ CREATE TABLE IF NOT EXISTS run_template (sid TEXT NOT NULL, name TEXT NOT NULL, 
 CREATE TABLE IF NOT EXISTS run_history (
   id INTEGER PRIMARY KEY AUTOINCREMENT, sid TEXT NOT NULL, json TEXT NOT NULL, used_at INTEGER NOT NULL, UNIQUE (sid, json));
 CREATE TABLE IF NOT EXISTS autostart_delay (sid TEXT NOT NULL, name TEXT NOT NULL, sec INTEGER NOT NULL, PRIMARY KEY (sid, name));
+CREATE TABLE IF NOT EXISTS schedule (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, sid TEXT NOT NULL, json TEXT NOT NULL, next_run INTEGER);
+CREATE TABLE IF NOT EXISTS schedule_run (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, schedule_id INTEGER NOT NULL, started_at INTEGER NOT NULL, finished_at INTEGER NOT NULL,
+  trigger TEXT NOT NULL, outcome TEXT NOT NULL, message TEXT NOT NULL, items TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS schedule_run_schedule ON schedule_run (schedule_id, id DESC);
+-- 前回の終了時に実行中だったもの（結果は分からない）
+UPDATE schedule_run SET outcome = 'interrupted', message = 'TsumikiWin が終了したため、結果を確認できません' WHERE outcome = 'running';
 ";
 
 impl Store {
@@ -204,6 +238,98 @@ impl Store {
             tx.execute("INSERT INTO autostart_delay (sid, name, sec) VALUES (?1,?2,?3)", params![sid, n, sec])?;
         }
         tx.commit()
+    }
+
+    pub fn schedules(&self, sid: &str) -> Vec<ScheduleRow> {
+        let c = self.db.lock().unwrap();
+        let Ok(mut st) = c.prepare("SELECT id, json, next_run FROM schedule WHERE sid = ?1 ORDER BY id") else {
+            return vec![];
+        };
+        st.query_map(params![sid], |r| Ok(ScheduleRow { id: r.get(0)?, json: r.get(1)?, next_run: r.get(2)? }))
+            .map(|it| it.flatten().collect())
+            .unwrap_or_default()
+    }
+    pub fn add_schedule(&self, sid: &str, json: &str, next_run: Option<i64>) -> rusqlite::Result<i64> {
+        let c = self.db.lock().unwrap();
+        c.execute("INSERT INTO schedule (sid, json, next_run) VALUES (?1,?2,?3)", params![sid, json, next_run])?;
+        Ok(c.last_insert_rowid())
+    }
+    /// そのユーザーのスケジュールでなければ `false`。
+    pub fn set_schedule(&self, sid: &str, id: i64, json: &str, next_run: Option<i64>) -> rusqlite::Result<bool> {
+        let c = self.db.lock().unwrap();
+        Ok(c.execute("UPDATE schedule SET json = ?3, next_run = ?4 WHERE sid = ?1 AND id = ?2", params![sid, id, json, next_run])? > 0)
+    }
+    /// 実行記録も消す。
+    pub fn remove_schedule(&self, sid: &str, id: i64) -> rusqlite::Result<bool> {
+        let mut c = self.db.lock().unwrap();
+        let tx = c.transaction()?;
+        let found = tx.execute("DELETE FROM schedule WHERE sid = ?1 AND id = ?2", params![sid, id])? > 0;
+        if found {
+            tx.execute("DELETE FROM schedule_run WHERE schedule_id = ?1", params![id])?;
+        }
+        tx.commit()?;
+        Ok(found)
+    }
+    /// 予定の時刻を過ぎたスケジュールがあるか（全ユーザー）。
+    pub fn schedule_due(&self, now: i64) -> bool {
+        let c = self.db.lock().unwrap();
+        c.query_row("SELECT EXISTS (SELECT 1 FROM schedule WHERE next_run <= ?1)", params![now], |r| r.get(0)).unwrap_or(false)
+    }
+    /// 予定 `due` を引き受けて次回に進める。読み取った後に変更・削除されていれば `false`（実行しない）。
+    pub fn claim_schedule(&self, row: &ScheduleRow, next_run: Option<i64>) -> rusqlite::Result<bool> {
+        let c = self.db.lock().unwrap();
+        let n = c.execute(
+            "UPDATE schedule SET next_run = ?4 WHERE id = ?1 AND json = ?2 AND next_run = ?3",
+            params![row.id, row.json, row.next_run, next_run],
+        )?;
+        Ok(n > 0)
+    }
+
+    /// 実行記録を足して ID を返す。古いものは消す。
+    pub fn add_schedule_run(&self, schedule_id: i64, r: &ScheduleRun) -> rusqlite::Result<i64> {
+        let mut c = self.db.lock().unwrap();
+        let tx = c.transaction()?;
+        tx.execute(
+            "INSERT INTO schedule_run (schedule_id, started_at, finished_at, trigger, outcome, message, items) VALUES (?1,?2,?3,?4,?5,?6,?7)",
+            params![schedule_id, r.started_at, r.finished_at, r.trigger, r.outcome, r.message, r.items.to_string()],
+        )?;
+        let id = tx.last_insert_rowid();
+        tx.execute(
+            "DELETE FROM schedule_run WHERE schedule_id = ?1 AND id NOT IN
+             (SELECT id FROM schedule_run WHERE schedule_id = ?1 ORDER BY id DESC LIMIT ?2)",
+            params![schedule_id, SCHEDULE_RUN_MAX],
+        )?;
+        tx.commit()?;
+        Ok(id)
+    }
+    pub fn finish_schedule_run(&self, id: i64, r: &ScheduleRun) -> rusqlite::Result<()> {
+        let c = self.db.lock().unwrap();
+        c.execute(
+            "UPDATE schedule_run SET finished_at = ?2, outcome = ?3, message = ?4, items = ?5 WHERE id = ?1",
+            params![id, r.finished_at, r.outcome, r.message, r.items.to_string()],
+        )?;
+        Ok(())
+    }
+    /// 新しい順。
+    pub fn schedule_runs(&self, schedule_id: i64, limit: i64) -> Vec<ScheduleRun> {
+        let c = self.db.lock().unwrap();
+        let Ok(mut st) = c.prepare(
+            "SELECT started_at, finished_at, trigger, outcome, message, items FROM schedule_run WHERE schedule_id = ?1 ORDER BY id DESC LIMIT ?2",
+        ) else {
+            return vec![];
+        };
+        st.query_map(params![schedule_id, limit], |r| {
+            Ok(ScheduleRun {
+                started_at: r.get(0)?,
+                finished_at: r.get(1)?,
+                trigger: r.get(2)?,
+                outcome: r.get(3)?,
+                message: r.get(4)?,
+                items: serde_json::from_str(&r.get::<_, String>(5)?).unwrap_or_default(),
+            })
+        })
+        .map(|it| it.flatten().collect())
+        .unwrap_or_default()
     }
 
     /// 同じパスへの再エクスポートは上書き。

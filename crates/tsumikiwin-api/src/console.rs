@@ -44,7 +44,7 @@ pub struct Entry {
     pub seq: u64,
     /// UNIX ミリ秒（開始時刻）
     pub t: u64,
-    /// `query`（一覧・詳細）/ `action`（起動・停止など）/ `job`（pull・build など）/ `stream`（ログ・イベント）/ `autostart`
+    /// `query`（一覧・詳細）/ `action`（起動・停止など）/ `job`（pull・build など）/ `stream`（ログ・イベント）/ `autostart` / `schedule`
     pub kind: &'static str,
     pub command: String,
     /// `running` / `success` / `failure` / `partial_failure` / `timeout` / `cancelled` / `launch_error` / `stream_start`
@@ -54,7 +54,7 @@ pub struct Entry {
     /// 標準出力と標準エラー（先頭だけ）
     pub output: String,
     pub truncated: bool,
-    /// 要求を出した画面（`containers` など）。画面は同じ画面のタブだけを再利用する。自動起動は `autostart`
+    /// 要求を出した画面（`containers` など）。画面は同じ画面のタブだけを再利用する。自動起動は `autostart`、スケジュールは `schedule`
     pub screen: String,
     /// ジョブ（pull・build など）の ID。画面は実行中の出力を `/api/jobs/<id>/stream` で受け取る
     pub job_id: Option<String>,
@@ -96,7 +96,7 @@ fn clip(s: &str) -> (String, bool) {
     }
 }
 
-fn join_output(stdout: &str, stderr: &str) -> String {
+pub(crate) fn join_output(stdout: &str, stderr: &str) -> String {
     match (stdout.trim().is_empty(), stderr.trim().is_empty()) {
         (_, true) => stdout.to_string(),
         (true, false) => stderr.to_string(),
@@ -124,7 +124,7 @@ impl ConsoleStore {
             ms: 0,
             output: String::new(),
             truncated: false,
-            screen: if kind == "autostart" { "autostart".into() } else { current_screen() },
+            screen: if matches!(kind, "autostart" | "schedule") { kind.into() } else { current_screen() },
             job_id,
         };
         let mut m = self.map.lock().unwrap();

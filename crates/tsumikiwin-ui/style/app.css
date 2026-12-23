@@ -258,3 +258,12 @@ button.cl-tab { padding:5px 12px; } button.cl-tab:hover, .cl-tab:hover { backgro
 .bstore{transform:translate(-100%,-50%);align-items:flex-end;padding:2px 8px;border-radius:6px;background:#f6e0b9;color:#3b2a10}.bstore:hover{background:#ffeccb}.bstore>*{max-width:150px;overflow:hidden;text-overflow:ellipsis}
 .btag.sel,.bstore.sel{box-shadow:0 0 0 3px #fff,0 0 0 6px var(--ink)}.bstore.joined{box-shadow:0 0 0 3px var(--accent)}.bstage button:focus-visible{outline:3px solid #ffd873;outline-offset:3px}
 @media(prefers-reduced-motion:reduce){.bbody{transition:none}}
+/* スケジュール */
+.schedules { display:grid; gap:10px; }
+.sched { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:14px; align-items:center; } .sched.off .sched-main { opacity:.6; }
+.sched-main { min-width:0; overflow-wrap:anywhere; } .sched-title { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+.sched-cmd { display:block; font:12px/1.6 Consolas,monospace; background:var(--bg); border-radius:6px; padding:3px 8px; margin:4px 0; }
+.sched-act { display:flex; gap:6px; flex-wrap:wrap; justify-content:flex-end; align-items:center; }
+.sched-set { border:1px solid var(--line); border-radius:8px; margin:0; padding:6px 10px; display:flex; flex-wrap:wrap; gap:4px 14px; } .sched-set legend { font-size:12px; color:var(--muted); }
+.sched-history { width:min(900px,95vw); } .sched-history pre.log { width:100%; height:auto; max-height:30vh; margin:0; }
+@media (max-width:1100px) { .sched { grid-template-columns:1fr; } .sched-act { justify-content:flex-start; } }
