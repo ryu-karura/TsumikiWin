@@ -12,6 +12,8 @@ Web UI。Leptos 0.8 の CSR を wasm32 にビルドし（`trunk build`）、`tsu
 - `src/map.rs`：接続図（データ、設定の変更、線の図）。線の図の線は描画の後に要素の位置を測って SVG で描く。入力欄は行の増減のときだけ作り直す
 - `src/map/layout.rs`：積み木の図のタブの組分け・配置・線の通り道の計算（画面に触れない。テストあり）。`src/map/blocks.rs`：その描画
 - `src/schedule.rs`：スケジュール（一覧、編集、実行の記録）
+- `src/terminal.rs`：コンテナのターミナル（同梱の xterm.js を `wasm_bindgen` で呼ぶ。通信の形式は `tsumikiwin-api` の `ws::container_exec`）
+- `vendor/`：同梱している xterm.js。編集しない。更新の手順は `vendor/README.md`
 - `src/charts.rs`：インライン SVG のグラフ
 - `src/console.rs`：画面下のコンソール（実行した wslc コマンドと結果。実行ごとにタブ、同じ画面の終わったタブだけ再利用。トップバーで表示・非表示、ブラウザーに保存）
 - 画面を切り替えるときは `api::set_screen` を先に呼ぶ（要求に `X-TSW-Screen` を付け、コンソールのタブを画面ごとに分ける）。定期処理は `pages::every`（破棄時に止まる）を使う
@@ -30,6 +32,7 @@ Web UI。Leptos 0.8 の CSR を wasm32 にビルドし（`trunk build`）、`tsu
 ## 制約
 
 - 外部資産（CDN・Web フォント・アイコンフォント）を使わない。アイコンは文字記号、グラフはインライン SVG
+- JavaScript のライブラリは npm の配布物を `vendor/` に置いて `index.html` から読む。足すときは `about.hbs` に版とライセンス文を書く
 - CSP（`script-src 'self' 'wasm-unsafe-eval'`）に従う。インラインスクリプトを足さない
 - `index.html` の `data-wasm-opt="0"` は外さない（trunk の `wasm-opt` が最新の rustc の出力で失敗したため）
 

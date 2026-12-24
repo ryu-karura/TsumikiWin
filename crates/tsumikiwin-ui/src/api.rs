@@ -23,7 +23,7 @@ fn screen() -> &'static str {
 pub fn set_csrf(t: &str) {
     CSRF.with(|c| *c.borrow_mut() = t.to_string());
 }
-fn csrf() -> String {
+pub(crate) fn csrf() -> String {
     CSRF.with(|c| c.borrow().clone())
 }
 

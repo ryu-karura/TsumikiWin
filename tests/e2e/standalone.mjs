@@ -323,6 +323,50 @@ await step("共通のシークレットを登録し、コンテナの作成で�
   }
 });
 
+await step("起動中のコンテナだけでターミナルを開け、コマンドを実行できる", async () => {
+  await page.click("a.navitem:has-text('コンテナ')");
+  const button = (name) => page.locator("tbody tr", { hasText: name }).locator("button.term-open");
+  await button("web").waitFor();
+  assert.equal(await button("db").isDisabled(), true); // 停止中
+  await button("web").click();
+  const text = () => page.locator(".term-screen .xterm-rows").innerText();
+  const shows = (t) => page.waitForFunction((t) => document.querySelector(".term-screen .xterm-rows")?.textContent.replaceAll("\u00a0", " ").includes(t), t);
+  await shows("fake /bin/sh");
+  assert.equal(await page.locator("#terminal-state").innerText(), "接続済み");
+  // 開いたらすぐに打てる
+  await page.keyboard.type("echo himitsu-term");
+  await page.keyboard.press("Enter");
+  await shows("exec: echo himitsu-term");
+  if (process.env.SHOT_TERMINAL) await page.screenshot({ path: process.env.SHOT_TERMINAL });
+  await page.keyboard.type("exit 3");
+  await page.keyboard.press("Enter");
+  await page.waitForSelector("#terminal-message:has-text('終了コード 3')");
+  await page.click("#terminal-restart");
+  await page.waitForFunction(() => document.querySelector("#terminal-state")?.textContent === "接続済み");
+  await shows("fake /bin/sh");
+  assert.ok(!(await text()).includes("himitsu-term"));
+  await page.selectOption("#terminal-shell", "/bin/bash");
+  await shows("fake /bin/bash");
+  // Ctrl+V は貼り付けになる
+  await ctx.grantPermissions(["clipboard-read", "clipboard-write"], { origin });
+  await page.evaluate(() => navigator.clipboard.writeText("pasted-line"));
+  await page.locator(".term-screen .xterm-helper-textarea").focus();
+  await page.keyboard.press("Control+V");
+  await page.keyboard.press("Enter");
+  await shows("exec: pasted-line");
+  for (const width of [760, 420]) {
+    await page.setViewportSize({ width, height: 700 });
+    if (width === 760) assert.equal(await noOverflow(), true);
+    assert.equal(await page.evaluate(() => { const d = document.querySelector("#terminal-dialog"); return d.scrollWidth - d.clientWidth; }), 0, `幅 ${width}`);
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.click("#terminal-dialog button:has-text('閉じる')");
+  await page.waitForFunction(() => !document.querySelector("#terminal-dialog"));
+  const log = await (await ctx.request.get(`${origin}/api/console`)).text();
+  assert.match(log, /container exec --interactive --tty aaaa1111 \/bin\/sh/);
+  assert.ok(!log.includes("himitsu-term"));
+});
+
 await step("コンソールを開くと、実行ごとのタブにコマンドと結果が出る", async () => {
   await page.click("#console-toggle");
   await page.waitForSelector("#console");

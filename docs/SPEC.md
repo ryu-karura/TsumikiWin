@@ -25,6 +25,11 @@ WSL 標準のコンテナ CLI `wslc.exe` を画面で操作できるようにす
 ## 3. 機能
 
 - コンテナの一覧と操作（実行・起動・停止・再起動・削除・ログ）、イメージの一覧・pull・削除・クリーンアップ、ボリュームとネットワークの一覧・作成・削除、共通のシークレットの管理
+- ターミナル：コンテナ画面の「ターミナル」で、起動中のコンテナのシェル（`/bin/sh` か `/bin/bash`）を開き、対話でコマンドを実行する（`container exec --interactive --tty`、`GET /api/containers/{id}/exec` の WebSocket）
+  - 停止中のコンテナでは開けない。ボタンを押せなくし、開く直前にサーバーも一覧で状態を確かめる
+  - 実行者は画面のほかの操作と同じ（5.1 節）。端末（ConPTY）は、操作するユーザーのトークンで起動した補助プロセス（自分の EXE の `pty-host`）の中で作る。サービス（LocalSystem）の中では作らない
+  - 閉じる・シェルの切り替え・ログアウト・セッションの期限切れで、端末の `wslc` を終わらせる。画面を離れた後の再接続はできない
+  - 残す記録は、開いたコマンドと開始・終了だけ（コンソール、wslc コマンドログ、監査）。打った内容と出力は残さない
 - コンテナ実行の入力：イメージ、名前、ポート、ボリューム、環境変数、起動コマンド、CPU、メモリ、GPU、再起動ポリシー、終了時の削除。「実行」（`container run`）と、起動しない「作成のみ」（`container create`）を選べる
 - イメージの一覧と接続図のイメージから、イメージを入れた状態で作成の入力を開ける。このとき履歴とテンプレートは同じイメージ（タグ違いを含む）を先頭に並べ、選んでもイメージ欄は変えない
 - 作り直し：`container inspect` から実行設定を読み、編集して作成する。既定は別名で追加。置き換えは、入力を検査してから元を `remove --force` して作成する（`wslc` に改名・設定変更はない）。読み取れない設定（GPU、ラベル、追加ネットワークなど）は引き継がない
@@ -83,7 +88,7 @@ WSL 標準のコンテナ CLI `wslc.exe` を画面で操作できるようにす
 |---|---|
 | `wslc-model` | wslc の JSON 出力（JSON Lines / inspect 配列）の型とパーサ |
 | `wslc-commands` | 画面操作 → wslc 引数（シェル文字列を作らない引数ビルダー、引数インジェクション検証、ログ用の伏せ字表示） |
-| `wslc-runner` | wslc 子プロセス実行。終了コード判定、一部失敗の突合、タイムアウト、ストリーム、wslc コマンドログ。Windows は `CreateProcessAsUserW` + Job Object |
+| `wslc-runner` | wslc 子プロセス実行。終了コード判定、一部失敗の突合、タイムアウト、ストリーム、対話端末（ConPTY）、wslc コマンドログ。Windows は `CreateProcessAsUserW` + Job Object |
 | `winauth` | `LogonUserW` 認証、許可グループ、UAC トークン選択、プロファイルのロード |
 | `tsumikiwin-api` | axum の REST / WebSocket。CSRF、Host/Origin 検査、ロックアウト、監査、ジョブ、自動起動、スケジュール、リソース収集 |
 | `tsumikiwin-svc` | サーバー本体（SCM、TLS = rustls + ring、設定、保存先、ログ、Web UI 埋め込み、イベントログ、`install` / `uninstall`、単体モード）。画面アプリからも lib として使う |
@@ -156,7 +161,7 @@ UI とバックエンドは HTTP(S) で分ける（Tauri IPC は使わない）�
 
 - `wslc` の引数は `Vec<OsString>` で組み立て、シェルを通さない。位置引数が `-` で始まるものは拒否する
 - パスワードは引数に載せず標準入力で渡し、使い終わったら消去する（`zeroize`）。ビルドのシークレットの値は、`wslc` の子プロセスの環境変数で渡す（引数には変数名だけが現れる）。共通のシークレットの値は標準入力で渡す
-- 状態を変える API は CSRF トークン必須。Host / Origin を検査する。ログイン失敗はロックアウト
+- 状態を変える API は CSRF トークン必須。Host / Origin を検査する。ターミナルの WebSocket はヘッダーを付けられないため、最初のメッセージで CSRF トークンを受け取り、合うまで何も実行しない（Origin の検査はポートを区別しないため、同じ PC の別のポートで動くページを防げない）。ログイン失敗はロックアウト
 - サービスはループバックで待ち受ける。LAN 公開は正規の証明書の指定が必須
 - サービス連携でログインできるのは許可グループ `TsumikiWinUsers` のメンバー（案A。サービスアカウント 1 つに絞る案は採らない）
 - 単体モードは `127.0.0.1` の HTTP。Cookie は `HttpOnly; SameSite=Strict`、管理者モードは使えない
@@ -174,6 +179,7 @@ GitHub Releases の `TsumikiWin-v<版>-windows-x64.zip`（`tsumikiwin.exe` と `
 | `tsumikiwin-svc.exe service-start` / `service-stop` | 管理者。サービスの開始・停止（画面のサービス管理が UAC で呼ぶ） |
 | `tsumikiwin-svc.exe service-start-type <delayed-auto\|auto\|manual\|disabled>` | 管理者。起動方法の変更（`sc config start=`） |
 | `tsumikiwin-svc.exe standalone` | 単体サーバを前面で起動し URL を表示（開発・診断・E2E） |
+| `tsumikiwin.exe pty-host …` / `tsumikiwin-svc.exe pty-host …` | 内部用。ターミナルの補助プロセスとして自分自身を起動するときに使う |
 | `tsumikiwin-svc.exe --console` | サービス本体を前面で起動（開発・診断）。`--no-auth` を付けると認証なし（5.2 節） |
 
 ## 8. 未実装・未検証
