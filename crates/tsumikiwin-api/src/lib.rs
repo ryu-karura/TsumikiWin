@@ -354,7 +354,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/schedules/{id}/run", post(schedule::run_now))
         .route("/schedules/{id}/cancel", post(schedule::cancel))
         .route("/schedules/{id}/runs", get(schedule::runs))
-        .route("/settings/user", get(h::settings_get).put(h::settings_put))
+        .route("/settings/user", get(h::settings_get).put(h::settings_put).patch(h::settings_patch))
         .route("/settings/wslc", get(h::settings_wslc_unsupported).put(h::settings_wslc_unsupported))
         .route("/service/status", get(h::service_status))
         .route("/service/start-type", axum::routing::put(h::service_start_type))

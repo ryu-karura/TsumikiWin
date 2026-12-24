@@ -209,6 +209,24 @@ async fn settings_are_per_user() {
 }
 
 #[tokio::test]
+async fn settings_patch_changes_only_given_keys() {
+    let a = app();
+    let (s, c) = login(&a, "alice", false).await;
+    let uri = "/api/settings/user";
+    assert_eq!(call(&a, "PATCH", uri, Some(&s), None, Some(json!({"x":"1"}))).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(call(&a, "PATCH", uri, Some(&s), Some(&c), Some(json!([1]))).await.status, StatusCode::BAD_REQUEST);
+    // 未保存のときの null は何も残さない
+    for (patch, want) in [
+        (json!({"x":null,"theme":"dark"}), json!({"theme":"dark"})),
+        (json!({"x":"1"}), json!({"theme":"dark","x":"1"})),
+        (json!({"x":null}), json!({"theme":"dark"})),
+    ] {
+        assert_eq!(call(&a, "PATCH", uri, Some(&s), Some(&c), Some(patch)).await.status, StatusCode::OK);
+        assert_eq!(call(&a, "GET", uri, Some(&s), None, None).await.body, want);
+    }
+}
+
+#[tokio::test]
 async fn session_idle_timeout() {
     let a = app_with(ApiConfig { secure_cookie: false, idle_timeout: Duration::from_millis(150), ..Default::default() });
     let (sid, _) = login(&a, "rt", false).await;

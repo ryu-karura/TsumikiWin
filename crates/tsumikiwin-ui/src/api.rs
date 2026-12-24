@@ -77,6 +77,7 @@ pub async fn call(method: &str, path: &str, body: Option<Value>) -> Reply {
     let b = match method {
         "POST" => Request::post(&url),
         "PUT" => Request::put(&url),
+        "PATCH" => Request::patch(&url),
         "DELETE" => Request::delete(&url),
         _ => Request::get(&url),
     };

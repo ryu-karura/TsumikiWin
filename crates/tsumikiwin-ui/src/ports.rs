@@ -130,18 +130,8 @@ pub fn ExcludePanel() -> impl IntoView {
         }
         busy.set(true);
         spawn_local(async move {
-            // ほかの設定を消さないよう、取り直してからこの項目だけを変える
-            let mut r = call("GET", "/settings/user", None).await;
-            if r.status == 200 && r.body.is_object() {
-                let mut body = r.body.clone();
-                if let Some(o) = body.as_object_mut() {
-                    match &value {
-                        Some(v) => o.insert(KEY.into(), json!(v)),
-                        None => o.remove(KEY),
-                    };
-                }
-                r = call("PUT", "/settings/user", Some(body)).await;
-            }
+            // 渡した項目だけが変わる。null は保存した値を消す
+            let r = call("PATCH", "/settings/user", Some(json!({ KEY: value }))).await;
             busy.set(false);
             if r.ok() {
                 saved.set(Some(value.unwrap_or_else(|| DEFAULT_EXCLUDE.into())));
