@@ -124,7 +124,7 @@ fn main() {
         ["container", "list", ..] => out(
             &args,
             concat!(
-                "{\"ID\":\"aaaa1111\",\"Names\":\"web\",\"Image\":\"nginx\",\"State\":\"running\",\"Ports\":\"0.0.0.0:8080->80/tcp\"}\n",
+                "{\"ID\":\"aaaa1111\",\"Names\":\"web\",\"Image\":\"nginx\",\"State\":\"running\",\"Ports\":\"0.0.0.0:8080->80/tcp, 0.0.0.0:2525->25/tcp\"}\n",
                 "{\"ID\":\"bbbb2222\",\"Names\":\"db\",\"Image\":\"postgres\",\"State\":\"exited\"}\n"
             ),
         ),

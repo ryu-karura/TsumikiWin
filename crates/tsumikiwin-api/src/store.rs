@@ -116,6 +116,15 @@ impl Store {
         let c = self.db.lock().unwrap();
         c.query_row("SELECT json FROM user_settings WHERE sid = ?1", params![sid], |r| r.get(0)).ok()
     }
+    /// 渡した項目だけを変える（値が null の項目は消す）。1 つの SQL で行い、同時に保存したほかの項目を消さない。
+    pub fn patch_settings(&self, sid: &str, json: &str) -> rusqlite::Result<()> {
+        let c = self.db.lock().unwrap();
+        c.execute(
+            "INSERT INTO user_settings (sid, json) VALUES (?1, json_patch('{}', ?2)) ON CONFLICT(sid) DO UPDATE SET json = json_patch(json, ?2)",
+            params![sid, json],
+        )?;
+        Ok(())
+    }
     pub fn put_settings(&self, sid: &str, json: &str) -> rusqlite::Result<()> {
         let c = self.db.lock().unwrap();
         c.execute(
