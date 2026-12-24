@@ -363,7 +363,7 @@ fn run_label(h: &Value) -> String {
 /// テンプレートのファイル（リポジトリの `templates/*.json`）を読む。
 /// 入力欄に入らない項目を黙って捨てないように、項目名と型を検査する。
 fn parse_template(text: &str) -> Result<Value, String> {
-    const TEXT: &str = "文字列";
+    const TEXT: &str = "改行を含まない文字列";
     const LIST: &str = "文字列の配列（1 件に改行を含めない）";
     const FLAG: &str = "true か false";
     let check = |v: &Value, prefix: &str, known: &[(&str, &'static str)]| -> Result<(), String> {
@@ -383,6 +383,7 @@ fn parse_template(text: &str) -> Result<Value, String> {
                 FLAG => v.is_boolean(),
                 _ => true,
             };
+            // null は省略と同じ
             if !ok && !v.is_null() {
                 return Err(format!("{prefix}{k} は{want}で書いてください"));
             }
@@ -1599,6 +1600,7 @@ mod tests {
             (r#"{"spec":{"image":"a","volumes":[1]}}"#, "spec.volumes"),
             (r#"{"spec":{"image":"a","env":["A=1\nB=2"]}}"#, "spec.env"),
             (r#"{"spec":{"image":"a","cpus":1.5}}"#, "spec.cpus"),
+            (r#"{"spec":{"image":"a","name":"a\nb"}}"#, "spec.name は改行を含まない文字列"),
             (r#"{"spec":{"image":"a","gpus":"true"}}"#, "spec.gpus"),
             (r#"{"steps":"x","spec":{"image":"a"}}"#, "steps"),
         ] {
