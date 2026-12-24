@@ -5,7 +5,7 @@
 //! - `utf16` を含む引数があれば UTF-16LE（BOM 付き）で出力する
 //! - コンテナは実行中の `web` と停止中の `db`。状態は持たない（操作しても変わらない）
 //! - `container exec <ID> /bin/sh -c <行>` は行をそのまま出力する。行が `exit <n>` ならその終了コードで終わる。`now` なら毎回違う値を出す
-//! - `container exec --interactive --tty <ID> <シェル>` は対話端末。打った行を `exec: <行>` と返す。`exit <n>` で終わり、`size` は端末の大きさを出す（Windows のみ）
+//! - `container exec --interactive --tty <ID> <シェル>` は対話端末。打った行を `exec: <行>` と返す。`err <文字>` は標準エラーにも出す。`exit <n>` で終わり、`size` は端末の大きさを出す（Windows のみ）
 //! - 最初の引数が `pty-host` なら、対話端末の補助プロセスとして動く（`wslc_runner::run_host_if_requested`）
 //! - シークレットは `db_password` があり、`web` と `db` が使う。書き込みは標準入力の長さが合うときだけ成功する
 //! - `image build` は、受け取ったシークレットを `id=値`（ファイルは `id=パス`）の形で出力する（伏せ字のテスト用）。変数が無ければ失敗
@@ -73,6 +73,9 @@ fn shell(name: &str) {
                 put(&format!("\r\nexec: {l}\r\n"));
                 if cfg!(windows) && l == "size" {
                     let _ = std::process::Command::new("cmd").args(["/c", "mode", "con"]).stdin(std::process::Stdio::null()).status();
+                }
+                if let Some(m) = l.strip_prefix("err ") {
+                    eprint!("stderr: {m}\r\n");
                 }
                 put("# ");
             }

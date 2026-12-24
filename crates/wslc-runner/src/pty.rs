@@ -259,8 +259,11 @@ use crate::conpty::host;
 
 #[cfg(not(windows))]
 fn host(_size: TerminalSize, exe: &Path, args: &[OsString]) -> io::Result<u32> {
+    use std::os::fd::AsFd;
     use std::process::{Command, Stdio};
-    let mut child = Command::new(exe).args(args).stdin(Stdio::piped()).spawn()?;
+    // 端末と同じく標準エラーも出力に合流させる。自分の標準エラーを継がせると、端末の内容が wslc コマンドログに残る
+    let stderr = Stdio::from(io::stdout().as_fd().try_clone_to_owned()?);
+    let mut child = Command::new(exe).args(args).stdin(Stdio::piped()).stderr(stderr).spawn()?;
     let (ev, rx) = mpsc::channel();
     if let Some(w) = child.stdin.take() {
         pump_input(w, ev);
