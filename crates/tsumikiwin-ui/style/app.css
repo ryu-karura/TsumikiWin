@@ -278,5 +278,7 @@ button.cl-tab { padding:5px 12px; } button.cl-tab:hover, .cl-tab:hover { backgro
 .secret-head { margin:6px 0 0; } .secret-row { display:grid; grid-template-columns:minmax(0,1fr) auto minmax(0,1.6fr) auto; gap:6px; }
 .secret-row input { min-width:0; } .secret-row input, .secret-row select { font-size:12px; } .secret-note { margin:0; font-size:12px; } .secret-note p { margin:0 0 4px; } .secret-note code.cmd { white-space:pre-wrap; }
 @media (max-width:600px) { .secret-row { grid-template-columns:minmax(0,1fr) auto; } }
+.ports { max-width:220px; } .ports > * { display:inline-block; margin-right:10px; white-space:nowrap; }
+#browser-exclude { width:100%; resize:vertical; font:12px/1.6 Consolas,monospace; } #browser-panel .bar { margin:0; }
 textarea.masked { -webkit-text-security:disc; }
 @media (max-width:600px) { #secrets-table td { overflow-wrap:anywhere; } #secrets-table td.act { white-space:normal; } }

@@ -1,7 +1,8 @@
 //! 各画面。一覧は 10 秒ごとのポーリングで更新（6.2 節）。
 
-use crate::api::{self, call, first_host_port};
+use crate::api::{self, call};
 use crate::image_build::BuildDialog;
+use crate::ports::{parse_ports, port_link, BrowserPorts, ExcludePanel};
 use crate::secrets::SecretPicker;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -175,10 +176,26 @@ pub fn Home(healthy: RwSignal<Option<bool>>, version: RwSignal<String>, session:
     }
 }
 
+/// 一覧の「ポート」列。公開ポートごとに PC 側の番号を出す。解釈できないものは元の文字列のまま出す。
+fn ports_cell(ports: &str, running: bool, browser: BrowserPorts) -> AnyView {
+    let list = parse_ports(ports);
+    if list.is_empty() {
+        return view! { <span class="muted">{ports.to_string()}</span> }.into_any();
+    }
+    list.into_iter()
+        .map(|p| {
+            let label = p.host.clone();
+            port_link(p, label, running, browser)
+        })
+        .collect_view()
+        .into_any()
+}
+
 #[component]
 pub fn Containers() -> impl IntoView {
     let (rows, error, bump) = use_list("/containers?all=true");
     let (stats, _, _) = use_list("/containers/stats");
+    let browser = BrowserPorts::new();
     let stat_of = move |id: &str, key: &str| -> String {
         stats
             .get()
@@ -262,7 +279,6 @@ pub fn Containers() -> impl IntoView {
                         let name = r["summary"]["Names"].as_str().unwrap_or("").to_string();
                         let running = r["running"] == true;
                         let ports = r["summary"]["Ports"].as_str().unwrap_or("").to_string();
-                        let port = first_host_port(&ports);
                         let (sid, sid2, sid3) = (id.clone(), id.clone(), id.clone());
                         let cname = container_name(&r);
                         let (rid, rname) = (id.clone(), cname.clone());
@@ -279,7 +295,7 @@ pub fn Containers() -> impl IntoView {
                                 <td>{move || stat_of(&sid, "CPUPerc")}</td>
                                 <td>{move || { let u = stat_of(&sid2, "MemUsage"); let p = stat_of(&sid2, "MemPerc"); if p == "—" { u } else { format!("{u}（{p}）") } }}</td>
                                 <td>{move || stat_of(&sid3, "PIDs")}</td>
-                                <td>{match port { Some(p) => view! { <a href=format!("http://localhost:{p}") target="_blank" rel="noopener">{format!("{p} ↗")}</a> }.into_any(), None => view! { <span class="muted">{ports.clone()}</span> }.into_any() }}</td>
+                                <td class="ports">{ports_cell(&ports, running, browser)}</td>
                                 <td><button class="pill" class:on=is_auto disabled=move || !auto.available() aria-pressed=move || is_auto.get().to_string()
                                     title=move || if is_auto.get() { "自動起動します。クリックで手動に戻します" } else { "手動起動です。クリックで自動起動にします" }
                                     on:click=move |_| auto.set(&cn2, !is_auto.get_untracked(), notice)>{move || if is_auto.get() { "⏻ 自動" } else { "手動" }}</button></td>
@@ -1160,7 +1176,7 @@ pub fn Settings(
     let when = move || auto.data.with(|d| d["when"].as_str().map(String::from));
 
     view! {
-        <div class="heading"><div><h1>"設定"</h1><p>"コンテナの起動方法・動作モード・このセッション"</p></div></div>
+        <div class="heading"><div><h1>"設定"</h1><p>"コンテナの起動方法・動作モード・ブラウザーで開かないポート・このセッション"</p></div></div>
         <NoticeBar n=notice />
         <div class="settings">
             <section class="panel" id="autostart-panel">
@@ -1282,6 +1298,7 @@ pub fn Settings(
                     <p class="sm muted">"サービスとして登録すると、ログオン前から常時動作し、Windows へのサインイン時にコンテナを自動起動できます。"</p>
                     <button id="open-service" on:click=move |_| on_open_service()>"サービス管理を開く →"</button>
                 </section>
+                <ExcludePanel />
                 <section class="panel" id="session-panel">
                     <h3>"このセッション"</h3>
                     <dl class="kv">

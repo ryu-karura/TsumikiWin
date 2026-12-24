@@ -119,26 +119,9 @@ pub fn ws_url(path: &str) -> String {
     format!("{proto}://{}/api{path}{sep}screen={}", loc.host().unwrap_or_default(), screen())
 }
 
-/// コンテナの公開ポート文字列から `http://localhost:<port>` を作る（最初のホストポート）。
-pub fn first_host_port(ports: &str) -> Option<u16> {
-    // 例: "0.0.0.0:8080->80/tcp" または JSON 文字列化された配列
-    let i = ports.find("->")?;
-    let head = &ports[..i];
-    let digits: String = head.chars().rev().take_while(|c| c.is_ascii_digit()).collect::<Vec<_>>().into_iter().rev().collect();
-    digits.parse().ok().filter(|p| *p > 0)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn port_extract() {
-        assert_eq!(first_host_port("0.0.0.0:8080->80/tcp"), Some(8080));
-        assert_eq!(first_host_port("[\"127.0.0.1:9000->80/tcp\"]"), Some(9000));
-        assert_eq!(first_host_port("80/tcp"), None);
-        assert_eq!(first_host_port(""), None);
-    }
 
     #[test]
     fn message_prefers_error() {
