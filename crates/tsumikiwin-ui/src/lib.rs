@@ -8,6 +8,7 @@ mod map;
 mod pages;
 mod schedule;
 mod secrets;
+mod terminal;
 
 use api::call;
 use leptos::prelude::*;

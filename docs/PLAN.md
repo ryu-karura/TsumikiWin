@@ -15,7 +15,7 @@
 
 ### 機能が無い
 
-- Exec タブ（ConPTY の対話端末）、Files タブ
+- Files タブ
 - wslc の `settings.yaml` の編集
 - 名前付きパイプ SSO、証明書ピン留め
 - Compose
@@ -36,6 +36,15 @@ Linux と GitHub Actions（windows-latest）のテストは偽 wslc を使う。
 - コンテナの自動起動（`WTSQueryUserToken`、サインインの通知）
 - スケジュール実行（予定ごとの `WTSQueryUserToken`、ロック中・切断中・スリープからの復帰後の動作）
 - 画面からのサービス管理（UAC 経由の開始・停止・起動方法の変更、サービス自身による停止・解除）
+
+### ターミナル
+
+ConPTY の動作（入力、大きさの変更、終了コード）は、GitHub Actions の Windows で偽 wslc を使って確かめている。
+
+- `container exec` の `--interactive` と `--tty`（help の採取結果が `FACTS.md` に無い）と、実際のシェルでの入力・表示・大きさの変更（`vi`・`top`、日本語、矢印キー、Ctrl+C）
+- サービスからの起動：ユーザーのトークンで起動した補助プロセス（`pty-host`）での ConPTY。別のユーザーでの接続（`LogonUserW` のトークン）と管理者モードでも確かめる
+- 閉じたときに、コンテナの中のシェルと実行中のコマンドも終わるか
+- シェルの無いイメージでの終了コード（126・127 と見なして案内を出している）
 
 ### エクスポート・インポート
 

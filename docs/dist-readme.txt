@@ -52,6 +52,12 @@ TsumikiWin（wslc 用 GUI 管理ツール）
     tsumikiwin-svc.exe service-start / service-stop
     tsumikiwin-svc.exe service-start-type delayed-auto|auto|manual|disabled
 
+【コンテナのターミナル】
+  「コンテナ」画面で、起動中のコンテナの「ターミナル」を押すと、コンテナの中のシェルでコマンドを実行できる。
+  シェルは /bin/sh と /bin/bash から選ぶ。どちらも無いイメージと、停止中のコンテナでは使えない。
+  文字を選んで Ctrl+C でコピー、Ctrl+V で貼り付け。選んでいないときの Ctrl+C は、実行中のコマンドの中断になる。
+  閉じるとシェルも終わる。打った内容と出力は TsumikiWin の記録に残らない。
+
 【コンテナの作成】
   「コンテナ」画面の「+ コンテナ実行」か、「イメージ」画面の各行の「コンテナ作成」から作る。
   「実行」は作成して起動、「作成のみ」は起動しない。

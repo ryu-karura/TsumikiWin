@@ -146,6 +146,8 @@ fn elevated(app: &AppHandle, f: fn() -> Result<(), String>, ok: &'static str) {
 }
 
 fn main() {
+    // 対話端末の補助プロセス（ユーザー本人の権限で起動される）のときは、ここで終わる
+    tsumikiwin_svc::run_host_if_requested();
     let hidden = std::env::args().any(|a| a == "--hidden");
     // 単体モードと同じ保存先にログを書く（サービス連携モードでも画面アプリ自身のログはここ）
     let paths = standalone::paths(&Options::default());

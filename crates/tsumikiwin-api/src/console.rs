@@ -44,7 +44,7 @@ pub struct Entry {
     pub seq: u64,
     /// UNIX ミリ秒（開始時刻）
     pub t: u64,
-    /// `query`（一覧・詳細）/ `action`（起動・停止など）/ `job`（pull・build など）/ `stream`（ログ・イベント）/ `autostart` / `schedule`
+    /// `query`（一覧・詳細）/ `action`（起動・停止など）/ `job`（pull・build など）/ `stream`（ログ・イベント）/ `terminal`（対話端末）/ `autostart` / `schedule`
     pub kind: &'static str,
     pub command: String,
     /// `running` / `success` / `failure` / `partial_failure` / `timeout` / `cancelled` / `launch_error` / `stream_start`

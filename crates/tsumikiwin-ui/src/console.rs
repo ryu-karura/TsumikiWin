@@ -83,6 +83,7 @@ fn kind_label(k: &str) -> &'static str {
         "action" => "操作",
         "job" => "ジョブ",
         "stream" => "ログ",
+        "terminal" => "端末",
         "autostart" => "自動起動",
         "schedule" => "スケジュール",
         _ => "",

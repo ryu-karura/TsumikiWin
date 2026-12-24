@@ -70,7 +70,7 @@ TsumikiWin が実行した `wslc` のコマンドを、1 回の実行につき 1
 |---|---|
 | コマンド | 実行した引数（シェル引用つきの表示用文字列） |
 | `user` | 実行したアカウント |
-| `outcome` | `success` / `failure` / `partial_failure` / `cancelled` / `timeout` / `launch_error`。ストリーム（logs・events）は `stream_start` と `stream_end` |
+| `outcome` | `success` / `failure` / `partial_failure` / `cancelled` / `timeout` / `launch_error`。ストリーム（logs・events）とターミナル（`container exec --interactive --tty`。打った内容と出力は残さない）は `stream_start` と `stream_end` |
 | `exit` | 終了コード（取れなければ `-1`） |
 | `ms` | 所要時間（ミリ秒） |
 | `stderr` | 失敗時だけ、標準エラーの先頭 500 文字（改行は空白に置換） |

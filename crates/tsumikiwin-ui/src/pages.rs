@@ -210,6 +210,8 @@ pub fn Containers() -> impl IntoView {
         });
     };
     let logs_for = RwSignal::new(None::<String>);
+    // ターミナルを開いているコンテナ（ID、名前）
+    let terminal_for = RwSignal::new(None::<(String, String)>);
     let auto = Autostart::new();
 
     let act = move |action: &'static str, ids: Vec<String>| {
@@ -253,7 +255,7 @@ pub fn Containers() -> impl IntoView {
             <button class="danger" disabled=move || selected.get().is_empty() on:click=move |_| act("remove", selected.get().into_iter().collect())>"削除"</button>
             <button class="primary" on:click=move |_| show_run.set(true)>"+ コンテナ実行"</button>
         </div>
-        <table>
+        <table class="containers">
             <thead><tr><th></th><th>"名前"</th><th>"イメージ"</th><th>"状態"</th><th>"CPU"</th><th>"メモリ（使用 / 上限）"</th><th>"PID"</th><th>"ポート"</th><th title="サービス・アプリの起動時に自動で起動するか（設定で変更・並べ替え）">"起動"</th><th></th></tr></thead>
             <tbody>
                 <For each=visible key=|r| r["summary"]["ID"].as_str().unwrap_or("").to_string() + r["summary"]["State"].as_str().unwrap_or("") let(r)>
@@ -266,6 +268,7 @@ pub fn Containers() -> impl IntoView {
                         let (sid, sid2, sid3) = (id.clone(), id.clone(), id.clone());
                         let cname = container_name(&r);
                         let (rid, rname) = (id.clone(), cname.clone());
+                        let (tid, tname) = (id.clone(), cname.clone());
                         let (cn1, cn2) = (cname.clone(), cname.clone());
                         let is_auto = Memo::new(move |_| auto.is_auto(&cn1));
                         let (i1, i2, i3, i4, i5) = (id.clone(), id.clone(), id.clone(), id.clone(), id.clone());
@@ -287,6 +290,8 @@ pub fn Containers() -> impl IntoView {
                                     <button on:click=move |_| act(if running { "stop" } else { "start" }, vec![i3.clone()])>{if running { "■" } else { "▶" }}</button>
                                     <button on:click=move |_| act("restart", vec![i4.clone()])>"⟳"</button>
                                     <button on:click=move |_| logs_for.set(Some(i5.clone()))>"ログ"</button>
+                                    <button class="term-open" disabled=!running title=if running { "コンテナの中でコマンドを実行します" } else { "起動中のコンテナだけで使えます" }
+                                        on:click=move |_| terminal_for.set(Some((tid.clone(), tname.clone())))>"ターミナル"</button>
                                     <button on:click=move |_| open_recreate(rid.clone(), rname.clone())>"作り直し"</button>
                                 </td>
                             </tr>
@@ -298,6 +303,7 @@ pub fn Containers() -> impl IntoView {
         <Show when=move || show_run.get()><RunDialog on_close=move |done| { show_run.set(false); if done { bump.update(|b| *b += 1); } } notice=notice recreate=None /></Show>
         {move || recreate.get().map(|r| view! { <RunDialog on_close=move |_| { recreate.set(None); bump.update(|b| *b += 1); } notice=notice recreate=Some(r) /> })}
         {move || logs_for.get().map(|id| view! { <LogsDialog id=id on_close=move || logs_for.set(None) /> })}
+        {move || terminal_for.get().map(|(id, name)| view! { <crate::terminal::TerminalDialog id=id name=name on_close=move || terminal_for.set(None) /> })}
     }
 }
 
