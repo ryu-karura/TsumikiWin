@@ -167,6 +167,9 @@ async fn terminal_input_resize_and_exit_code() {
         say(&t, "size");
         read_until(&mut t, " 77").await;
     }
+    // 標準エラーも端末の出力として届く（`Error` になると wslc コマンドログに残ってしまう）
+    say(&t, "err himitsu");
+    read_until(&mut t, "stderr: himitsu").await;
     say(&t, "exit 5");
     let (_, end) = read_until(&mut t, "\0").await;
     assert_eq!(end, Some(TerminalEvent::Exit(Some(5))));

@@ -164,9 +164,11 @@ async fn terminal(state: Arc<AppState>, s: Arc<Session>, id: String, mut socket:
                 Some(TerminalEvent::Error(e)) => alive = send_json(&mut socket, json!({ "error": e })).await,
                 Some(TerminalEvent::Exit(code)) => {
                     exit = code;
-                    if code.is_none() {
-                        outcome = "launch_error";
-                    }
+                    outcome = match code {
+                        Some(0) => "success",
+                        Some(_) => "failure",
+                        None => "launch_error",
+                    };
                     send_json(&mut socket, json!({ "exit": code })).await;
                     break;
                 }

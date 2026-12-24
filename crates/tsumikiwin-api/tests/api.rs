@@ -1192,6 +1192,7 @@ async fn terminal_runs_only_with_csrf_in_running_containers() {
     assert_eq!(e.len(), 1);
     assert_eq!(e[0]["command"], "wslc container exec --interactive --tty aaaa1111 /bin/bash");
     assert_eq!((&e[0]["exit_code"], &e[0]["screen"]), (&json!(7), &json!("containers")));
+    assert_eq!(e[0]["outcome"], "failure");
     assert!(!log.to_string().contains("himitsu"));
 
     // 同時に開ける数には上限があり、一覧や操作は止まらない。閉じれば空く
