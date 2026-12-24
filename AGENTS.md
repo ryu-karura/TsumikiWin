@@ -17,6 +17,7 @@ crates/tsumikiwin-api    REST / WebSocket（axum）
 crates/tsumikiwin-svc    サーバー本体・保存先・ログ・install（AGENTS.md あり）
 crates/tsumikiwin-ui     Web UI（Leptos / wasm32）（AGENTS.md あり）
 crates/tsumikiwin-desktop 画面アプリ tsumikiwin.exe（Tauri 2）
+templates/               コンテナのテンプレート（JSON。配布物に入れない）
 design/                  モックアップとスクリーンショット
 docs/                    仕様・デザイン方針・事実・未実装の一覧
 tests/e2e/               Playwright の E2E
@@ -71,6 +72,7 @@ cargo clippy -p tsumikiwin-ui --target wasm32-unknown-unknown
 | `docs/FACTS.md` | 実機で確かめた事実だけ（推測は書かない） |
 | `docs/PLAN.md` | 未実装と未確認の一覧だけ（済んだら消す） |
 | `docs/dist-readme.txt` | 配布 ZIP に `README.txt` として同梱する利用者向けの説明（開発者向けのことは書かない） |
+| `templates/README.md` | テンプレートの一覧・使い方・形式 |
 | フォルダの `AGENTS.md` | そのフォルダで作業するときの指示（設計の全文は書かず、docs を参照させる） |
 
 ### 文書の直し漏れを防ぐ

@@ -360,6 +360,15 @@ fn run_label(h: &Value) -> String {
     v.join(" ")
 }
 
+/// テンプレートのファイル（リポジトリの `templates/*.json`）を読む。
+fn parse_template(text: &str) -> Result<Value, &'static str> {
+    let v: Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|_| "JSON として読めません")?;
+    if v["spec"]["image"].as_str().is_none_or(|i| i.trim().is_empty()) {
+        return Err("テンプレートの形式ではありません（spec.image がありません）");
+    }
+    Ok(v)
+}
+
 /// 作り直すときの元コンテナと、引き継いだ設定。
 #[derive(Clone)]
 pub(crate) struct Recreate {
@@ -398,6 +407,8 @@ pub(crate) fn RunDialog(
     // 履歴に値を残していない環境変数の名前
     let masked = RwSignal::new(Vec::<String>::new());
     let template_name = RwSignal::new(String::new());
+    // ファイルから読み込んだテンプレートの手順
+    let steps = RwSignal::new(Vec::<String>::new());
     let save_env = RwSignal::new(false);
     let err = RwSignal::new(String::new());
     let saved = RwSignal::new(String::new());
@@ -509,7 +520,35 @@ pub(crate) fn RunDialog(
             fill(&h["spec"]);
             masked.set(h["masked"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect());
         }
+        steps.set(vec![]);
         picked.set(v);
+    };
+    let read_file = move |e| {
+        use wasm_bindgen::{prelude::Closure, JsCast};
+        let input = event_target::<web_sys::HtmlInputElement>(&e);
+        let Some(file) = input.files().and_then(|f| f.get(0)) else { return };
+        // 同じファイルをもう一度選べるようにする
+        input.set_value("");
+        let fail = move |why: &str| err.set(format!("テンプレートのファイルを読み込めません。{why}"));
+        if file.size() > 256.0 * 1024.0 {
+            return fail("256 KB 以下のファイルを選んでください");
+        }
+        let Ok(reader) = web_sys::FileReader::new() else { return };
+        let r = reader.clone();
+        let done = Closure::once_into_js(move || match parse_template(&r.result().ok().and_then(|t| t.as_string()).unwrap_or_default()) {
+            Ok(t) => {
+                fill(&t["spec"]);
+                masked.set(vec![]);
+                picked.set(String::new());
+                template_name.set(t["name"].as_str().unwrap_or("").to_string());
+                steps.set(t["steps"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect());
+                err.set(String::new());
+                saved.set(String::new());
+            }
+            Err(why) => fail(why),
+        });
+        reader.set_onloadend(Some(done.unchecked_ref()));
+        let _ = reader.read_as_text(&file);
     };
     // 2 つの選択欄のうち、最後に選んだほうだけを選択状態にする
     let picked_in = move |prefix: &str| Some(picked.get()).filter(|p| p.starts_with(prefix)).unwrap_or_default();
@@ -589,6 +628,12 @@ pub(crate) fn RunDialog(
                         view! { <option value=format!("t:{n}")>{n.clone()}</option> }
                     }).collect_view()}
                 </select></label>
+            <label>"テンプレートのファイルを読み込む（.json）"
+                <input id="template-file" type="file" accept=".json,application/json" on:change=read_file /></label>
+            <Show when=move || !steps.get().is_empty()>
+                <div class="msg template-steps"><p>"手順"</p>
+                    <ol>{move || steps.get().into_iter().map(|t| view! { <li>{t}</li> }).collect_view()}</ol></div>
+            </Show>
             <label>"イメージ（必須）"<input id="run-image" placeholder="nginx:latest" prop:value=move || image.get() on:input=move |e| image.set(event_target_value(&e)) /></label>
             <label>"コンテナ名"<input id="run-name" prop:value=move || name.get() on:input=move |e| name.set(event_target_value(&e)) /></label>
             <label>"ポート（ホスト:コンテナ/プロトコル、1 行 1 件）"<textarea rows="2" placeholder="8080:80/tcp" prop:value=move || ports.get() on:input=move |e| ports.set(event_target_value(&e))></textarea></label>

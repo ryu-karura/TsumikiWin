@@ -562,6 +562,30 @@ await step("狭い画面でも設定ページが横にはみ出さない", async
   await page.setViewportSize({ width: 1440, height: 900 });
 });
 
+await step("テンプレートのファイルを読み込むと、設定と手順が入り、作成できる", async () => {
+  const file = (n) => new URL(`../../templates/${n}.json`, import.meta.url).pathname;
+  await page.click("a.navitem:has-text('コンテナ')");
+  await page.click("button:has-text('コンテナ実行')");
+  await page.setInputFiles("#template-file", { name: "x.json", mimeType: "application/json", buffer: Buffer.from("{}") });
+  await page.locator(".dialog .msg.ng", { hasText: "spec.image" }).waitFor();
+  for (const n of ["apache2", "mailpit", "redmine-web", "redmine-db"]) {
+    await page.setInputFiles("#template-file", file(n));
+    await page.waitForFunction((n) => document.querySelector("#run-name").value === n, n);
+    assert.equal(await page.inputValue("#template-name"), n);
+    assert.ok(await page.locator(".template-steps li").count() > 1);
+  }
+  assert.equal(await page.locator(".dialog .msg.ng").count(), 0);
+  assert.equal(await page.locator("input[data-secret=db_password]").isChecked(), true);
+  if (process.env.SHOT_TEMPLATE) await page.screenshot({ path: process.env.SHOT_TEMPLATE });
+  await page.setViewportSize({ width: 760, height: 900 });
+  assert.equal(await page.evaluate(() => { const d = document.querySelector(".dialog"); return d.scrollWidth - d.clientWidth; }), 0);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.click("#create-submit");
+  await page.waitForFunction(() => !document.querySelector(".dialog"));
+  const log = await (await ctx.request.get(`${origin}/api/console`)).json();
+  assert.ok(log.entries.some((e) => /container create .*redmine_pgdata:\/var\/lib\/postgresql/.test(e.command)));
+});
+
 await step("ログアウトするとログイン画面に戻り、再び接続できる", async () => {
   await page.click("button:has-text('ログアウト')");
   await page.click("button.primary:not([disabled])");

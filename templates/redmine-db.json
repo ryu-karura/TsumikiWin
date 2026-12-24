@@ -1,0 +1,24 @@
+{
+  "name": "redmine-db",
+  "steps": [
+    "RedmineDocker を git clone -c core.autocrlf=false で取得します（改行が CRLF に変わると、コンテナが起動しません）。",
+    "「イメージ」で containers\\redmine-db をビルドします。Dockerfile は Containerfile、タグは localhost/redmine-db:18-3.6。",
+    "「ネットワーク」で redmine-net を、「ボリューム」で redmine_pgdata を作成します。",
+    "「シークレット」で db_password を登録します（英数字 24 文字など。末尾に改行を入れない）。",
+    "この画面の「作成のみ」で作成し、「接続図」の「設定を変更」で redmine-net に接続してから起動します。"
+  ],
+  "spec": {
+    "image": "localhost/redmine-db:18-3.6",
+    "name": "redmine-db",
+    "volumes": [
+      "redmine_pgdata:/var/lib/postgresql",
+      "tsw-secret-db_password:/run/secrets/db_password:ro"
+    ],
+    "env": [
+      "POSTGRES_DB=redmine",
+      "POSTGRES_USER=redmine",
+      "POSTGRES_PASSWORD_FILE=/run/secrets/db_password/value"
+    ],
+    "restart": "always"
+  }
+}
