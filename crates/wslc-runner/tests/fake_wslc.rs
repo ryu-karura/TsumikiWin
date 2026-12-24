@@ -155,14 +155,14 @@ async fn read_until(t: &mut Terminal, until: &str) -> (String, Option<TerminalEv
 #[tokio::test(flavor = "multi_thread")]
 async fn terminal_input_resize_and_exit_code() {
     let mut t = runner().terminal(&id(), c::container_exec("web", "/bin/sh").unwrap(), TerminalSize::new(101, 31));
-    let say = |t: &Terminal, s: &str| t.input.send(TerminalInput::Data(format!("{s}\r").into_bytes())).unwrap();
+    let say = |t: &Terminal, s: &str| t.input.try_send(TerminalInput::Data(format!("{s}\r").into_bytes())).unwrap();
     read_until(&mut t, "fake /bin/sh").await;
     say(&t, "hello");
     read_until(&mut t, "exec: hello").await;
     if cfg!(windows) {
         say(&t, "size");
         read_until(&mut t, "101").await;
-        t.input.send(TerminalInput::Resize(TerminalSize::new(77, 20))).unwrap();
+        t.input.try_send(TerminalInput::Resize(TerminalSize::new(77, 20))).unwrap();
         tokio::time::sleep(Duration::from_millis(500)).await;
         say(&t, "size");
         read_until(&mut t, " 77").await;

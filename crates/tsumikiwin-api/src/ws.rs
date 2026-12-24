@@ -4,7 +4,7 @@ use crate::handlers::{audit, exec};
 use crate::http::{ApiError, Authed};
 use crate::jobs::JobState;
 use crate::secrets::listed;
-use crate::session::{ct_eq, Session};
+use crate::session::{ct_eq, Session, MAX_TERMINALS};
 use crate::AppState;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, State};
@@ -127,7 +127,17 @@ async fn open_terminal(
 }
 
 async fn terminal(state: Arc<AppState>, s: Arc<Session>, id: String, mut socket: WebSocket) {
-    let (cmd, size) = match open_terminal(&state, &s, &id, &mut socket).await {
+    let opened = open_terminal(&state, &s, &id, &mut socket).await.and_then(|(cmd, size)| {
+        let slot = s.terminals.clone().try_acquire_owned().map_err(|_| {
+            ApiError::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                format!("ターミナルは同時に {MAX_TERMINALS} 個までです。使っていないものを閉じてください"),
+            )
+        })?;
+        Ok((cmd, size, slot))
+    });
+    // `_slot` は端末が開いている間だけ持つ
+    let (cmd, size, _slot) = match opened {
         Ok(x) => x,
         Err(e) => {
             audit(&state, &s, "container exec", &id, "refused");
@@ -145,6 +155,8 @@ async fn terminal(state: Arc<AppState>, s: Arc<Session>, id: String, mut socket:
     let mut check = tokio::time::interval(SESSION_CHECK);
     let (mut outcome, mut exit) = ("success", None);
     let mut alive = send_json(&mut socket, json!({ "ready": true })).await;
+    // まだ端末に渡せていない入力。ある間は次の入力を受け取らない（出力は流し続ける）
+    let mut pending: Option<TerminalInput> = None;
     while alive {
         tokio::select! {
             ev = term.rx.recv() => match ev {
@@ -160,24 +172,32 @@ async fn terminal(state: Arc<AppState>, s: Arc<Session>, id: String, mut socket:
                 }
                 None => break,
             },
-            msg = socket.recv() => match msg {
+            slot = term.input.reserve(), if pending.is_some() => match (slot, pending.take()) {
+                (Ok(slot), Some(i)) => slot.send(i),
+                _ => alive = false,
+            },
+            msg = socket.recv(), if pending.is_none() => match msg {
                 Some(Ok(Message::Binary(b))) => {
                     s.touch(); // 入力は操作とみなす
-                    alive = term.input.send(TerminalInput::Data(b.to_vec())).is_ok();
+                    pending = Some(TerminalInput::Data(b.to_vec()));
                 }
                 Some(Ok(Message::Text(t))) => {
                     if let Ok(r) = serde_json::from_str::<Resize>(&t) {
-                        alive = term.input.send(TerminalInput::Resize(TerminalSize::new(r.cols, r.rows))).is_ok();
+                        pending = Some(TerminalInput::Resize(TerminalSize::new(r.cols, r.rows)));
                     }
                 }
                 Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
                 None | Some(Err(_)) | Some(Ok(Message::Close(_))) => break,
             },
             // ログアウト・期限切れの後に端末だけが残らないようにする
-            _ = check.tick() => if state.sessions.peek(&s.id).is_none() {
-                send_json(&mut socket, json!({ "error": "ログアウトしたため、ターミナルを閉じました" })).await;
-                break;
-            },
+            _ = check.tick() => {
+                if state.sessions.peek(&s.id).is_none() {
+                    send_json(&mut socket, json!({ "error": "ログアウトしたため、ターミナルを閉じました" })).await;
+                    break;
+                }
+                // 入力を受け取っていない間に画面が消えても気づけるようにする
+                alive = socket.send(Message::Ping(Default::default())).await.is_ok();
+            }
         }
     }
     drop(term); // 端末の中の wslc を終わらせる

@@ -64,8 +64,8 @@ pub enum TerminalEvent {
 /// 開いている端末。drop で閉じる（中の `wslc` も終わる）。
 pub struct Terminal {
     pub rx: tmpsc::Receiver<TerminalEvent>,
-    /// 入力。出力の受け取りと待ち合って止まらないように、上限なしにしている
-    pub input: tmpsc::UnboundedSender<TerminalInput>,
+    /// 入力。空きを待つ間も `rx` を受け取り続けること（出力が詰まると、端末が入力を読まなくなって止まる）
+    pub input: tmpsc::Sender<TerminalInput>,
     cancel: CancelToken,
 }
 impl Drop for Terminal {
@@ -117,7 +117,7 @@ pub(crate) fn open<S: Spawner>(
     size: TerminalSize,
 ) -> Terminal {
     let (tx, rx) = tmpsc::channel(256);
-    let (input, input_rx) = tmpsc::unbounded_channel();
+    let (input, input_rx) = tmpsc::channel(64);
     let cancel = CancelToken::new();
     let c2 = cancel.clone();
     std::thread::spawn(move || terminal_blocking(&*sp, &id, host, &wslc, &cmd, size, &c2, tx, input_rx));
@@ -134,7 +134,7 @@ fn terminal_blocking<S: Spawner>(
     size: TerminalSize,
     cancel: &CancelToken,
     tx: tmpsc::Sender<TerminalEvent>,
-    mut input: tmpsc::UnboundedReceiver<TerminalInput>,
+    mut input: tmpsc::Receiver<TerminalInput>,
 ) {
     let start = Instant::now();
     let mut args: Vec<OsString> = vec![HOST_ARG.into(), size.cols.to_string().into(), size.rows.to_string().into(), wslc.into()];

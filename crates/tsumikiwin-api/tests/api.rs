@@ -1176,6 +1176,25 @@ async fn terminal_runs_only_with_csrf_in_running_containers() {
     assert_eq!((&e[0]["exit_code"], &e[0]["screen"]), (&json!(7), &json!("containers")));
     assert!(!log.to_string().contains("himitsu"));
 
+    // 同時に開ける数には上限があり、一覧や操作は止まらない。閉じれば空く
+    let mut held = vec![];
+    for _ in 0..tsumikiwin_api::session::MAX_TERMINALS {
+        let mut ws = open_terminal(addr, &sid, "aaaa1111", open(&csrf, "/bin/sh")).await;
+        read_terminal(&mut ws, "fake /bin/sh").await;
+        held.push(ws);
+    }
+    let mut over = open_terminal(addr, &sid, "aaaa1111", open(&csrf, "/bin/sh")).await;
+    assert!(read_terminal(&mut over, "").await.contains("同時に"));
+    assert_eq!(call(&a, "GET", "/api/containers", Some(&sid), None, None).await.status, StatusCode::OK);
+    // 大量の入力も欠けずに届く（Windows のコンソールは 1 行の長さに上限があり、出力も折り返すため対象外）
+    if cfg!(not(windows)) {
+        let long = "x".repeat(200_000);
+        held[0].send(Message::binary(format!("{long}END\r").into_bytes())).await.unwrap();
+        read_terminal(&mut held[0], &format!("exec: {long}END")).await;
+    }
+    drop(held);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
     // ログアウトすると閉じる
     let mut ws = open_terminal(addr, &sid, "aaaa1111", open(&csrf, "/bin/sh")).await;
     read_terminal(&mut ws, "fake /bin/sh").await;
