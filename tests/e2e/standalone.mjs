@@ -104,6 +104,49 @@ await step("コンテナ一覧に起動方法が出て、手動に戻せる", as
   assert.deepEqual((await r.json()).containers, ["web"]);
 });
 
+await step("公開ポートをブラウザーで開け、除外リストのポートはリンクにならない", async () => {
+  const cell = page.locator("tr:has-text('web') td.ports");
+  const link = cell.locator("a.portlink");
+  await link.waitFor();
+  assert.equal(await link.count(), 1);
+  assert.match(await cell.innerText(), /8080 ↗\s*2525/);
+  if (process.env.SHOT_PORTS) await page.screenshot({ path: process.env.SHOT_PORTS });
+  await ctx.route("http://localhost:8080/**", (r) => r.fulfill({ body: "web" }));
+  const [popup] = await Promise.all([ctx.waitForEvent("page"), link.click()]);
+  await popup.waitForLoadState();
+  assert.equal(popup.url(), "http://localhost:8080/");
+  await popup.close();
+});
+
+await step("除外リストを変更でき、既定に戻せる", async () => {
+  // 同じ場所に保存した、ほかの設定は残す
+  const csrf = await page.evaluate(async () => (await (await fetch("/api/auth/me")).json()).csrf_token);
+  await ctx.request.put(`${origin}/api/settings/user`, { headers: { "x-csrf-token": csrf }, data: { other: 1 } });
+  const saved = async () => (await ctx.request.get(`${origin}/api/settings/user`)).json();
+  await page.click("a.navitem:has-text('設定')");
+  const text = page.locator("#browser-exclude");
+  await page.waitForFunction(() => document.querySelector("#browser-exclude")?.value.includes("25"));
+  const initial = await text.inputValue();
+  if (process.env.SHOT_EXCLUDE) await page.screenshot({ path: process.env.SHOT_EXCLUDE, fullPage: true });
+  await text.fill("80, smtp");
+  await page.click("#browser-save");
+  assert.match(await page.locator("#browser-panel .msg.ng").innerText(), /smtp/);
+  assert.deepEqual(await saved(), { other: 1 });
+  await text.fill("8000-8100");
+  await page.click("#browser-save");
+  await page.waitForSelector("#browser-panel .msg.ok");
+  assert.deepEqual(await saved(), { other: 1, browser_exclude: "8000-8100" });
+  await page.click("a.navitem:has-text('コンテナ')");
+  await page.waitForSelector("a.portlink:has-text('2525')");
+  assert.equal(await page.locator("a.portlink").count(), 1);
+  await page.click("a.navitem:has-text('設定')");
+  await page.waitForFunction(() => document.querySelector("#browser-exclude")?.value === "8000-8100");
+  await page.click("#browser-reset");
+  await page.waitForSelector("#browser-panel .msg.ok");
+  assert.equal(await text.inputValue(), initial);
+  assert.deepEqual(await saved(), { other: 1 });
+});
+
 const noOverflow = () => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
 
 await step("見本からバックアップの手順を登録して実行でき、手順ごとの記録が残る", async () => {
@@ -459,6 +502,7 @@ await step("接続図の線の図につながりと通信先のポートが出�
 await step("接続図で設定を変え、確認してから反映できる", async () => {
   await page.click(".mcard[data-key='ct|db'].sel"); // 選択を外す
   await page.click(".mcard[data-key='ct|web']");
+  assert.equal(await page.locator("#map-detail a.portlink").getAttribute("href"), "http://localhost:8080");
   await page.click("#map-edit");
   assert.equal(await page.locator("#map-review").isDisabled(), true);
   // ネットワークだけなら作り直さない。図にはすぐ反映する

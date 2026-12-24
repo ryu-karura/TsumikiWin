@@ -5371,6 +5371,7 @@ dependencies = [
  "tauri-plugin-single-instance",
  "tracing",
  "tsumikiwin-svc",
+ "windows 0.101.0",
 ]
 
 [[package]]

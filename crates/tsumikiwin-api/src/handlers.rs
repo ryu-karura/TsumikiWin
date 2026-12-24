@@ -6,7 +6,7 @@ use crate::session::Session;
 use crate::store::ExportRecord;
 use crate::{AppState, AuditEvent};
 use axum::extract::{ConnectInfo, Query, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Deserialize;
@@ -815,8 +815,8 @@ pub async fn settings_get(State(state): St, Authed(s): Authed) -> Json<Value> {
     let v = state.store.get_settings(&s.user.sid).and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_else(|| json!({}));
     Json(v)
 }
-pub async fn settings_put(State(state): St, Authed(s): Authed, headers: HeaderMap, Json(v): Json<Value>) -> R {
-    let _ = headers;
+/// 設定の本文を検査して文字列にする。
+fn settings_text(v: &Value) -> Result<String, ApiError> {
     if !v.is_object() {
         return Err(ApiError::bad("設定は JSON オブジェクトで指定してください"));
     }
@@ -824,7 +824,17 @@ pub async fn settings_put(State(state): St, Authed(s): Authed, headers: HeaderMa
     if text.len() > 64 * 1024 {
         return Err(ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "設定が大きすぎます"));
     }
+    Ok(text)
+}
+pub async fn settings_put(State(state): St, Authed(s): Authed, Json(v): Json<Value>) -> R {
+    let text = settings_text(&v)?;
     state.store.put_settings(&s.user.sid, &text).map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(json!({ "ok": true })).into_response())
+}
+/// 渡した項目だけを変える（値が null の項目は消す）。
+pub async fn settings_patch(State(state): St, Authed(s): Authed, Json(v): Json<Value>) -> R {
+    let text = settings_text(&v)?;
+    state.store.patch_settings(&s.user.sid, &text).map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     Ok(Json(json!({ "ok": true })).into_response())
 }
 // ---------- コンソール（画面下の wslc 実行ログ） ----------
