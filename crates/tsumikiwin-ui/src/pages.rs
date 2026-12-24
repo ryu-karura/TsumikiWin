@@ -361,10 +361,53 @@ fn run_label(h: &Value) -> String {
 }
 
 /// テンプレートのファイル（リポジトリの `templates/*.json`）を読む。
-fn parse_template(text: &str) -> Result<Value, &'static str> {
-    let v: Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|_| "JSON として読めません")?;
+/// 入力欄に入らない項目を黙って捨てないように、項目名と型を検査する。
+fn parse_template(text: &str) -> Result<Value, String> {
+    const TEXT: &str = "文字列";
+    const LIST: &str = "文字列の配列（1 件に改行を含めない）";
+    const FLAG: &str = "true か false";
+    let check = |v: &Value, prefix: &str, known: &[(&str, &'static str)]| -> Result<(), String> {
+        let o = v
+            .as_object()
+            .ok_or_else(|| format!("{}は {{ }} で囲んだ形にしてください", if prefix.is_empty() { "全体" } else { "spec " }))?;
+        for (k, v) in o {
+            let Some((_, want)) = known.iter().find(|(n, _)| n == k) else {
+                let names = known.iter().map(|(n, _)| *n).collect::<Vec<_>>().join("、");
+                return Err(format!("{prefix}{k} は使えない項目です。使える項目: {names}"));
+            };
+            // 複数行の入力欄では改行が件の区切りになる
+            let one_line = |x: &Value| x.as_str().is_some_and(|s| !s.contains(['\n', '\r']));
+            let ok = match *want {
+                TEXT => one_line(v),
+                LIST => v.as_array().is_some_and(|a| a.iter().all(one_line)),
+                FLAG => v.is_boolean(),
+                _ => true,
+            };
+            if !ok && !v.is_null() {
+                return Err(format!("{prefix}{k} は{want}で書いてください"));
+            }
+        }
+        Ok(())
+    };
+    let v: Value =
+        serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|e| format!("JSON として読めません（{} 行目）", e.line()))?;
+    check(&v, "", &[("name", TEXT), ("steps", LIST), ("spec", "")])?;
+    let spec = [
+        ("image", TEXT),
+        ("name", TEXT),
+        ("ports", LIST),
+        ("volumes", LIST),
+        ("env", LIST),
+        ("restart", TEXT),
+        ("command", LIST),
+        ("cpus", TEXT),
+        ("memory", TEXT),
+        ("gpus", FLAG),
+        ("rm", FLAG),
+    ];
+    check(&v["spec"], "spec.", &spec)?;
     if v["spec"]["image"].as_str().is_none_or(|i| i.trim().is_empty()) {
-        return Err("テンプレートの形式ではありません（spec.image がありません）");
+        return Err("spec.image にイメージを書いてください".into());
     }
     Ok(v)
 }
@@ -545,7 +588,7 @@ pub(crate) fn RunDialog(
                 err.set(String::new());
                 saved.set(String::new());
             }
-            Err(why) => fail(why),
+            Err(why) => fail(&why),
         });
         reader.set_onloadend(Some(done.unchecked_ref()));
         let _ = reader.read_as_text(&file);
@@ -1538,6 +1581,31 @@ pub fn Service(elevated: bool) -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn template_file_is_checked() {
+        for f in ["apache2", "mailpit", "redmine-db", "redmine-web"] {
+            let path = format!("{}/../../templates/{f}.json", env!("CARGO_MANIFEST_DIR"));
+            parse_template(&std::fs::read_to_string(path).unwrap()).unwrap();
+        }
+        assert!(parse_template("\u{feff}{\"spec\":{\"image\":\"a\",\"cpus\":null}}").is_ok());
+        for (text, want) in [
+            ("{", "JSON"),
+            ("[]", "全体"),
+            ("{}", "spec "),
+            (r#"{"spec":{}}"#, "spec.image"),
+            (r#"{"spec":{"image":"a","port":["80:80"]}}"#, "spec.port は使えない"),
+            (r#"{"spec":{"image":"a","ports":"80:80"}}"#, "spec.ports"),
+            (r#"{"spec":{"image":"a","volumes":[1]}}"#, "spec.volumes"),
+            (r#"{"spec":{"image":"a","env":["A=1\nB=2"]}}"#, "spec.env"),
+            (r#"{"spec":{"image":"a","cpus":1.5}}"#, "spec.cpus"),
+            (r#"{"spec":{"image":"a","gpus":"true"}}"#, "spec.gpus"),
+            (r#"{"steps":"x","spec":{"image":"a"}}"#, "steps"),
+        ] {
+            let e = parse_template(text).unwrap_err();
+            assert!(e.contains(want), "{text}: {e}");
+        }
+    }
 
     #[test]
     fn same_image_ignores_tag_and_keeps_order() {

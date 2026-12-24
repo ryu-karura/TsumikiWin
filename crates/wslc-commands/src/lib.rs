@@ -1330,7 +1330,7 @@ mod tests {
         for f in std::fs::read_dir(dir).unwrap().map(|f| f.unwrap().path()).filter(|p| p.extension().is_some_and(|e| e == "json")) {
             let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&f).unwrap()).unwrap();
             for k in v["spec"].as_object().unwrap().keys() {
-                let known = ["image", "name", "ports", "volumes", "env", "restart", "pull", "command", "cpus", "memory", "gpus", "rm"]
+                let known = ["image", "name", "ports", "volumes", "env", "restart", "command", "cpus", "memory", "gpus", "rm"]
                     .contains(&k.as_str());
                 assert!(known, "{f:?}: {k}");
             }

@@ -566,8 +566,9 @@ await step("テンプレートのファイルを読み込むと、設定と手�
   const file = (n) => new URL(`../../templates/${n}.json`, import.meta.url).pathname;
   await page.click("a.navitem:has-text('コンテナ')");
   await page.click("button:has-text('コンテナ実行')");
-  await page.setInputFiles("#template-file", { name: "x.json", mimeType: "application/json", buffer: Buffer.from("{}") });
-  await page.locator(".dialog .msg.ng", { hasText: "spec.image" }).waitFor();
+  await page.setInputFiles("#template-file", { name: "x.json", mimeType: "application/json", buffer: Buffer.from('{"spec":{"image":"a","ports":"80:80"}}') });
+  await page.locator(".dialog .msg.ng", { hasText: "spec.ports" }).waitFor();
+  assert.equal(await page.inputValue("#run-image"), "");
   for (const n of ["apache2", "mailpit", "redmine-web", "redmine-db"]) {
     await page.setInputFiles("#template-file", file(n));
     await page.waitForFunction((n) => document.querySelector("#run-name").value === n, n);
