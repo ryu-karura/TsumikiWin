@@ -1,13 +1,11 @@
 name: Advisories
 
 on:
-  schedule:
-    - cron: "17 21 * * *"
   workflow_dispatch:
 
 jobs:
   audit:
-    name: RustSec 脆弱性検査（毎日）
+    name: RustSec 脆弱性検査
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
