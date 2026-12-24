@@ -185,6 +185,7 @@ GitHub Releases の `TsumikiWin-v<版>-windows-x64.zip`（`tsumikiwin.exe` と `
 | `tsumikiwin-svc.exe service-start` / `service-stop` | 管理者。サービスの開始・停止（画面のサービス管理が UAC で呼ぶ） |
 | `tsumikiwin-svc.exe service-start-type <delayed-auto\|auto\|manual\|disabled>` | 管理者。起動方法の変更（`sc config start=`） |
 | `tsumikiwin-svc.exe update-apply <フォルダ>` | 内部用。管理者。展開済みの新しい EXE に入れ替え、サービスが稼働中なら再起動する（8 章） |
+| `tsumikiwin-svc.exe update-fetch <版>` | 内部用。管理者。画面アプリが UAC で呼び、ダウンロードから入れ替えまで行う（8 章） |
 | `tsumikiwin-svc.exe standalone` | 単体サーバを前面で起動し URL を表示（開発・診断・E2E） |
 | `tsumikiwin.exe pty-host …` / `tsumikiwin-svc.exe pty-host …` | 内部用。ターミナルの補助プロセスとして自分自身を起動するときに使う |
 | `tsumikiwin-svc.exe --console` | サービス本体を前面で起動（開発・診断）。`--no-auth` を付けると認証なし（5.2 節） |
@@ -194,11 +195,12 @@ GitHub Releases の `TsumikiWin-v<版>-windows-x64.zip`（`tsumikiwin.exe` と `
 「設定」の「更新」から、GitHub のリリースにある新しい版へ更新する。自動で行うのは確認だけで、更新は利用者が操作したときだけ行う。
 
 - 確認（`POST /api/update/check`）：サーバーが GitHub の API からリリースの一覧を取る。今より新しく、配布 ZIP と `SHA256SUMS.txt` がそろったものだけを扱う。先行版（pre-release）は、0.x を使っている間だけ対象にする
-  - 自動確認は既定でオン。画面を開いたときと以後 1 時間ごとに、前回の確認から 24 時間（失敗したときは 1 時間）たっていれば確認する。設定はアカウントごと（`/api/settings/user` の `update_check`）。オフなら、「更新を確認」を押したときだけ接続する
+  - 自動確認は既定でオン。画面を開いたときと以後 1 時間ごとに、前回の確認から 24 時間（失敗したときは 1 時間）たっていれば確認する。時刻と見つけた版は `data\update-check.json` に残し、再起動しても間隔を守る。設定はアカウントごと（`/api/settings/user` の `update_check`）。オフなら、「更新を確認」を押したときだけ接続する
   - 新しい版があれば、トップバーに「更新あり」を出す。自動確認の失敗は画面に出さない
   - GitHub に送るのは通常の HTTPS の要求だけで、利用者や PC の情報は付けない。Windows に付属の `curl.exe` を使うため、Windows のプロキシ設定は使わない（環境変数 `HTTPS_PROXY` は使う）
 - 変更履歴：新しい版のものはリリースの説明から、使っている版までのものは同梱の `CHANGELOG.md` から表示する。見出し・箇条書き・コードだけを装飾し、HTML としては解釈しない
 - 更新（`POST /api/update/apply`）：配布 ZIP を `data\update\` にダウンロードし、`SHA256SUMS.txt` のハッシュと照合してから展開する。合わなければ何も変えない。EXE に電子署名は無いため、配布元の確認は GitHub への HTTPS 接続による
+  - UAC で昇格するときは、昇格した側が `%ProgramFiles%\TsumikiWin-update`（終わったら消す）にダウンロードして照合する。昇格の前に一般ユーザーの権限で用意したファイルは、差し替えられ得るため使わない
   - 入れ替えるもの：2 つの EXE と、EXE と同じフォルダに TsumikiWin のものがあれば `README.txt`・`THIRD-PARTY-NOTICES.html`。設定・データ・ログは変えない
   - 元のファイルは `<名前>.old` に改名して残し、次の起動の 3 分後に消す。途中で失敗したら元に戻す
   - サービスが稼働中なら、停止してよいかを画面で確認する。確認が無い要求は 409 で断る

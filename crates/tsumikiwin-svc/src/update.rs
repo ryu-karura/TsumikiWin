@@ -4,19 +4,20 @@
 //! - ZIP は同じリリースの `SHA256SUMS.txt` と照合する。合わなければ何も変えない
 //! - 動いている EXE は上書きできないが改名はできる。元を `<名前>.old` に改名してから新しいファイルを置く。途中で失敗したら戻す
 //! - 単体モード：入れ替えてから画面アプリを再起動する。サービスが登録されているか、フォルダに書き込めなければ UAC で昇格する
+//! - 昇格した側（`update-fetch`）は、一般ユーザーが差し替えられるファイルを使わず、自分で保護されたフォルダにダウンロードして確かめる
 //! - サービス：別プロセス（`update-apply`）が入れ替え、サービスを停止・開始する。開始できなければ元に戻す
 
 use crate::paths::{self, Paths};
 use crate::service_ctl::{self, no_window};
 use crate::setup;
 use anyhow::{bail, Context, Result};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tsumikiwin_api::update::{Release, UpdateStatus, Updater};
 use tsumikiwin_api::BoxFuture;
 
@@ -30,8 +31,8 @@ const EXES: [&str; 2] = ["tsumikiwin.exe", "tsumikiwin-svc.exe"];
 const DOCS: [&str; 2] = ["README.txt", "THIRD-PARTY-NOTICES.html"];
 
 /// 自動の確認の間隔。失敗したときは短くする
-const CHECK_INTERVAL: Duration = Duration::from_secs(24 * 3600);
-const RETRY_INTERVAL: Duration = Duration::from_secs(3600);
+const CHECK_INTERVAL_SEC: u64 = 24 * 3600;
+const RETRY_INTERVAL_SEC: u64 = 3600;
 
 // ---------- リリースの確認 ----------
 
@@ -102,15 +103,25 @@ fn newer_releases(json: &[u8], current: &str) -> Result<Vec<Release>, String> {
 // ---------- ダウンロード ----------
 
 /// Windows に付属のコマンド。同名のファイルを実行しないよう絶対パスで呼ぶ。
+/// 昇格しても環境変数は利用者が変えられるため、場所は Windows に聞き、curl が信頼する証明書を変える変数は渡さない。
+#[cfg(windows)]
 fn system_command(name: &str) -> Command {
-    let mut c = if cfg!(windows) {
-        let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
-        Command::new(PathBuf::from(root).join("System32").join(format!("{name}.exe")))
-    } else {
-        Command::new(name)
+    let mut buf = [0u16; 260];
+    let n = unsafe { windows::Win32::System::SystemInformation::GetSystemDirectoryW(Some(&mut buf)) } as usize;
+    let dir = match buf.get(..n) {
+        Some(d) if n > 0 => PathBuf::from(String::from_utf16_lossy(d)),
+        _ => PathBuf::from(r"C:\Windows\System32"),
     };
+    let mut c = Command::new(dir.join(format!("{name}.exe")));
+    for k in ["CURL_CA_BUNDLE", "SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_SSL_BACKEND"] {
+        c.env_remove(k);
+    }
     no_window(&mut c);
     c
+}
+#[cfg(not(windows))]
+fn system_command(name: &str) -> Command {
+    Command::new(name)
 }
 
 /// HTTPS だけで取得する。`out` があればファイルに書く。
@@ -158,6 +169,9 @@ fn extract(zip: &Path, to: &Path) -> Result<(), String> {
 
 /// ダウンロードして確かめ、`dir` に展開する。
 fn stage(version: &str, dir: &Path) -> Result<(), String> {
+    if parse_version(version) <= parse_version(CURRENT) {
+        return Err(format!("今より新しい版ではありません: {version}"));
+    }
     let io = |e: std::io::Error| format!("更新の作業フォルダ（{}）に書き込めません: {e}", dir.display());
     if dir.exists() {
         std::fs::remove_dir_all(dir).map_err(io)?;
@@ -259,14 +273,30 @@ fn rollback(done: Vec<Swap>) {
     }
 }
 
-/// `tsumikiwin-svc update-apply <展開先>`：管理者権限で EXE を入れ替える。サービスが稼働中なら停止して開始し直す。
+/// `tsumikiwin-svc update-apply <展開先>`：サービス自身が、権限を絞ったフォルダに展開したもので入れ替える。
 pub fn apply_staged(from: &Path) -> Result<()> {
+    with_admin(|me| apply_dirs(from, me))
+}
+
+/// `tsumikiwin-svc update-fetch <版>`：UAC で昇格した側で、ダウンロードから入れ替えまで行う。
+/// 昇格の前に一般ユーザーの権限で用意したファイルは、同意の後に差し替えられ得るため受け取らない。
+pub fn fetch_and_apply(version: &str) -> Result<()> {
+    with_admin(|me| {
+        let dir = setup::elevated_update_dir();
+        let r = stage(version, &dir).map_err(anyhow::Error::msg).and_then(|_| apply_dirs(&dir, me));
+        let _ = std::fs::remove_dir_all(&dir);
+        r
+    })
+}
+
+/// 管理者権限を確かめ、ログを用意して実行する。サービスが稼働中なら `f` の中で停止して開始し直す。
+fn with_admin(f: impl FnOnce(PathBuf) -> Result<()>) -> Result<()> {
     setup::require_windows_admin()?;
     let me = paths::exe_dir().context("実行ファイルの場所を取得できません")?;
     let root = Paths::at(&me);
     let (cfg, _) = crate::config::Config::load(&root.config());
     let _log = crate::logging::init(&root, &cfg, "tsumikiwin-update", false);
-    let r = apply_dirs(from, me);
+    let r = f(me);
     match &r {
         Ok(()) => tracing::info!("更新しました"),
         Err(e) => tracing::error!("更新に失敗しました: {e:#}"),
@@ -321,11 +351,39 @@ pub enum Mode {
     CheckOnly,
 }
 
-#[derive(Default)]
+/// 確認の結果。再起動しても間隔を守れるよう、ファイルに残す。時刻は UNIX 秒。
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
 struct Checked {
     releases: Vec<Release>,
-    at: Option<(Instant, u64)>,
-    tried: Option<Instant>,
+    at: Option<u64>,
+    tried: Option<u64>,
+}
+
+impl Checked {
+    /// 読めなければ未確認として扱う。更新した後は、使っている版以前のものを除く。
+    fn load(path: &Path, current: &str) -> Self {
+        let mut c: Self = std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        c.releases.retain(|r| parse_version(&r.version) > parse_version(current));
+        c
+    }
+
+    fn save(&self, path: &Path) {
+        let r = serde_json::to_vec(self).map_err(std::io::Error::from).and_then(|b| std::fs::write(path, b));
+        if let Err(e) = r {
+            tracing::warn!("更新の確認の結果を {} に保存できません: {e}", path.display());
+        }
+    }
+
+    /// 自動の確認をする時期か。時計が戻って未来の記録になったものは使わない。
+    fn due(&self, now: u64) -> bool {
+        let within = |t: Option<u64>, sec: u64| t.is_some_and(|t| t <= now && now - t < sec);
+        !within(self.at, CHECK_INTERVAL_SEC) && !within(self.tried, RETRY_INTERVAL_SEC)
+    }
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 struct Inner {
@@ -344,8 +402,8 @@ impl Update {
     pub fn new(mode: Mode, paths: Paths) -> Self {
         Self(Arc::new(Inner {
             mode,
+            checked: Mutex::new(Checked::load(&paths.update_check(), CURRENT)),
             paths,
-            checked: Default::default(),
             error: Default::default(),
             checking: Default::default(),
             applying: Default::default(),
@@ -387,13 +445,18 @@ impl Update {
 
     fn check_blocking(&self) -> Result<(), String> {
         let api = REPO.replacen("https://github.com/", "https://api.github.com/repos/", 1);
-        self.0.checked.lock().unwrap().tried = Some(Instant::now());
+        let file = self.0.paths.update_check();
+        {
+            let mut c = self.0.checked.lock().unwrap();
+            c.tried = Some(unix_now());
+            c.save(&file);
+        }
         let releases = newer_releases(&download(&format!("{api}/releases?per_page=30"), None, 60)?, CURRENT)?;
         tracing::info!("更新を確認しました（現在 {CURRENT}、最新 {}）", releases.first().map_or(CURRENT, |r| &r.version));
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let mut c = self.0.checked.lock().unwrap();
         c.releases = releases;
-        c.at = Some((Instant::now(), now));
+        c.at = Some(unix_now());
+        c.save(&file);
         Ok(())
     }
 
@@ -401,15 +464,14 @@ impl Update {
         *self.0.error.lock().unwrap() = None;
         let dir = self.0.paths.update();
         tracing::info!("更新を開始します: {CURRENT} -> {version}");
-        stage(version, &dir)?;
         match &self.0.mode {
             Mode::Desktop(restart) => {
                 let me = paths::exe_dir().ok_or("実行ファイルの場所を取得できません")?;
                 let r = if service_ctl::query().registered || !paths::is_writable(&me) {
-                    service_ctl::run_elevated(&["update-apply", &dir.to_string_lossy()], false)
+                    service_ctl::run_elevated(&["update-fetch", version], false)
                         .map_err(|e| format!("{e}。詳細はログ（logs\\app\\tsumikiwin-update.*.log）を確認してください"))
                 } else {
-                    replace(&dir, &[me]).map(drop).map_err(|e| format!("{e:#}"))
+                    stage(version, &dir).and_then(|_| replace(&dir, &[me]).map(drop).map_err(|e| format!("{e:#}")))
                 };
                 let _ = std::fs::remove_dir_all(&dir);
                 r?;
@@ -423,6 +485,7 @@ impl Update {
                 Ok(format!("{version} に更新しました。アプリを再起動します"))
             }
             Mode::Service => {
+                stage(version, &dir)?;
                 let exe = service_ctl::svc_exe()?;
                 let me = self.clone();
                 std::thread::spawn(move || {
@@ -451,7 +514,7 @@ impl Updater for Update {
         UpdateStatus {
             current: CURRENT.into(),
             releases: c.releases.clone(),
-            checked_at: c.at.map(|(_, t)| t),
+            checked_at: c.at,
             supported: reason.is_none(),
             reason: reason.map(String::from),
             applying: self.0.applying.try_lock().is_err(),
@@ -463,11 +526,8 @@ impl Updater for Update {
     fn check(&self, force: bool) -> BoxFuture<'_, Result<(), String>> {
         Box::pin(async move {
             let _one = self.0.checking.lock().await;
-            let fresh = {
-                let c = self.0.checked.lock().unwrap();
-                c.at.is_some_and(|(t, _)| t.elapsed() < CHECK_INTERVAL) || c.tried.is_some_and(|t| t.elapsed() < RETRY_INTERVAL)
-            };
-            if fresh && !force {
+            let due = self.0.checked.lock().unwrap().due(unix_now());
+            if !due && !force {
                 return Ok(());
             }
             let me = self.clone();
@@ -549,6 +609,36 @@ mod tests {
         let pre = serde_json::json!([release("v1.1.0", true, false, true)]).to_string();
         assert!(newer_releases(pre.as_bytes(), "1.0.0").unwrap().is_empty());
         assert!(newer_releases(b"{}", "0.7.0").is_err());
+    }
+
+    #[test]
+    fn check_interval_survives_restart() {
+        let t = Tmp::new("check");
+        let file = t.0.join("update-check.json");
+        assert!(Checked::load(&file, "0.7.0").due(0));
+        let r = |v: &str| Release { version: v.into(), notes: "n".into(), published_at: "".into(), url: "".into() };
+        let now = 1_000_000;
+        Checked { releases: vec![r("0.9.0"), r("0.8.0")], at: Some(now), tried: Some(now) }.save(&file);
+        // 0.8.0 に更新して起動し直した
+        let c = Checked::load(&file, "0.8.0");
+        assert_eq!(c.releases, [r("0.9.0")]);
+        assert!(!c.due(now) && !c.due(now + 24 * 3600 - 1) && c.due(now + 24 * 3600));
+        assert!(c.due(now - 1), "時計が戻ったら確認し直す");
+        // 失敗だけのときは 1 時間
+        Checked { tried: Some(now), ..Default::default() }.save(&file);
+        let c = Checked::load(&file, "0.8.0");
+        assert!(!c.due(now + 3599) && c.due(now + 3600));
+        std::fs::write(&file, "{broken").unwrap();
+        assert!(Checked::load(&file, "0.8.0").due(now));
+    }
+
+    #[test]
+    fn stage_refuses_old_or_malformed_versions() {
+        let t = Tmp::new("stage");
+        for v in [CURRENT, "0.0.1", "../x", ""] {
+            assert!(stage(v, &t.0.join("s")).is_err());
+        }
+        assert!(!t.0.join("s").exists());
     }
 
     #[test]

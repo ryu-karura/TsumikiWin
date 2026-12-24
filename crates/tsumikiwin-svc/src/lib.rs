@@ -43,7 +43,7 @@ pub struct Options {
     pub no_auth: bool,
     /// `install` / `uninstall` / `standalone` / `service-start` / `service-stop` / `service-start-type`
     pub command: Option<String>,
-    /// `service-start-type` の値（`delayed-auto` / `auto` / `manual` / `disabled`）、`update-apply` の展開先
+    /// `service-start-type` の値（`delayed-auto` / `auto` / `manual` / `disabled`）、`update-apply` の展開先、`update-fetch` の版
     pub value: Option<String>,
     /// 画面アプリの単体モード：更新の後に再起動を頼む先
     pub restart: Option<std::sync::mpsc::Sender<()>>,
@@ -60,8 +60,8 @@ pub fn parse_args() -> Result<Options> {
                 o.command = Some(a);
             }
             // 内部用：更新の入れ替え（`update` 参照）
-            "update-apply" => {
-                o.value = Some(it.next().context("update-apply に展開先のフォルダが必要です")?);
+            "update-apply" | "update-fetch" => {
+                o.value = Some(it.next().context("展開先のフォルダか版が必要です")?);
                 o.command = Some(a);
             }
             "service" => o.service = true,

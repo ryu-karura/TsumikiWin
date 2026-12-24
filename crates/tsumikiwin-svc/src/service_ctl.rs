@@ -146,11 +146,9 @@ pub(crate) fn run_elevated(args: &[&str], visible: bool) -> Result<(), String> {
         return Err("サービスの操作は Windows のみ対応しています".into());
     }
     let exe = svc_exe()?;
-    // 引数は固定の語（サブコマンドと起動方法の値）と更新の展開先だけ。PowerShell の単一引用符で囲む
+    // 引数は固定の語（サブコマンドと起動方法の値）と更新の版だけ。PowerShell の単一引用符で囲む
     let q = |s: &str| s.replace('\'', "''");
-    // Start-Process は引数を空白でつなぐだけなので、空白を含むパスは二重引用符でも囲む
-    let mut list: Vec<String> =
-        args.iter().map(|a| if a.contains(' ') { format!("'\"{}\"'", q(a)) } else { format!("'{}'", q(a)) }).collect();
+    let mut list: Vec<String> = args.iter().map(|a| format!("'{}'", q(a))).collect();
     if visible {
         list.push("'--pause'".into());
     }

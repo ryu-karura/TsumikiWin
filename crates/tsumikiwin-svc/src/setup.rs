@@ -21,6 +21,11 @@ pub(crate) fn program_dir() -> PathBuf {
     PathBuf::from(std::env::var_os("ProgramFiles").unwrap_or_else(|| r"C:\Program Files".into())).join("TsumikiWin")
 }
 
+/// 管理者権限で更新するときの作業フォルダ。一般ユーザーは書き込めない場所に置く。
+pub(crate) fn elevated_update_dir() -> PathBuf {
+    program_dir().with_file_name("TsumikiWin-update")
+}
+
 /// 導入後のサービスの保存先（EXE と同じフォルダ。`paths` 参照）。
 fn installed_paths() -> crate::paths::Paths {
     crate::paths::Paths::at(program_dir())
@@ -250,7 +255,7 @@ fn service_stop() -> Result<()> {
     Ok(())
 }
 
-/// `install` / `uninstall` / `service-start` / `service-stop` / `service-start-type <値>` / `update-apply <展開先>` なら実行して true。
+/// `install` / `uninstall` / `service-start` / `service-stop` / `service-start-type <値>` / `update-apply <展開先>` / `update-fetch <版>` なら実行して true。
 pub fn dispatch(o: &crate::Options) -> Result<bool> {
     let Some(cmd) = o.command.as_deref() else { return Ok(false) };
     match cmd {
@@ -267,6 +272,7 @@ pub fn dispatch(o: &crate::Options) -> Result<bool> {
             set_start_type(t).map(|_| true)
         }
         "update-apply" => crate::update::apply_staged(std::path::Path::new(o.value.as_deref().unwrap_or(""))).map(|_| true),
+        "update-fetch" => crate::update::fetch_and_apply(o.value.as_deref().unwrap_or("")).map(|_| true),
         _ => Ok(false),
     }
 }
