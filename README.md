@@ -101,6 +101,8 @@ cargo run -p tsumikiwin-svc --features dev-auth -- --console --dev-auth \
 # https://localhost:47800/  アカウント: 任意 / パスワード: dev
 ```
 
+CI（`.github/workflows/ci.yml`）と配布物ビルドは手動実行だけです（GitHub の Actions でワークフローとブランチを選び「Run workflow」）。push や PR では動かないため、マージの前に必要なものを実行します。
+
 ビルドとリリースは `.github/workflows/build-binaries.yml`（MSVC のランナーで ZIP を作成）と `.github/workflows/release.yml` です。リリースは、`main` への push で `Cargo.toml` か `release.yml` が変わり、バージョンに対応するタグが無いときに自動で作成します（`v*` タグの push と手動実行でも動きます）。
 
 ## コントリビューション

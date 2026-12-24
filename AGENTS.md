@@ -34,6 +34,7 @@ cargo clippy -p tsumikiwin-ui --target wasm32-unknown-unknown
 ```
 
 - Linux で `tsumikiwin-desktop` はビルドできない（Tauri が GTK を要求する）。Windows 固有のコード（`#[cfg(windows)]`）と desktop は GitHub Actions の Windows ジョブで確認する
+- GitHub Actions の CI（`ci.yml`）と配布物ビルド（`build-binaries.yml`）は手動実行だけ。push や PR では動かない
 - `wslc` は Linux に無い。テストは偽物 `fake-wslc`（`crates/wslc-runner/src/bin/fake-wslc.rs`）を使う
 - `--dev-auth` は任意の `dev` パスワードを通す開発専用。Windows 本番ビルドでは使えない
 

@@ -173,7 +173,7 @@ UI とバックエンドは HTTP(S) で分ける（Tauri IPC は使わない）�
 
 ## 7. 配布
 
-GitHub Releases の `TsumikiWin-v<版>-windows-x64.zip`（`tsumikiwin.exe` と `tsumikiwin-svc.exe`、`README.txt` = `dist-readme.txt`、`LICENSE`、`THIRD-PARTY-NOTICES.html`）。インストーラーは無い。
+GitHub Releases の `TsumikiWin-v<版>-windows-x64.zip`（`tsumikiwin.exe` と `tsumikiwin-svc.exe`、`README.txt` = `dist-readme.txt`、`LICENSE`、`THIRD-PARTY-NOTICES.html`）。インストーラーは無い。CI と配布物ビルドのワークフローは手動実行だけ。リリースは `main` でのバージョン変更か `v*` タグで動く。
 
 | コマンド | 動作 |
 |---|---|
