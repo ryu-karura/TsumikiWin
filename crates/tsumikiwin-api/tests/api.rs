@@ -10,7 +10,7 @@ use winauth::DevAuthenticator;
 use wslc_runner::{Runner, StdSpawner};
 
 fn app_with(cfg: ApiConfig) -> axum::Router {
-    let runner = Runner::new(StdSpawner, env!("CARGO_BIN_EXE_fake-wslc"), 4);
+    let runner = Runner::new(StdSpawner, env!("CARGO_BIN_EXE_fake-wslc"), 4).with_pty_host(env!("CARGO_BIN_EXE_fake-wslc"));
     let st =
         AppState::new(cfg, Arc::new(DevAuthenticator), Arc::new(runner), Arc::new(Store::memory().unwrap()), Arc::new(TracingAudit), None);
     router(st)
@@ -206,6 +206,24 @@ async fn settings_are_per_user() {
     assert_eq!(call(&a, "PUT", "/api/settings/user", Some(&s1), Some(&c1), Some(json!({"theme":"dark"}))).await.status, StatusCode::OK);
     assert_eq!(call(&a, "GET", "/api/settings/user", Some(&s1), None, None).await.body["theme"], "dark");
     assert_eq!(call(&a, "GET", "/api/settings/user", Some(&s2), None, None).await.body, json!({}));
+}
+
+#[tokio::test]
+async fn settings_patch_changes_only_given_keys() {
+    let a = app();
+    let (s, c) = login(&a, "alice", false).await;
+    let uri = "/api/settings/user";
+    assert_eq!(call(&a, "PATCH", uri, Some(&s), None, Some(json!({"x":"1"}))).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(call(&a, "PATCH", uri, Some(&s), Some(&c), Some(json!([1]))).await.status, StatusCode::BAD_REQUEST);
+    // 未保存のときの null は何も残さない
+    for (patch, want) in [
+        (json!({"x":null,"theme":"dark"}), json!({"theme":"dark"})),
+        (json!({"x":"1"}), json!({"theme":"dark","x":"1"})),
+        (json!({"x":null}), json!({"theme":"dark"})),
+    ] {
+        assert_eq!(call(&a, "PATCH", uri, Some(&s), Some(&c), Some(patch)).await.status, StatusCode::OK);
+        assert_eq!(call(&a, "GET", uri, Some(&s), None, None).await.body, want);
+    }
 }
 
 #[tokio::test]
@@ -1097,4 +1115,108 @@ async fn scenario_runs_only_when_the_checked_output_changed() {
     // 前に確認の手順が無ければ登録できない
     let bad = scenario(json!([{ "op": "start", "container": "web", "run": "changed" }]));
     assert_eq!(put(bad).await, StatusCode::BAD_REQUEST);
+}
+
+type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+/// 端末の WebSocket を開き、最初のメッセージを送る。
+async fn open_terminal(addr: std::net::SocketAddr, sid: &str, id: &str, first: Value) -> Ws {
+    use futures_util::SinkExt;
+    use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message};
+    let mut req = format!("ws://127.0.0.1:{}/api/containers/{id}/exec?screen=containers", addr.port()).into_client_request().unwrap();
+    req.headers_mut().insert(header::COOKIE, format!("tsw_sid={sid}").parse().unwrap());
+    let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+    ws.send(Message::text(first.to_string())).await.unwrap();
+    ws
+}
+
+/// `until` を含むまで（または閉じるまで）読み、届いたものをつなげて返す。
+async fn read_terminal(ws: &mut Ws, until: &str) -> String {
+    use futures_util::StreamExt;
+    use tokio_tungstenite::tungstenite::Message;
+    let mut all = String::new();
+    let read = async {
+        while let Some(Ok(m)) = ws.next().await {
+            match m {
+                Message::Text(t) => all.push_str(&t),
+                Message::Binary(b) => all.push_str(&String::from_utf8_lossy(&b)),
+                _ => {}
+            }
+            if !until.is_empty() && all.contains(until) {
+                break;
+            }
+        }
+    };
+    let done = tokio::time::timeout(Duration::from_secs(20), read).await;
+    assert!(done.is_ok(), "時間内に {until:?} が届かない: {all:?}");
+    all
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn terminal_runs_only_with_csrf_in_running_containers() {
+    use futures_util::SinkExt;
+    use tokio_tungstenite::tungstenite::Message;
+    let a = app();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let served = a.clone();
+    tokio::spawn(async move { axum::serve(listener, served).await.unwrap() });
+    let (sid, csrf) = login(&a, "rt", false).await;
+    let open = |csrf: &str, shell: &str| json!({ "csrf": csrf, "shell": shell, "cols": 100, "rows": 30 });
+
+    // 断る場合は理由を返し、何も実行しない
+    for (id, first, why) in [
+        ("aaaa1111", open("wrong", "/bin/sh"), "CSRF"),
+        ("aaaa1111", json!({ "cols": 80 }), "形式"),
+        ("aaaa1111", open(&csrf, "rm"), "シェル"),
+        ("bbbb2222", open(&csrf, "/bin/sh"), "停止しています"),
+        ("none", open(&csrf, "/bin/sh"), "見つかりません"),
+    ] {
+        let mut ws = open_terminal(addr, &sid, id, first).await;
+        let got = read_terminal(&mut ws, "").await;
+        assert!(got.contains("error") && got.contains(why) && !got.contains("ready"), "{why}: {got}");
+    }
+
+    // 実行中なら、打った行の結果と終了コードが届く
+    let mut ws = open_terminal(addr, &sid, "aaaa1111", open(&csrf, "/bin/bash")).await;
+    read_terminal(&mut ws, "fake /bin/bash").await;
+    ws.send(Message::binary("himitsu\r".as_bytes().to_vec())).await.unwrap();
+    read_terminal(&mut ws, "exec: himitsu").await;
+    ws.send(Message::text(json!({ "cols": 120, "rows": 40 }).to_string())).await.unwrap();
+    ws.send(Message::binary("exit 7\r".as_bytes().to_vec())).await.unwrap();
+    assert!(read_terminal(&mut ws, "").await.contains("{\"exit\":7}"));
+
+    // 記録にはコマンドだけが残り、打った内容は残らない
+    let log = call(&a, "GET", "/api/console", Some(&sid), None, None).await.body;
+    let e = log["entries"].as_array().unwrap().iter().filter(|e| e["kind"] == "terminal").collect::<Vec<_>>();
+    assert_eq!(e.len(), 1);
+    assert_eq!(e[0]["command"], "wslc container exec --interactive --tty aaaa1111 /bin/bash");
+    assert_eq!((&e[0]["exit_code"], &e[0]["screen"]), (&json!(7), &json!("containers")));
+    assert_eq!(e[0]["outcome"], "failure");
+    assert!(!log.to_string().contains("himitsu"));
+
+    // 同時に開ける数には上限があり、一覧や操作は止まらない。閉じれば空く
+    let mut held = vec![];
+    for _ in 0..tsumikiwin_api::session::MAX_TERMINALS {
+        let mut ws = open_terminal(addr, &sid, "aaaa1111", open(&csrf, "/bin/sh")).await;
+        read_terminal(&mut ws, "fake /bin/sh").await;
+        held.push(ws);
+    }
+    let mut over = open_terminal(addr, &sid, "aaaa1111", open(&csrf, "/bin/sh")).await;
+    assert!(read_terminal(&mut over, "").await.contains("同時に"));
+    assert_eq!(call(&a, "GET", "/api/containers", Some(&sid), None, None).await.status, StatusCode::OK);
+    // 大量の入力も欠けずに届く（Windows のコンソールは 1 行の長さに上限があり、出力も折り返すため対象外）
+    if cfg!(not(windows)) {
+        let long = "x".repeat(200_000);
+        held[0].send(Message::binary(format!("{long}END\r").into_bytes())).await.unwrap();
+        read_terminal(&mut held[0], &format!("exec: {long}END")).await;
+    }
+    drop(held);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    // ログアウトすると閉じる
+    let mut ws = open_terminal(addr, &sid, "aaaa1111", open(&csrf, "/bin/sh")).await;
+    read_terminal(&mut ws, "fake /bin/sh").await;
+    call(&a, "POST", "/api/auth/logout", Some(&sid), Some(&csrf), None).await;
+    assert!(read_terminal(&mut ws, "").await.contains("ログアウトした"));
 }

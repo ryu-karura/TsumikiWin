@@ -5,8 +5,11 @@
 //! - `Runner`：タイムアウト・出力上限・文字コード・終了コード判定・ストリームを共通化
 
 mod cmdlog;
+#[cfg(windows)]
+mod conpty;
 mod decode;
 mod outcome;
+mod pty;
 mod spawn;
 #[cfg(windows)]
 pub mod win;
@@ -14,6 +17,7 @@ pub mod win;
 pub use cmdlog::TARGET as LOG_TARGET;
 pub use decode::decode_output;
 pub use outcome::{classify_error, extract_error_code, judge, CommandResult, ErrorClass, Outcome, TargetResult};
+pub use pty::{run_host_if_requested, Terminal, TerminalEvent, TerminalInput, TerminalSize};
 pub use spawn::{ChildProc, Identity, Spawner, StdSpawner};
 pub use wslc_commands::{CommandKind, WslcCommand};
 
@@ -72,11 +76,23 @@ pub struct Runner<S: Spawner> {
     wslc_path: PathBuf,
     /// ユーザーあたり同時実行数の上限（7.3 節：4）
     max_parallel: usize,
+    /// 対話端末の補助プロセスにする EXE（`run_host_if_requested` を呼ぶもの）
+    pty_host: Option<PathBuf>,
 }
 
 impl<S: Spawner> Runner<S> {
     pub fn new(spawner: S, wslc_path: impl Into<PathBuf>, max_parallel: usize) -> Self {
-        Self { spawner: Arc::new(spawner), wslc_path: wslc_path.into(), max_parallel: max_parallel.max(1) }
+        Self {
+            spawner: Arc::new(spawner),
+            wslc_path: wslc_path.into(),
+            max_parallel: max_parallel.max(1),
+            pty_host: std::env::current_exe().ok(),
+        }
+    }
+    /// 対話端末の補助プロセスを、自分の EXE 以外にする（テスト用）。
+    pub fn with_pty_host(mut self, exe: impl Into<PathBuf>) -> Self {
+        self.pty_host = Some(exe.into());
+        self
     }
     pub fn wslc_path(&self) -> &std::path::Path {
         &self.wslc_path
@@ -107,6 +123,11 @@ impl<S: Spawner> Runner<S> {
         let (spawner, id, path, c2) = (self.spawner.clone(), id.clone(), self.wslc_path.clone(), cancel.clone());
         std::thread::spawn(move || stream_blocking(&*spawner, &id, &path, &cmd, &c2, tx));
         Stream { rx, cancel }
+    }
+
+    /// 対話端末を開く（`container exec --interactive --tty`）。
+    pub fn terminal(&self, id: &Identity, cmd: WslcCommand, size: TerminalSize) -> Terminal {
+        pty::open(self.spawner.clone(), id.clone(), self.pty_host.clone(), self.wslc_path.clone(), cmd, size)
     }
 }
 

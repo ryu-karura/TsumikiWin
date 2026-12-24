@@ -6,8 +6,10 @@ mod console;
 mod image_build;
 mod map;
 mod pages;
+mod ports;
 mod schedule;
 mod secrets;
+mod terminal;
 
 use api::call;
 use leptos::prelude::*;

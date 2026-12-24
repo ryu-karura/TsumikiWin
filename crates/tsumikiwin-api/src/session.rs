@@ -22,6 +22,9 @@ pub fn ct_eq(a: &str, b: &str) -> bool {
     a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
+/// 1 セッションで同時に開けるターミナルの数。
+pub const MAX_TERMINALS: usize = 8;
+
 pub struct Session {
     pub id: String,
     pub csrf: String,
@@ -30,6 +33,8 @@ pub struct Session {
     last: Mutex<Instant>,
     /// ユーザーあたりの wslc 同時実行制御（7.3 節）
     pub limiter: Arc<Semaphore>,
+    /// 開いている端末の数の制限。長く開いたままになるため、`limiter` とは別に数える（一覧や操作を止めない）
+    pub terminals: Arc<Semaphore>,
 }
 
 impl Session {
@@ -61,6 +66,7 @@ impl SessionStore {
             created: Instant::now(),
             last: Mutex::new(Instant::now()),
             limiter: Arc::new(Semaphore::new(self.parallel)),
+            terminals: Arc::new(Semaphore::new(MAX_TERMINALS)),
         });
         self.map.lock().unwrap().insert(s.id.clone(), s.clone());
         s

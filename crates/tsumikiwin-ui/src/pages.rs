@@ -1,7 +1,8 @@
 //! 各画面。一覧は 10 秒ごとのポーリングで更新（6.2 節）。
 
-use crate::api::{self, call, first_host_port};
+use crate::api::{self, call};
 use crate::image_build::BuildDialog;
+use crate::ports::{parse_ports, port_link, BrowserPorts, ExcludePanel};
 use crate::secrets::SecretPicker;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -175,10 +176,26 @@ pub fn Home(healthy: RwSignal<Option<bool>>, version: RwSignal<String>, session:
     }
 }
 
+/// 一覧の「ポート」列。公開ポートごとに PC 側の番号を出す。解釈できないものは元の文字列のまま出す。
+fn ports_cell(ports: &str, running: bool, browser: BrowserPorts) -> AnyView {
+    let list = parse_ports(ports);
+    if list.is_empty() {
+        return view! { <span class="muted">{ports.to_string()}</span> }.into_any();
+    }
+    list.into_iter()
+        .map(|p| {
+            let label = p.host.clone();
+            port_link(p, label, running, browser)
+        })
+        .collect_view()
+        .into_any()
+}
+
 #[component]
 pub fn Containers() -> impl IntoView {
     let (rows, error, bump) = use_list("/containers?all=true");
     let (stats, _, _) = use_list("/containers/stats");
+    let browser = BrowserPorts::new();
     let stat_of = move |id: &str, key: &str| -> String {
         stats
             .get()
@@ -210,6 +227,8 @@ pub fn Containers() -> impl IntoView {
         });
     };
     let logs_for = RwSignal::new(None::<String>);
+    // ターミナルを開いているコンテナ（ID、名前）
+    let terminal_for = RwSignal::new(None::<(String, String)>);
     let auto = Autostart::new();
 
     let act = move |action: &'static str, ids: Vec<String>| {
@@ -253,7 +272,7 @@ pub fn Containers() -> impl IntoView {
             <button class="danger" disabled=move || selected.get().is_empty() on:click=move |_| act("remove", selected.get().into_iter().collect())>"削除"</button>
             <button class="primary" on:click=move |_| show_run.set(true)>"+ コンテナ実行"</button>
         </div>
-        <table>
+        <table class="containers">
             <thead><tr><th></th><th>"名前"</th><th>"イメージ"</th><th>"状態"</th><th>"CPU"</th><th>"メモリ（使用 / 上限）"</th><th>"PID"</th><th>"ポート"</th><th title="サービス・アプリの起動時に自動で起動するか（設定で変更・並べ替え）">"起動"</th><th></th></tr></thead>
             <tbody>
                 <For each=visible key=|r| r["summary"]["ID"].as_str().unwrap_or("").to_string() + r["summary"]["State"].as_str().unwrap_or("") let(r)>
@@ -262,10 +281,10 @@ pub fn Containers() -> impl IntoView {
                         let name = r["summary"]["Names"].as_str().unwrap_or("").to_string();
                         let running = r["running"] == true;
                         let ports = r["summary"]["Ports"].as_str().unwrap_or("").to_string();
-                        let port = first_host_port(&ports);
                         let (sid, sid2, sid3) = (id.clone(), id.clone(), id.clone());
                         let cname = container_name(&r);
                         let (rid, rname) = (id.clone(), cname.clone());
+                        let (tid, tname) = (id.clone(), cname.clone());
                         let (cn1, cn2) = (cname.clone(), cname.clone());
                         let is_auto = Memo::new(move |_| auto.is_auto(&cn1));
                         let (i1, i2, i3, i4, i5) = (id.clone(), id.clone(), id.clone(), id.clone(), id.clone());
@@ -279,7 +298,7 @@ pub fn Containers() -> impl IntoView {
                                 <td>{move || stat_of(&sid, "CPUPerc")}</td>
                                 <td>{move || { let u = stat_of(&sid2, "MemUsage"); let p = stat_of(&sid2, "MemPerc"); if p == "—" { u } else { format!("{u}（{p}）") } }}</td>
                                 <td>{move || stat_of(&sid3, "PIDs")}</td>
-                                <td>{match port { Some(p) => view! { <a href=format!("http://localhost:{p}") target="_blank" rel="noopener">{format!("{p} ↗")}</a> }.into_any(), None => view! { <span class="muted">{ports.clone()}</span> }.into_any() }}</td>
+                                <td class="ports">{ports_cell(&ports, running, browser)}</td>
                                 <td><button class="pill" class:on=is_auto disabled=move || !auto.available() aria-pressed=move || is_auto.get().to_string()
                                     title=move || if is_auto.get() { "自動起動します。クリックで手動に戻します" } else { "手動起動です。クリックで自動起動にします" }
                                     on:click=move |_| auto.set(&cn2, !is_auto.get_untracked(), notice)>{move || if is_auto.get() { "⏻ 自動" } else { "手動" }}</button></td>
@@ -287,6 +306,8 @@ pub fn Containers() -> impl IntoView {
                                     <button on:click=move |_| act(if running { "stop" } else { "start" }, vec![i3.clone()])>{if running { "■" } else { "▶" }}</button>
                                     <button on:click=move |_| act("restart", vec![i4.clone()])>"⟳"</button>
                                     <button on:click=move |_| logs_for.set(Some(i5.clone()))>"ログ"</button>
+                                    <button class="term-open" disabled=!running title=if running { "コンテナの中でコマンドを実行します" } else { "起動中のコンテナだけで使えます" }
+                                        on:click=move |_| terminal_for.set(Some((tid.clone(), tname.clone())))>"ターミナル"</button>
                                     <button on:click=move |_| open_recreate(rid.clone(), rname.clone())>"作り直し"</button>
                                 </td>
                             </tr>
@@ -298,6 +319,7 @@ pub fn Containers() -> impl IntoView {
         <Show when=move || show_run.get()><RunDialog on_close=move |done| { show_run.set(false); if done { bump.update(|b| *b += 1); } } notice=notice recreate=None /></Show>
         {move || recreate.get().map(|r| view! { <RunDialog on_close=move |_| { recreate.set(None); bump.update(|b| *b += 1); } notice=notice recreate=Some(r) /> })}
         {move || logs_for.get().map(|id| view! { <LogsDialog id=id on_close=move || logs_for.set(None) /> })}
+        {move || terminal_for.get().map(|(id, name)| view! { <crate::terminal::TerminalDialog id=id name=name on_close=move || terminal_for.set(None) /> })}
     }
 }
 
@@ -1160,7 +1182,7 @@ pub fn Settings(
     let when = move || auto.data.with(|d| d["when"].as_str().map(String::from));
 
     view! {
-        <div class="heading"><div><h1>"設定"</h1><p>"コンテナの起動方法・動作モード・このセッション"</p></div></div>
+        <div class="heading"><div><h1>"設定"</h1><p>"コンテナの起動方法・動作モード・ブラウザーで開かないポート・このセッション"</p></div></div>
         <NoticeBar n=notice />
         <div class="settings">
             <section class="panel" id="autostart-panel">
@@ -1282,6 +1304,7 @@ pub fn Settings(
                     <p class="sm muted">"サービスとして登録すると、ログオン前から常時動作し、Windows へのサインイン時にコンテナを自動起動できます。"</p>
                     <button id="open-service" on:click=move |_| on_open_service()>"サービス管理を開く →"</button>
                 </section>
+                <ExcludePanel />
                 <section class="panel" id="session-panel">
                     <h3>"このセッション"</h3>
                     <dl class="kv">

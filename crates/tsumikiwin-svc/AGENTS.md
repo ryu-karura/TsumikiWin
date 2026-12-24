@@ -15,6 +15,11 @@
 - `winsvc.rs`・`eventlog.rs`：SCM とイベントログ（Windows のみ）
 - `tls.rs`：証明書（rustls + ring。aws-lc-rs は入れない）
 
+## 対話端末の補助プロセス
+
+- `main` の最初で `run_host_if_requested()` を呼ぶ（画面アプリも同じ）。引数が `pty-host` なら、ユーザー本人の権限で ConPTY を作って `wslc` を中継し、戻らない。これより前にログの初期化や引数の解釈を置かない
+- ConPTY をサービス（LocalSystem）の中で作らない。理由は `wslc-runner` の `pty.rs`
+
 ## 認証（`lib.rs`）
 
 - `build_backends`：Windows は `WindowsAuthenticator`、`--no-auth` は `LocalOnlyAuth`（`--dev-auth` は Linux 限定）

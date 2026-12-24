@@ -11,6 +11,7 @@ mod layout;
 use crate::api::call;
 use crate::console::{load_flag, save_flag};
 use crate::pages::{confirm, every, notify, ExportDialog, LogsDialog, Notice, NoticeBar, RunDialog};
+use crate::ports::{port_link, BrowserPorts, Published};
 use crate::secrets::{secret_name, SECRET_DIR};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -538,6 +539,7 @@ struct Ctx {
     run: RwSignal<Option<String>>,
     /// 積み木の図で開いているタブの中身。先頭から順に、今もあるものを探す
     tab: RwSignal<Vec<Key>>,
+    browser: BrowserPorts,
 }
 
 impl Ctx {
@@ -673,6 +675,7 @@ pub fn Map() -> impl IntoView {
         export: RwSignal::new(None),
         run: RwSignal::new(None),
         tab: RwSignal::new(vec![]),
+        browser: BrowserPorts::new(),
     };
     let error = RwSignal::new(String::new());
     let loaded = RwSignal::new(false);
@@ -1126,7 +1129,14 @@ fn container_detail(cx: Ctx, d: &Data, c: &Ct) -> AnyView {
         .collect();
     let peers = d.containers.iter().filter(|o| o.name != c.name && o.running && c.running && o.nets.iter().any(|n| c.nets.contains(n)));
     let peers = or_none(peers.map(|o| o.name.clone()).collect(), if c.running { "なし" } else { "なし（停止中）" });
-    let ports = c.ports.iter().map(|p| view! { <div>{format!("{} → {}", p.host, p.to)}</div> }.into_any()).collect();
+    let ports = c
+        .ports
+        .iter()
+        .map(|p| {
+            let link = port_link(Published::new(&p.host, &p.to), format!("{} → {}", p.host, p.to), c.running, cx.browser);
+            view! { <div>{link}</div> }.into_any()
+        })
+        .collect();
     let limit = |v: &str| if v.is_empty() { "上限なし".to_string() } else { v.to_string() };
     let codes = |v: Vec<String>| v.into_iter().map(|t| view! { <code>{t}</code>" " }).collect_view().into_any();
     let (start, id) = (!c.running, c.id.clone());

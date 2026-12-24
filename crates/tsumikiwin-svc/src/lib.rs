@@ -23,6 +23,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use tsumikiwin_api::{router, store::Store, AppState, AuditEvent, AuditSink, TracingAudit};
+pub use wslc_runner::run_host_if_requested;
 use wslc_runner::Runner;
 
 #[derive(Debug, Clone, Default)]

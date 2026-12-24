@@ -22,7 +22,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Semaphore;
 use winauth::{AuthError, Authenticator, LogonRequest, UserContext};
-use wslc_runner::{CancelToken, CommandResult, Identity, Runner, Spawner, Stream, WslcCommand};
+use wslc_runner::{CancelToken, CommandResult, Identity, Runner, Spawner, Stream, Terminal, TerminalSize, WslcCommand};
 
 pub use http::StaticAssets;
 pub use jobs::JobStore;
@@ -43,6 +43,7 @@ impl<A: Authenticator> DynAuth for A {
 pub trait Exec: Send + Sync {
     fn run<'a>(&'a self, id: &'a Identity, cmd: WslcCommand, cancel: CancelToken) -> BoxFuture<'a, CommandResult>;
     fn stream(&self, id: &Identity, cmd: WslcCommand) -> Stream;
+    fn terminal(&self, id: &Identity, cmd: WslcCommand, size: TerminalSize) -> Terminal;
     fn new_limiter(&self) -> Arc<Semaphore>;
 }
 impl<S: Spawner> Exec for Runner<S> {
@@ -51,6 +52,9 @@ impl<S: Spawner> Exec for Runner<S> {
     }
     fn stream(&self, id: &Identity, cmd: WslcCommand) -> Stream {
         Runner::stream(self, id, cmd)
+    }
+    fn terminal(&self, id: &Identity, cmd: WslcCommand, size: TerminalSize) -> Terminal {
+        Runner::terminal(self, id, cmd, size)
     }
     fn new_limiter(&self) -> Arc<Semaphore> {
         Runner::new_limiter(self)
@@ -354,7 +358,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/schedules/{id}/run", post(schedule::run_now))
         .route("/schedules/{id}/cancel", post(schedule::cancel))
         .route("/schedules/{id}/runs", get(schedule::runs))
-        .route("/settings/user", get(h::settings_get).put(h::settings_put))
+        .route("/settings/user", get(h::settings_get).put(h::settings_put).patch(h::settings_patch))
         .route("/settings/wslc", get(h::settings_wslc_unsupported).put(h::settings_wslc_unsupported))
         .route("/service/status", get(h::service_status))
         .route("/service/start-type", axum::routing::put(h::service_start_type))

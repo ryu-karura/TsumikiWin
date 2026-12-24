@@ -5,6 +5,7 @@
 //! - 単体モード中にサービスが登録・開始されたら、自動でサービスの画面に切り替える（逆も同様）
 //! - トレイメニューからサービスの登録・解除ができる（UAC の確認が出る）
 //! - 閉じる・最小化するとトレイに格納する
+//! - 画面の中の別ウィンドウで開くリンク（コンテナの公開ポート）は、OS の既定のブラウザーで開く
 //! - ログは保存先の `logs\app\tsumikiwin.*.log`、wslc コマンドは `logs\wslc\`（`docs/STORAGE.md`）
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -13,6 +14,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::webview::NewWindowResponse;
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use tauri_plugin_notification::NotificationExt;
@@ -50,6 +52,24 @@ async fn decide() -> Result<Core, String> {
     Ok(Core { mode: Mode::Standalone, url: r.url.clone(), running: Some(r) })
 }
 
+/// OS で既定に設定されたブラウザーで URL を開く。
+#[cfg(windows)]
+fn open_browser(url: &str) -> Result<(), String> {
+    use windows::core::{w, HSTRING, PCWSTR};
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let r = unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(url), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL) };
+    // 32 以下はエラーコード
+    match r.0 as isize {
+        code if code > 32 => Ok(()),
+        code => Err(format!("ShellExecuteW のエラーコード {code}")),
+    }
+}
+#[cfg(not(windows))]
+fn open_browser(_: &str) -> Result<(), String> {
+    Err("Windows 以外では対応していません".into())
+}
+
 /// 画面を開く。既にあれば前面に出す。
 fn show_dashboard(app: &AppHandle) {
     if let Some(w) = app.get_webview_window(LABEL) {
@@ -64,6 +84,20 @@ fn show_dashboard(app: &AppHandle) {
         .title("TsumikiWin")
         .inner_size(1280.0, 800.0)
         .min_inner_size(900.0, 600.0)
+        // 指定しないと、`target="_blank"` のリンクは何も起きずに捨てられる
+        .on_new_window({
+            let app = app.clone();
+            move |url, _| {
+                // http(s) 以外は、関連付けられたほかのアプリやファイルを起動し得るため渡さない
+                if matches!(url.scheme(), "http" | "https") {
+                    if let Err(e) = open_browser(url.as_str()) {
+                        tracing::error!("ブラウザーを開けません（{url}）: {e}");
+                        notify(&app, "ブラウザーを開けません。Windows の設定で既定のブラウザーを確認してください");
+                    }
+                }
+                NewWindowResponse::Deny
+            }
+        })
         .build();
 }
 
@@ -146,6 +180,8 @@ fn elevated(app: &AppHandle, f: fn() -> Result<(), String>, ok: &'static str) {
 }
 
 fn main() {
+    // 対話端末の補助プロセス（ユーザー本人の権限で起動される）のときは、ここで終わる
+    tsumikiwin_svc::run_host_if_requested();
     let hidden = std::env::args().any(|a| a == "--hidden");
     // 単体モードと同じ保存先にログを書く（サービス連携モードでも画面アプリ自身のログはここ）
     let paths = standalone::paths(&Options::default());

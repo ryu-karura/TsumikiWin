@@ -4,7 +4,7 @@ use wslc_commands::ContainerAction;
 use wslc_runner::*;
 
 fn runner() -> Runner<StdSpawner> {
-    Runner::new(StdSpawner, env!("CARGO_BIN_EXE_fake-wslc"), 4)
+    Runner::new(StdSpawner, env!("CARGO_BIN_EXE_fake-wslc"), 4).with_pty_host(env!("CARGO_BIN_EXE_fake-wslc"))
 }
 fn ids(v: &[&str]) -> Vec<String> {
     v.iter().map(|s| s.to_string()).collect()
@@ -133,4 +133,59 @@ async fn stream_cancel_on_drop() {
     let s = runner().stream(&id(), cmd);
     tokio::time::sleep(Duration::from_millis(100)).await;
     drop(s); // 子プロセスがキルされスレッドが終了する（テストがハングしなければ合格）
+}
+
+/// 出力が `until` を含むか、終わるまで読む。
+async fn read_until(t: &mut Terminal, until: &str) -> (String, Option<TerminalEvent>) {
+    let mut out = Vec::new();
+    loop {
+        let ev = tokio::time::timeout(Duration::from_secs(20), t.rx.recv()).await;
+        match ev.unwrap_or_else(|_| panic!("時間内に {until:?} が届かない: {:?}", String::from_utf8_lossy(&out))) {
+            Some(TerminalEvent::Output(b)) => out.extend(b),
+            other => return (String::from_utf8_lossy(&out).into_owned(), other),
+        }
+        let s = String::from_utf8_lossy(&out);
+        if s.contains(until) {
+            return (s.into_owned(), None);
+        }
+    }
+}
+
+/// Windows では本物の ConPTY を通る（大きさの反映まで確かめる）。
+#[tokio::test(flavor = "multi_thread")]
+async fn terminal_input_resize_and_exit_code() {
+    let mut t = runner().terminal(&id(), c::container_exec("web", "/bin/sh").unwrap(), TerminalSize::new(101, 31));
+    let say = |t: &Terminal, s: &str| t.input.try_send(TerminalInput::Data(format!("{s}\r").into_bytes())).unwrap();
+    read_until(&mut t, "fake /bin/sh").await;
+    say(&t, "hello");
+    read_until(&mut t, "exec: hello").await;
+    if cfg!(windows) {
+        say(&t, "size");
+        read_until(&mut t, "101").await;
+        t.input.try_send(TerminalInput::Resize(TerminalSize::new(77, 20))).unwrap();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        say(&t, "size");
+        read_until(&mut t, " 77").await;
+    }
+    // 標準エラーも端末の出力として届く（`Error` になると wslc コマンドログに残ってしまう）
+    say(&t, "err himitsu");
+    read_until(&mut t, "stderr: himitsu").await;
+    say(&t, "exit 5");
+    let (_, end) = read_until(&mut t, "\0").await;
+    assert_eq!(end, Some(TerminalEvent::Exit(Some(5))));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn terminal_launch_failures_are_reported() {
+    let cmd = || c::container_exec("web", "/bin/sh").unwrap();
+    // 補助プロセスは動くが、wslc が無い
+    let r = Runner::new(StdSpawner, "/nonexistent/wslc", 1).with_pty_host(env!("CARGO_BIN_EXE_fake-wslc"));
+    let mut t = r.terminal(&id(), cmd(), TerminalSize::new(80, 24));
+    let (_, e) = read_until(&mut t, "\0").await;
+    assert!(matches!(&e, Some(TerminalEvent::Error(m)) if m.contains("wslc を起動できません")), "{e:?}");
+    // 補助プロセスが無い
+    let r = Runner::new(StdSpawner, "wslc", 1).with_pty_host("/nonexistent/host");
+    let mut t = r.terminal(&id(), cmd(), TerminalSize::new(80, 24));
+    assert!(matches!(t.rx.recv().await, Some(TerminalEvent::Error(m)) if m.contains("端末を起動できません")));
+    assert_eq!(t.rx.recv().await, Some(TerminalEvent::Exit(None)));
 }

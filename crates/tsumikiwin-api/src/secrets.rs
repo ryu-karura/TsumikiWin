@@ -25,7 +25,7 @@ type St = State<Arc<AppState>>;
 type R<T = Response> = Result<T, ApiError>;
 
 /// 一覧を取り出す。`wslc` の失敗と解析の失敗はエラーにする（「無い」と取り違えないため）。
-fn listed<T>(r: &CommandResult, parse: impl Fn(&str) -> Result<Vec<T>, ParseError>) -> R<Vec<T>> {
+pub(crate) fn listed<T>(r: &CommandResult, parse: impl Fn(&str) -> Result<Vec<T>, ParseError>) -> R<Vec<T>> {
     if !r.outcome.is_ok() {
         return Err(ApiError::new(StatusCode::BAD_GATEWAY, format!("一覧を取得できません: {}", r.stderr.trim())));
     }
