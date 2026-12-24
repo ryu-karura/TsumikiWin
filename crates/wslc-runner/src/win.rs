@@ -32,7 +32,7 @@ use wslc_commands::{SecretText, WslcCommand};
 use zeroize::Zeroizing;
 
 /// 所有するハンドル。スレッド間で渡せるようにする。
-struct Owned(HANDLE);
+pub(crate) struct Owned(pub(crate) HANDLE);
 unsafe impl Send for Owned {}
 unsafe impl Sync for Owned {}
 impl Drop for Owned {
@@ -45,7 +45,7 @@ impl Drop for Owned {
     }
 }
 
-struct PipeReader(Owned);
+pub(crate) struct PipeReader(pub(crate) Owned);
 impl Read for PipeReader {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let mut n = 0u32;
@@ -57,7 +57,7 @@ impl Read for PipeReader {
     }
 }
 
-struct PipeWriter(Owned);
+pub(crate) struct PipeWriter(pub(crate) Owned);
 impl Write for PipeWriter {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let mut n = 0u32;
@@ -69,8 +69,25 @@ impl Write for PipeWriter {
     }
 }
 
-fn os_err(e: windows::core::Error) -> io::Error {
+pub(crate) fn os_err(e: windows::core::Error) -> io::Error {
     io::Error::from_raw_os_error(e.code().0 & 0xFFFF)
+}
+
+/// 閉じると中のプロセスが子孫ごと終わる Job。
+pub(crate) fn kill_on_close_job() -> io::Result<Owned> {
+    let job = Owned(unsafe { CreateJobObjectW(None, PCWSTR::null()) }.map_err(os_err)?);
+    let mut limit = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    limit.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    unsafe {
+        SetInformationJobObject(
+            job.0,
+            JobObjectExtendedLimitInformation,
+            &limit as *const _ as *const c_void,
+            std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        )
+    }
+    .map_err(os_err)?;
+    Ok(job)
 }
 
 /// 継承可能な書き込み側（子が使う）と、継承しない読み取り側（親が使う）のパイプ。
@@ -186,19 +203,7 @@ impl Spawner for WinSpawner {
         let cwd: Option<Vec<u16>> = id.profile_dir.as_ref().map(|d| d.as_os_str().encode_wide().chain(Some(0)).collect());
 
         // 子孫ごと終了できるよう、中断状態で作って Job に入れてから再開する
-        let job = unsafe { CreateJobObjectW(None, PCWSTR::null()) }.map_err(os_err)?;
-        let job = Owned(job);
-        let mut limit = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-        limit.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        unsafe {
-            SetInformationJobObject(
-                job.0,
-                JobObjectExtendedLimitInformation,
-                &limit as *const _ as *const c_void,
-                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-            )
-        }
-        .map_err(os_err)?;
+        let job = kill_on_close_job()?;
 
         let mut pi = PROCESS_INFORMATION::default();
         unsafe {

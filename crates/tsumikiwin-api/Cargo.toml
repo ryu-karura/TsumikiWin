@@ -30,6 +30,7 @@ zeroize = { version = "1.9.2", features = ["serde"] }
 
 [dev-dependencies]
 http-body-util = "0.1.5"
+tokio-tungstenite = "0.29.0"
 tower = { version = "0.5.3", features = ["util"] }
 winauth = { path = "../winauth", features = ["dev-auth"] }
 wslc-runner = { path = "../wslc-runner" }

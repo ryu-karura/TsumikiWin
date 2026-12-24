@@ -64,6 +64,14 @@ td.act { white-space:nowrap; text-align:right; }
 .dialog { background:#fff; border-radius:14px; padding:20px; width:min(560px,92vw); max-height:90vh; overflow:auto; display:flex; flex-direction:column; gap:8px; box-shadow:0 18px 50px #0004; }
 .dialog label, .login label { display:flex; flex-direction:column; font-size:12px; color:var(--muted); gap:3px; }
 pre.log { background:#0f1a2b; color:#d8e4f4; padding:12px; border-radius:9px; height:55vh; overflow:auto; font:12px/1.7 Consolas,monospace; white-space:pre-wrap; }
+@media (max-width:1100px) { .containers td.act { white-space:normal; } }
+@media (max-width:900px) { .containers th, .containers td { padding:10px 6px; } }
+/* コンテナのターミナル（xterm.js。文字と背景の色は src/terminal.rs） */
+.dialog.term-dialog { width:min(1100px,95vw); height:min(760px,90vh); }
+.term-head { display:flex; align-items:center; gap:10px; flex-wrap:wrap; } .term-head h2 { margin:0; overflow-wrap:anywhere; }
+.dialog .term-shell { flex-direction:row; align-items:center; gap:6px; }
+.term-screen { flex:1; min-height:0; min-width:0; background:#0f1a2b; border-radius:9px; padding:10px; overflow:hidden; }
+.term-dialog .bar, .term-dialog .msg { margin:0; flex:none; }
 code.cmd { display:block; background:var(--bg); padding:6px 8px; border-radius:6px; font-size:12px; word-break:break-all; }
 @media (max-width:900px) { .app { grid-template-columns:64px 1fr; } .side .brand span:last-child, .navlabel, .side a.navitem span, .side .user span { display:none; } .side a.navitem { justify-content:center; } .stats { grid-template-columns:repeat(2,1fr); } }
 .dialog h2 { font-size:17px; }

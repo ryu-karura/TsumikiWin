@@ -5,6 +5,8 @@
 //! - `utf16` を含む引数があれば UTF-16LE（BOM 付き）で出力する
 //! - コンテナは実行中の `web` と停止中の `db`。状態は持たない（操作しても変わらない）
 //! - `container exec <ID> /bin/sh -c <行>` は行をそのまま出力する。行が `exit <n>` ならその終了コードで終わる。`now` なら毎回違う値を出す
+//! - `container exec --interactive --tty <ID> <シェル>` は対話端末。打った行を `exec: <行>` と返す。`exit <n>` で終わり、`size` は端末の大きさを出す（Windows のみ）
+//! - 最初の引数が `pty-host` なら、対話端末の補助プロセスとして動く（`wslc_runner::run_host_if_requested`）
 //! - シークレットは `db_password` があり、`web` と `db` が使う。書き込みは標準入力の長さが合うときだけ成功する
 //! - `image build` は、受け取ったシークレットを `id=値`（ファイルは `id=パス`）の形で出力する（伏せ字のテスト用）。変数が無ければ失敗
 //! - `big` を含む引数があれば大量の出力を続ける
@@ -50,7 +52,44 @@ fn inspect(id: &str) -> String {
     }
 }
 
+/// 対話端末のシェルのまね。入力が閉じたら終わる。
+fn shell(name: &str) {
+    let put = |s: &str| {
+        let mut o = std::io::stdout().lock();
+        let _ = o.write_all(s.as_bytes()).and_then(|_| o.flush());
+    };
+    put(&format!("fake {name}\r\n# "));
+    let mut line = Vec::new();
+    let mut byte = [0u8; 1];
+    let mut stdin = std::io::stdin().lock();
+    while matches!(stdin.read(&mut byte), Ok(1)) {
+        match byte[0] {
+            b'\r' | b'\n' if line.is_empty() => {}
+            b'\r' | b'\n' => {
+                let l = String::from_utf8_lossy(&std::mem::take(&mut line)).into_owned();
+                if let Some(code) = l.strip_prefix("exit ").and_then(|n| n.parse().ok()) {
+                    std::process::exit(code);
+                }
+                put(&format!("\r\nexec: {l}\r\n"));
+                if cfg!(windows) && l == "size" {
+                    let _ = std::process::Command::new("cmd").args(["/c", "mode", "con"]).stdin(std::process::Stdio::null()).status();
+                }
+                put("# ");
+            }
+            // 端末からの応答（ESC で始まる）は表示しない
+            b if b >= 0x20 => {
+                line.push(b);
+                if cfg!(not(windows)) {
+                    let _ = std::io::stdout().write_all(&byte).and_then(|_| std::io::stdout().flush());
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 fn main() {
+    wslc_runner::run_host_if_requested();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
     if a.contains(&"hang") {
@@ -135,6 +174,7 @@ fn main() {
                 std::process::exit(1);
             }
         }
+        ["container", "exec", "--interactive", "--tty", _, sh] => shell(sh),
         ["container", "exec", _, "/bin/sh", "-c", line] => {
             if *line == "now" {
                 let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap();
