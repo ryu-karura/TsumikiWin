@@ -12,6 +12,7 @@ pub mod schedule;
 mod secrets;
 pub mod session;
 pub mod store;
+pub mod update;
 mod ws;
 
 use axum::routing::{delete, get, post};
@@ -253,6 +254,8 @@ pub struct AppState {
     pub launch_token: Option<String>,
     /// サービス連携モード・`--no-auth` の「現在のユーザーで接続」。`None` は使えない
     pub local_user: Option<Arc<dyn LocalUser>>,
+    /// TsumikiWin 自身の更新
+    pub update: Option<Arc<dyn update::Updater>>,
 }
 
 impl AppState {
@@ -264,7 +267,7 @@ impl AppState {
         audit: Arc<dyn AuditSink>,
         assets: Option<Arc<dyn StaticAssets>>,
     ) -> Arc<Self> {
-        Self::new_with(cfg, auth, exec, store, audit, assets, None, None, None)
+        Self::new_with(cfg, auth, exec, store, audit, assets, None, None, None, None)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -278,6 +281,7 @@ impl AppState {
         service: Option<Arc<dyn ServiceControl>>,
         launch_token: Option<String>,
         local_user: Option<Arc<dyn LocalUser>>,
+        update: Option<Arc<dyn update::Updater>>,
     ) -> Arc<Self> {
         Arc::new(Self {
             sessions: session::SessionStore::new(cfg.idle_timeout, cfg.absolute_timeout, cfg.max_parallel_per_user),
@@ -298,6 +302,7 @@ impl AppState {
             service,
             launch_token,
             local_user,
+            update,
         })
     }
 }
@@ -363,6 +368,9 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/service/status", get(h::service_status))
         .route("/service/start-type", axum::routing::put(h::service_start_type))
         .route("/service/{op}", post(h::service_op))
+        .route("/update", get(update::get))
+        .route("/update/check", post(update::check))
+        .route("/update/apply", post(update::apply))
         .route("/admin/sessions", get(h::admin_sessions).delete(h::admin_session_terminate));
     Router::new()
         .nest("/api", api)

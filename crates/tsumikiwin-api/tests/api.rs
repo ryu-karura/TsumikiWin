@@ -460,6 +460,7 @@ fn standalone_app() -> axum::Router {
         Some(Arc::new(FakeService::default())),
         Some("secret-launch-token".into()),
         None,
+        None,
     );
     router(st)
 }
@@ -615,6 +616,7 @@ async fn service_mode_requires_admin_session_for_control() {
         Arc::new(TracingAudit),
         None,
         Some(Arc::new(svc)),
+        None,
         None,
         None,
     );
@@ -1219,4 +1221,99 @@ async fn terminal_runs_only_with_csrf_in_running_containers() {
     read_terminal(&mut ws, "fake /bin/sh").await;
     call(&a, "POST", "/api/auth/logout", Some(&sid), Some(&csrf), None).await;
     assert!(read_terminal(&mut ws, "").await.contains("ログアウトした"));
+}
+
+#[derive(Default)]
+struct FakeUpdater {
+    checks: std::sync::Mutex<Vec<bool>>,
+    applied: std::sync::Mutex<Vec<String>>,
+    unsupported: bool,
+}
+impl tsumikiwin_api::update::Updater for FakeUpdater {
+    fn status(&self) -> tsumikiwin_api::update::UpdateStatus {
+        let r = tsumikiwin_api::update::Release {
+            version: "9.0.0".into(),
+            notes: "- n".into(),
+            published_at: "2026-01-01T00:00:00Z".into(),
+            url: "https://example.invalid/".into(),
+        };
+        tsumikiwin_api::update::UpdateStatus {
+            current: "0.1.0".into(),
+            releases: if self.checks.lock().unwrap().is_empty() { vec![] } else { vec![r] },
+            supported: !self.unsupported,
+            reason: self.unsupported.then(|| "手動で".into()),
+            ..Default::default()
+        }
+    }
+    fn check(&self, force: bool) -> tsumikiwin_api::BoxFuture<'_, Result<(), String>> {
+        self.checks.lock().unwrap().push(force);
+        Box::pin(async { Ok(()) })
+    }
+    fn apply(&self, version: String) -> tsumikiwin_api::BoxFuture<'_, Result<String, String>> {
+        self.applied.lock().unwrap().push(version);
+        Box::pin(async { Ok("再起動します".into()) })
+    }
+}
+
+fn update_app(up: Arc<FakeUpdater>, service_mode: bool, running: bool) -> axum::Router {
+    let svc = FakeService { service_mode, state: std::sync::Mutex::new((running, running, None)) };
+    router(AppState::new_with(
+        ApiConfig { secure_cookie: false, ..Default::default() },
+        Arc::new(DevAuthenticator),
+        Arc::new(Runner::new(StdSpawner, env!("CARGO_BIN_EXE_fake-wslc"), 4)),
+        Arc::new(Store::memory().unwrap()),
+        Arc::new(TracingAudit),
+        None,
+        Some(Arc::new(svc)),
+        None,
+        None,
+        Some(up),
+    ))
+}
+
+#[tokio::test]
+async fn update_check_and_apply() {
+    let up = Arc::new(FakeUpdater::default());
+    let a = update_app(up.clone(), false, false);
+    assert_eq!(call(&a, "GET", "/api/update", None, None, None).await.status, StatusCode::UNAUTHORIZED);
+    let (sid, csrf) = login(&a, "rt", false).await;
+    let (s, c) = (Some(sid.as_str()), Some(csrf.as_str()));
+    // 状態の取得だけでは確認（通信）しない
+    let g = call(&a, "GET", "/api/update", s, None, None).await;
+    assert_eq!((g.body["current"].as_str(), g.body["releases"].as_array().unwrap().len()), (Some("0.1.0"), 0));
+    assert!(up.checks.lock().unwrap().is_empty());
+    let apply = json!({"version": "9.0.0"});
+    // CSRF なしと、確認していない版は拒否
+    assert_eq!(call(&a, "POST", "/api/update/check", s, None, Some(json!({}))).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(call(&a, "POST", "/api/update/apply", s, None, Some(apply.clone())).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(call(&a, "POST", "/api/update/apply", s, c, Some(apply.clone())).await.status, StatusCode::CONFLICT);
+    let r = call(&a, "POST", "/api/update/check", s, c, Some(json!({"force": true}))).await;
+    assert_eq!(r.body["releases"][0]["version"], "9.0.0");
+    assert_eq!(*up.checks.lock().unwrap(), [true]);
+    assert_eq!(call(&a, "POST", "/api/update/apply", s, c, Some(json!({"version": "8.0.0"}))).await.status, StatusCode::CONFLICT);
+    let r = call(&a, "POST", "/api/update/apply", s, c, Some(apply)).await;
+    assert_eq!((r.status, r.body["message"].as_str()), (StatusCode::OK, Some("再起動します")));
+    assert_eq!(*up.applied.lock().unwrap(), ["9.0.0"]);
+}
+
+#[tokio::test]
+async fn update_needs_admin_and_consent_while_service_is_running() {
+    let up = Arc::new(FakeUpdater::default());
+    let a = update_app(up.clone(), true, true);
+    let (sid, csrf) = login(&a, "rt", false).await;
+    let r = call(&a, "POST", "/api/update/check", Some(&sid), Some(&csrf), Some(json!({}))).await;
+    assert_eq!((r.body["needs_admin"].as_bool(), r.body["service_running"].as_bool()), (Some(true), Some(true)));
+    let ok = json!({"version": "9.0.0", "stop_service": true});
+    assert_eq!(call(&a, "POST", "/api/update/apply", Some(&sid), Some(&csrf), Some(ok.clone())).await.status, StatusCode::FORBIDDEN);
+    let (asid, acsrf) = login(&a, "root-admin", true).await;
+    // 停止を確認していなければ更新しない
+    let r = call(&a, "POST", "/api/update/apply", Some(&asid), Some(&acsrf), Some(json!({"version": "9.0.0"}))).await;
+    assert_eq!(r.status, StatusCode::CONFLICT);
+    assert!(up.applied.lock().unwrap().is_empty());
+    assert_eq!(call(&a, "POST", "/api/update/apply", Some(&asid), Some(&acsrf), Some(ok)).await.status, StatusCode::OK);
+
+    let a = update_app(Arc::new(FakeUpdater { unsupported: true, ..Default::default() }), false, false);
+    let (sid, csrf) = login(&a, "rt", false).await;
+    let r = call(&a, "POST", "/api/update/apply", Some(&sid), Some(&csrf), Some(json!({"version": "9.0.0"}))).await;
+    assert_eq!((r.status, r.body["error"].as_str()), (StatusCode::CONFLICT, Some("手動で")));
 }

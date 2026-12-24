@@ -6,11 +6,12 @@
 //! - トレイメニューからサービスの登録・解除ができる（UAC の確認が出る）
 //! - 閉じる・最小化するとトレイに格納する
 //! - 画面の中の別ウィンドウで開くリンク（コンテナの公開ポート）は、OS の既定のブラウザーで開く
+//! - 単体モードで更新したら、新しい EXE で起動し直す（`tsumikiwin_svc::update`）
 //! - ログは保存先の `logs\app\tsumikiwin.*.log`、wslc コマンドは `logs\wslc\`（`docs/STORAGE.md`）
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::sync::Mutex;
+use std::sync::{mpsc, Mutex, OnceLock};
 use std::time::Duration;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -21,6 +22,12 @@ use tauri_plugin_notification::NotificationExt;
 use tsumikiwin_svc::service_ctl::{self, SERVICE_URL};
 use tsumikiwin_svc::standalone::{self, Running};
 use tsumikiwin_svc::{config::Config, logging, Options};
+
+/// 更新で再起動するとき、`--hidden` で起動していても画面を開くための目印（再起動後のプロセスに引き継がれる）。
+const SHOW_ENV: &str = "TSUMIKIWIN_SHOW";
+
+/// 更新の後の再起動を頼む先（単体サーバから `spawn_restarter` へ）。
+static RESTART: OnceLock<mpsc::Sender<()>> = OnceLock::new();
 
 const LABEL: &str = "main";
 
@@ -48,7 +55,7 @@ async fn decide() -> Result<Core, String> {
     if s.registered && s.running {
         return Ok(Core { mode: Mode::Service, url: SERVICE_URL.into(), running: None });
     }
-    let r = standalone::start(&Options::default()).await.map_err(|e| format!("{e:#}"))?;
+    let r = standalone::start(&Options { restart: RESTART.get().cloned(), ..Default::default() }).await.map_err(|e| format!("{e:#}"))?;
     Ok(Core { mode: Mode::Standalone, url: r.url.clone(), running: Some(r) })
 }
 
@@ -159,6 +166,17 @@ fn spawn_watcher(app: AppHandle, register: MenuItem<tauri::Wry>, unregister: Men
     });
 }
 
+/// 更新で EXE が入れ替わったら、新しい EXE で起動し直す。
+fn spawn_restarter(app: AppHandle, rx: mpsc::Receiver<()>) {
+    std::thread::spawn(move || {
+        if rx.recv().is_ok() {
+            tracing::info!("更新したため、アプリを再起動します");
+            std::env::set_var(SHOW_ENV, "1");
+            app.request_restart();
+        }
+    });
+}
+
 fn tracing_err(e: &str) {
     tracing::error!("{e}");
 }
@@ -182,7 +200,8 @@ fn elevated(app: &AppHandle, f: fn() -> Result<(), String>, ok: &'static str) {
 fn main() {
     // 対話端末の補助プロセス（ユーザー本人の権限で起動される）のときは、ここで終わる
     tsumikiwin_svc::run_host_if_requested();
-    let hidden = std::env::args().any(|a| a == "--hidden");
+    let hidden = std::env::args().any(|a| a == "--hidden") && std::env::var_os(SHOW_ENV).is_none();
+    std::env::remove_var(SHOW_ENV);
     // 単体モードと同じ保存先にログを書く（サービス連携モードでも画面アプリ自身のログはここ）
     let paths = standalone::paths(&Options::default());
     let (cfg, _) = Config::load(&paths.config());
@@ -194,6 +213,9 @@ fn main() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, Some(vec!["--hidden"])))
         .setup(move |app| {
+            let (tx, rx) = mpsc::channel();
+            let _ = RESTART.set(tx);
+            spawn_restarter(app.handle().clone(), rx);
             let core = tauri::async_runtime::block_on(decide()).map_err(|e| {
                 tracing::error!("TsumikiWin を開始できません: {e}");
                 e

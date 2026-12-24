@@ -10,6 +10,7 @@
 //! <root>\config.toml            設定（無ければ既定値）
 //! <root>\data\tsumikiwin.db     データベース
 //! <root>\data\tls\              自己署名証明書（サービスのみ）
+//! <root>\data\update\          更新の作業フォルダ（更新中だけ）
 //! <root>\logs\app\              アプリログ（日ごと）
 //! <root>\logs\wslc\             wslc コマンドログ（日ごと）
 //! ```
@@ -34,6 +35,10 @@ impl Paths {
     }
     pub fn db(&self) -> PathBuf {
         self.data().join("tsumikiwin.db")
+    }
+    /// 更新のダウンロードと展開に使う作業フォルダ（`install` が `data` の権限を絞る）
+    pub fn update(&self) -> PathBuf {
+        self.data().join("update")
     }
     pub fn logs(&self) -> PathBuf {
         self.root.join("logs")
@@ -111,6 +116,7 @@ mod tests {
         let p = Paths::at("/r");
         assert_eq!(p.config(), Path::new("/r/config.toml"));
         assert_eq!(p.db(), Path::new("/r/data/tsumikiwin.db"));
+        assert_eq!(p.update(), Path::new("/r/data/update"));
         assert_eq!(p.app_logs(), Path::new("/r/logs/app"));
         assert_eq!(p.wslc_logs(), Path::new("/r/logs/wslc"));
     }

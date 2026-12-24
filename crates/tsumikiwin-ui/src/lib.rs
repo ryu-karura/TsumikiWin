@@ -10,6 +10,7 @@ mod ports;
 mod schedule;
 mod secrets;
 mod terminal;
+mod update;
 
 use api::call;
 use leptos::prelude::*;
@@ -180,6 +181,7 @@ fn Shell(user: User, on_logout: impl Fn() + 'static + Copy + Send + Sync) -> imp
     let console_open = console::open_signal();
     let healthy = RwSignal::new(None::<bool>);
     let version = RwSignal::new(String::new());
+    let update = update::Update::new();
     // 状態ランプ：`system info` の成否（6.2 節）
     let check = move || {
         spawn_local(async move {
@@ -256,6 +258,7 @@ fn Shell(user: User, on_logout: impl Fn() + 'static + Copy + Send + Sync) -> imp
                     <span class="spacer"></span>
                     <span class="lamp" class:ok=move || healthy.get() == Some(true) class:ng=move || healthy.get() == Some(false)></span>
                     <span>{move || match healthy.get() { Some(true) => "wslc 稼働中", Some(false) => "wslc 異常", None => "確認中" }}</span>
+                    <update::UpdateBadge update=update on_open=move || go(Page::Settings) />
                     <button class="ghost console-toggle" id="console-toggle" class:on=move || console_open.get()
                         aria-pressed=move || console_open.get().to_string() title="実行した wslc コマンドを画面の下に表示します"
                         on:click=move |_| console_open.update(|o| *o = !*o)>"⌨ コンソール"</button>
@@ -273,7 +276,7 @@ fn Shell(user: User, on_logout: impl Fn() + 'static + Copy + Send + Sync) -> imp
                         Page::Schedule => view! { <schedule::Schedule /> }.into_any(),
                         Page::Jobs => view! { <pages::Jobs /> }.into_any(),
                         Page::Service => view! { <pages::Service elevated=elevated /> }.into_any(),
-                        Page::Settings => view! { <pages::Settings account=set_acct.clone() session=set_sess.clone() elevated=elevated on_open_service=move || go(Page::Service) /> }.into_any(),
+                        Page::Settings => view! { <pages::Settings account=set_acct.clone() session=set_sess.clone() elevated=elevated update=update on_open_service=move || go(Page::Service) /> }.into_any(),
                     }}
                 </main>
                 <console::Console open=console_open />

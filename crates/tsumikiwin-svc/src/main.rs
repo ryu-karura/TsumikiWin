@@ -3,6 +3,7 @@
 //! - `service`：サービスとして起動（SCM が `binPath` の引数で呼ぶ）
 //! - `install` / `uninstall`：サービスの導入・撤去（管理者権限）
 //! - `service-start` / `service-stop` / `service-start-type <値>`：開始・停止・起動方法の変更（管理者権限。画面のサービス管理から UAC で呼ぶ）
+//! - `update-apply <展開先>`：更新の入れ替え（内部用。`update.rs`）
 //! - `--console`：フォアグラウンド実行（開発・診断用。Ctrl+C で停止）
 //! - `pty-host`：対話端末の補助プロセス（自分自身を呼ぶ内部用。`wslc_runner::run_host_if_requested`）
 //! - `standalone`：単体モード（現在のユーザーで動く。開発・診断用）

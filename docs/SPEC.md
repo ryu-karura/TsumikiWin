@@ -85,6 +85,7 @@ WSL 標準のコンテナ CLI `wslc.exe` を画面で操作できるようにす
   - コンテナは名前で覚える。作り直しても同じ名前なら続けて使い、無ければ失敗にする。管理者モード（昇格）のコンテナは対象外
 - ホームでコンテナのリソース使用量（CPU・メモリ・ネットワーク）を 10 秒ごとに収集してグラフ表示（直近 1 時間、メモリ上のみ。再起動で消える。ログイン中のみ収集）
 - 通常権限と管理者権限（昇格トークン）は wslc の別セッション・別ストレージになるため、画面に現在のセッション名を表示
+- 更新：GitHub のリリースを確認し、変更履歴を表示して、その場で新しい版に更新する（8 章）
 - 設定・データ・ログは既定で EXE と同じフォルダ。アプリログと wslc コマンドログを分けて残す（`STORAGE.md`）
 
 ## 4. 構成（Cargo ワークスペース）
@@ -98,7 +99,7 @@ WSL 標準のコンテナ CLI `wslc.exe` を画面で操作できるようにす
 | `tsumikiwin-api` | axum の REST / WebSocket。CSRF、Host/Origin 検査、ロックアウト、監査、ジョブ、自動起動、スケジュール、リソース収集 |
 | `tsumikiwin-svc` | サーバー本体（SCM、TLS = rustls + ring、設定、保存先、ログ、Web UI 埋め込み、イベントログ、`install` / `uninstall`、単体モード）。画面アプリからも lib として使う |
 | `tsumikiwin-ui` | Web UI（Leptos CSR / wasm32、trunk でビルドし `tsumikiwin-svc` に埋め込む） |
-| `tsumikiwin-desktop` | 画面アプリ `tsumikiwin.exe`（Tauri 2）。モード判定、トレイ、サービス登録・解除、自動起動、リンクを既定のブラウザーで開く |
+| `tsumikiwin-desktop` | 画面アプリ `tsumikiwin.exe`（Tauri 2）。モード判定、トレイ、サービス登録・解除、自動起動、更新後の再起動、リンクを既定のブラウザーで開く |
 
 UI とバックエンドは HTTP(S) で分ける（Tauri IPC は使わない）。サービス連携時は Session 0 のサービスが Windows 認証とユーザー権限での `wslc` の起動を担い、画面アプリのプロセス内では完結しないため。同じ画面をブラウザーからも使える。Tauri は表示用の枠に留め、表示するページに Tauri の API を公開しない。
 
@@ -173,7 +174,7 @@ UI とバックエンドは HTTP(S) で分ける（Tauri IPC は使わない）�
 
 ## 7. 配布
 
-GitHub Releases の `TsumikiWin-v<版>-windows-x64.zip`（`tsumikiwin.exe` と `tsumikiwin-svc.exe`、`README.txt` = `dist-readme.txt`、`LICENSE`、`THIRD-PARTY-NOTICES.html`）。インストーラーは無い。CI・配布物ビルド・脆弱性検査のワークフローは手動実行だけ。リリースは `main` でのバージョン変更か `v*` タグで動く。
+GitHub Releases の `TsumikiWin-v<版>-windows-x64.zip`（`tsumikiwin.exe` と `tsumikiwin-svc.exe`、`README.txt` = `dist-readme.txt`、`LICENSE`、`THIRD-PARTY-NOTICES.html`）。インストーラーは無い。CI・配布物ビルド・脆弱性検査のワークフローは手動実行だけ。リリースは `main` でのバージョン変更か `v*` タグで動く。リリースの説明は `CHANGELOG.md` のその版の節に、GitHub が作る PR の一覧を付けたもの。
 
 | コマンド | 動作 |
 |---|---|
@@ -183,10 +184,34 @@ GitHub Releases の `TsumikiWin-v<版>-windows-x64.zip`（`tsumikiwin.exe` と `
 | `tsumikiwin-svc.exe uninstall` | 管理者。サービス削除、証明書削除、イベントログのソース削除。ファイル・設定・データ・ログ・許可グループは残す |
 | `tsumikiwin-svc.exe service-start` / `service-stop` | 管理者。サービスの開始・停止（画面のサービス管理が UAC で呼ぶ） |
 | `tsumikiwin-svc.exe service-start-type <delayed-auto\|auto\|manual\|disabled>` | 管理者。起動方法の変更（`sc config start=`） |
+| `tsumikiwin-svc.exe update-apply <フォルダ>` | 内部用。管理者。展開済みの新しい EXE に入れ替え、サービスが稼働中なら再起動する（8 章） |
 | `tsumikiwin-svc.exe standalone` | 単体サーバを前面で起動し URL を表示（開発・診断・E2E） |
 | `tsumikiwin.exe pty-host …` / `tsumikiwin-svc.exe pty-host …` | 内部用。ターミナルの補助プロセスとして自分自身を起動するときに使う |
 | `tsumikiwin-svc.exe --console` | サービス本体を前面で起動（開発・診断）。`--no-auth` を付けると認証なし（5.2 節） |
 
-## 8. 未実装・未検証
+## 8. 更新
+
+「設定」の「更新」から、GitHub のリリースにある新しい版へ更新する。自動で行うのは確認だけで、更新は利用者が操作したときだけ行う。
+
+- 確認（`POST /api/update/check`）：サーバーが GitHub の API からリリースの一覧を取る。今より新しく、配布 ZIP と `SHA256SUMS.txt` がそろったものだけを扱う。先行版（pre-release）は、0.x を使っている間だけ対象にする
+  - 自動確認は既定でオン。画面を開いたときと以後 1 時間ごとに、前回の確認から 24 時間（失敗したときは 1 時間）たっていれば確認する。設定はアカウントごと（`/api/settings/user` の `update_check`）。オフなら、「更新を確認」を押したときだけ接続する
+  - 新しい版があれば、トップバーに「更新あり」を出す。自動確認の失敗は画面に出さない
+  - GitHub に送るのは通常の HTTPS の要求だけで、利用者や PC の情報は付けない。Windows に付属の `curl.exe` を使うため、Windows のプロキシ設定は使わない（環境変数 `HTTPS_PROXY` は使う）
+- 変更履歴：新しい版のものはリリースの説明から、使っている版までのものは同梱の `CHANGELOG.md` から表示する。見出し・箇条書き・コードだけを装飾し、HTML としては解釈しない
+- 更新（`POST /api/update/apply`）：配布 ZIP を `data\update\` にダウンロードし、`SHA256SUMS.txt` のハッシュと照合してから展開する。合わなければ何も変えない。EXE に電子署名は無いため、配布元の確認は GitHub への HTTPS 接続による
+  - 入れ替えるもの：2 つの EXE と、EXE と同じフォルダに TsumikiWin のものがあれば `README.txt`・`THIRD-PARTY-NOTICES.html`。設定・データ・ログは変えない
+  - 元のファイルは `<名前>.old` に改名して残し、次の起動の 3 分後に消す。途中で失敗したら元に戻す
+  - サービスが稼働中なら、停止してよいかを画面で確認する。確認が無い要求は 409 で断る
+
+| 起動 | 権限 | 動作 |
+|---|---|---|
+| 単体モード（画面アプリ） | 現在のユーザー。サービスが登録済みか、EXE のフォルダに書き込めなければ UAC | EXE のフォルダを入れ替え、画面アプリを再起動する。サービスが登録済みなら `%ProgramFiles%\TsumikiWin` も入れ替える |
+| サービス | 管理者モードのセッションだけ | サービス自身（LocalSystem）が別プロセスで `%ProgramFiles%\TsumikiWin` を入れ替え、サービスを停止・開始する。開始できなければ元の版に戻す。画面は切断され、戻ったら読み込み直す |
+| 開発用（`--console`、`standalone`）・Windows 以外 | ― | 確認だけ |
+
+- サービスから更新したとき、起動中の画面アプリは次に起動し直すまで古い版のまま動く。`%ProgramFiles%\TsumikiWin` 以外に置いた画面アプリは入れ替わらない（単体モードで更新する）
+- 失敗したときの詳細は `logs\app\tsumikiwin-update.*.log`（`STORAGE.md`）
+
+## 9. 未実装・未検証
 
 一覧は `PLAN.md`。`wslc` の出力形式・終了コード・文字コード・管理者トークンの挙動は実機で確認済み（`FACTS.md`）だが、**サービスとしての導入は実機で未検証**。そのためリリースは先行版（pre-release）にしている。

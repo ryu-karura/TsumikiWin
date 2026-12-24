@@ -6,7 +6,7 @@
 //! - `wslc` は現在のユーザーのまま `StdSpawner` で実行する（トークンの切替なし）
 
 use crate::paths::Paths;
-use crate::{assets, config, logging, service_ctl, Options};
+use crate::{assets, config, logging, service_ctl, update, Options};
 use anyhow::{Context, Result};
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -81,6 +81,9 @@ pub async fn start(o: &Options) -> Result<Running> {
 
     let token = random_token();
     let audit: Arc<dyn AuditSink> = Arc::new(TracingAudit);
+    let mode = o.restart.clone().map_or(update::Mode::CheckOnly, update::Mode::Desktop);
+    let updater = update::Update::new(mode, paths.clone());
+    updater.spawn_cleanup();
     let state = AppState::new_with(
         api_cfg,
         Arc::new(NoLogin),
@@ -91,6 +94,7 @@ pub async fn start(o: &Options) -> Result<Running> {
         Some(Arc::new(service_ctl::Control { standalone: true })),
         Some(token.clone()),
         None,
+        Some(Arc::new(updater)),
     );
     // コンテナの自動起動（現在のユーザー。画面のセッションと同じ SID で設定を引く）
     if cfg.autostart.enabled {

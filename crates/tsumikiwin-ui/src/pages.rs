@@ -1205,6 +1205,7 @@ pub fn Settings(
     account: String,
     session: String,
     elevated: bool,
+    update: crate::update::Update,
     on_open_service: impl Fn() + 'static + Copy + Send + Sync,
 ) -> impl IntoView {
     let status = RwSignal::new(Value::Null);
@@ -1271,7 +1272,7 @@ pub fn Settings(
     let when = move || auto.data.with(|d| d["when"].as_str().map(String::from));
 
     view! {
-        <div class="heading"><div><h1>"設定"</h1><p>"コンテナの起動方法・動作モード・ブラウザーで開かないポート・このセッション"</p></div></div>
+        <div class="heading"><div><h1>"設定"</h1><p>"コンテナの起動方法・動作モード・更新・ブラウザーで開かないポート・このセッション"</p></div></div>
         <NoticeBar n=notice />
         <div class="settings">
             <section class="panel" id="autostart-panel">
@@ -1393,6 +1394,7 @@ pub fn Settings(
                     <p class="sm muted">"サービスとして登録すると、ログオン前から常時動作し、Windows へのサインイン時にコンテナを自動起動できます。"</p>
                     <button id="open-service" on:click=move |_| on_open_service()>"サービス管理を開く →"</button>
                 </section>
+                <crate::update::UpdatePanel update=update />
                 <ExcludePanel />
                 <section class="panel" id="session-panel">
                     <h3>"このセッション"</h3>

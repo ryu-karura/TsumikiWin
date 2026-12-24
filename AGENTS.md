@@ -17,6 +17,7 @@ crates/tsumikiwin-api    REST / WebSocket（axum）
 crates/tsumikiwin-svc    サーバー本体・保存先・ログ・install（AGENTS.md あり）
 crates/tsumikiwin-ui     Web UI（Leptos / wasm32）（AGENTS.md あり）
 crates/tsumikiwin-desktop 画面アプリ tsumikiwin.exe（Tauri 2）
+CHANGELOG.md             変更履歴（アプリに埋め込み、リリースの説明にも使う）
 templates/               コンテナのテンプレート（JSON。配布物に入れない）
 design/                  モックアップとスクリーンショット
 docs/                    仕様・デザイン方針・事実・未実装の一覧
@@ -75,6 +76,17 @@ cargo clippy -p tsumikiwin-ui --target wasm32-unknown-unknown
 | `docs/dist-readme.txt` | 配布 ZIP に `README.txt` として同梱する利用者向けの説明（開発者向けのことは書かない） |
 | `templates/README.md` | テンプレートの一覧・使い方・形式 |
 | フォルダの `AGENTS.md` | そのフォルダで作業するときの指示（設計の全文は書かず、docs を参照させる） |
+| `CHANGELOG.md` | 変更履歴（下の「変更履歴」の決まり）。アプリとリリースの説明に表示される |
+
+### 変更履歴（`CHANGELOG.md`）
+
+コードを変えたら、**同じコミットで** `CHANGELOG.md` の「未リリース」に追記する。
+
+- `.md` ファイルだけの修正は書かない
+- 節は「追加」「変更」「修正」「削除」「セキュリティ」から選ぶ。1 項目 1〜2 文で、利用者から見て何が変わったかを書く（ファイル名や内部の構造は書かない）。利用者に見えない変更（整理・テスト・CI）は、まとめて短く書く
+- まだリリースしていない変更を直したときは、項目を増やさず、元の項目を書き換える
+- アプリは見出し・箇条書き・`` `コード` `` だけを表示する。リンク・表・太字は使わない
+- 版を上げるとき（`Cargo.toml` の `version`）は、「未リリース」の内容を `## <版> - <YYYY-MM-DD>` の節に移し、空の「未リリース」を残す。この節が無いと、テストとリリースのワークフローが失敗する
 
 ### 文書の直し漏れを防ぐ
 
@@ -83,6 +95,7 @@ cargo clippy -p tsumikiwin-ui --target wasm32-unknown-unknown
 
 | 変えたもの | 直す文書 |
 |---|---|
+| コード全般（`.md` だけの修正は除く） | `CHANGELOG.md` |
 | 機能・動作モード・API・コマンドライン引数 | `docs/SPEC.md`、`docs/PLAN.md`（実装・確認が済んだ項目を消す） |
 | 起動・ログイン・サービス登録など利用者の操作 | `README.md`、`docs/SPEC.md`、`docs/dist-readme.txt` の 3 つとも |
 | 認証・実行権限 | `docs/SPEC.md` 5 章と、2 章のモードの表 |

@@ -291,3 +291,8 @@ button.cl-tab { padding:5px 12px; } button.cl-tab:hover, .cl-tab:hover { backgro
 #browser-exclude { width:100%; resize:vertical; font:12px/1.6 Consolas,monospace; } #browser-panel .bar { margin:0; }
 textarea.masked { -webkit-text-security:disc; }
 @media (max-width:600px) { #secrets-table td { overflow-wrap:anywhere; } #secrets-table td.act { white-space:normal; } }
+.update-badge { background:var(--warn2); color:#96620f; border-color:transparent; font-weight:600; white-space:nowrap; }
+.update-auto { display:block; margin-bottom:4px; } #update-panel .bar { margin:0; }
+.notes { font-size:12px; line-height:1.6; overflow-wrap:anywhere; } .notes h3 { margin:12px 0 4px; font-size:13px; } .notes h4 { margin:6px 0 2px; font-size:12px; color:var(--muted); }
+.notes p { margin:0 0 3px; } .notes .item { padding-left:12px; position:relative; } .notes .item::before { content:"・"; position:absolute; left:-2px; }
+#update-notes { margin-bottom:10px; } #update-notes summary { cursor:pointer; font-weight:600; } #update-notes > div { max-height:320px; overflow:auto; }

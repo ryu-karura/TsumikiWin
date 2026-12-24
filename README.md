@@ -55,6 +55,7 @@ GitHub Releases の `TsumikiWin-v<版>-windows-x64.zip` を展開し、`tsumikiw
 - **公開ポートをブラウザーで開く**：起動中のコンテナの公開ポートは、「コンテナ」画面の「ポート」列から既定のブラウザーで開けます。FTP・SMTP・POP3・IMAP・データベースなどのポートはリンクになりません（除外するポートは「設定」画面で変えられます）
 - **複数のコンテナで同じ秘密を使う**：「シークレット」画面でパスワードなどを登録し、コンテナの作成で選びます。コンテナの中では `/run/secrets/<名前>/value` から読めます（例：`POSTGRES_PASSWORD_FILE` にこのパスを指定）。値は wslc のボリュームに暗号化せずに置かれます
 - **テンプレートのファイルから作る**：「コンテナ実行」の「テンプレートのファイルを読み込む」で JSON を選ぶと、設定と手順が入ります。Apache・Mailpit・Redmine の見本が [templates/](templates/README.md) にあります（配布 ZIP には入っていません）
+- **更新する**：「設定」画面の「更新」で GitHub のリリースを確認し、変更履歴を見てから更新できます。1 日に 1 回自動で確認し、新しい版があると画面の上に「更新あり」と出ます（オフにできます。自動では更新しません）。サービスの稼働中は、停止してよいかを確認してから更新し、開始し直します（サービスの画面からは管理者モードのログインが必要）
 - 閉じる・最小化でタスクトレイに格納します。撤去はトレイの「サービスの登録を解除…」または管理者の `tsumikiwin-svc.exe uninstall`
 
 ## 設定・データ・ログの保存先
@@ -80,6 +81,7 @@ GitHub Releases の `TsumikiWin-v<版>-windows-x64.zip` を展開し、`tsumikiw
 | [`docs/PLAN.md`](docs/PLAN.md) | 未実装・未確認の一覧 |
 | [`docs/DESIGN_FRONTEND.md`](docs/DESIGN_FRONTEND.md) | 画面のデザイン方針（配色、配置、部品、文言） |
 | [`docs/dist-readme.txt`](docs/dist-readme.txt) | 配布 ZIP に入れる `README.txt` |
+| [`CHANGELOG.md`](CHANGELOG.md) | 変更履歴（アプリとリリースの説明にも表示） |
 | [`AGENTS.md`](AGENTS.md) | AI エージェント（Claude Code・GitHub Copilot）向けの作業指示 |
 
 ## 開発
@@ -103,7 +105,7 @@ cargo run -p tsumikiwin-svc --features dev-auth -- --console --dev-auth \
 
 CI（`.github/workflows/ci.yml`）、配布物ビルド、脆弱性検査（`advisories.yml`）は手動実行だけです（GitHub の Actions でワークフローとブランチを選び「Run workflow」）。自動では動かないため、マージの前に必要なものを実行します。
 
-ビルドとリリースは `.github/workflows/build-binaries.yml`（MSVC のランナーで ZIP を作成）と `.github/workflows/release.yml` です。リリースは、`main` への push で `Cargo.toml` か `release.yml` が変わり、バージョンに対応するタグが無いときに自動で作成します（`v*` タグの push と手動実行でも動きます）。
+ビルドとリリースは `.github/workflows/build-binaries.yml`（MSVC のランナーで ZIP を作成）と `.github/workflows/release.yml` です。リリースは、`main` への push で `Cargo.toml` か `release.yml` が変わり、バージョンに対応するタグが無いときに自動で作成します（`v*` タグの push と手動実行でも動きます）。リリースの説明には `CHANGELOG.md` のその版の節を使います（無ければ失敗します）。
 
 ## コントリビューション
 
