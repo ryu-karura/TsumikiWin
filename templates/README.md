@@ -25,5 +25,7 @@
 - `steps`：画面に出す手順（省略可）
 - `spec`：実行設定。`image`（必須）、`name`、`ports`、`volumes`、`env`、`restart`、`command`、`cpus`、`memory`、`gpus`、`rm`
 
+`ports`・`volumes`・`env`・`command`・`steps` は文字列の配列、`gpus`・`rm` は `true` か `false`、ほかは文字列で書く（`cpus` も `"1.5"` のように書く）。ほかの項目や型の違うものがあると、読み込まずにエラーになる。
+
 パスワードは書かず、共通のシークレットのファイル（`/run/secrets/<名前>/value`）を指定する。
 追加したファイルは `wslc-commands` のテストが検査する。
