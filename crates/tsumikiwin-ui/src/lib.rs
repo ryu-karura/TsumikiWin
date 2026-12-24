@@ -6,7 +6,6 @@ mod console;
 mod image_build;
 mod map;
 mod pages;
-mod samples;
 mod schedule;
 mod secrets;
 

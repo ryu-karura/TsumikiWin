@@ -59,7 +59,6 @@ Linux と GitHub Actions（windows-latest）のテストは偽 wslc を使う。
 
 ### コンテナの作成
 
-- 見本の Redmine（2 コンテナ）の、ビルドから画面の表示まで
 - 「作成のみ」（`container create`）で作ったコンテナの、一覧での状態の表示と、その後の起動
 
 ### スケジュール

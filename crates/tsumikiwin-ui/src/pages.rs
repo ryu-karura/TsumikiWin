@@ -2,7 +2,6 @@
 
 use crate::api::{self, call, first_host_port};
 use crate::image_build::BuildDialog;
-use crate::samples::{self, SAMPLES};
 use crate::secrets::SecretPicker;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -372,7 +371,7 @@ pub(crate) fn RunDialog(
     let replace = RwSignal::new(false);
     let templates = RwSignal::new(Vec::<Value>::new());
     let history = RwSignal::new(Vec::<Value>::new());
-    // 選択中の履歴（`h:<id>`）・テンプレート（`t:<名前>`）・見本（`s:<id>`）
+    // 選択中の履歴（`h:<id>`）かテンプレート（`t:<名前>`）
     let picked = RwSignal::new(String::new());
     // 履歴に値を残していない環境変数の名前
     let masked = RwSignal::new(Vec::<String>::new());
@@ -482,10 +481,6 @@ pub(crate) fn RunDialog(
                 masked.set(vec![]);
                 template_name.set(n.to_string());
             }
-        } else if let Some(s) = v.strip_prefix("s:").and_then(samples::find) {
-            fill(&s.spec());
-            masked.set(vec![]);
-            template_name.set(String::new());
         } else if let Some(h) =
             v.strip_prefix("h:").and_then(|id| history.get_untracked().into_iter().find(|h| h["id"].as_i64() == id.parse().ok()))
         {
@@ -545,14 +540,6 @@ pub(crate) fn RunDialog(
             }
         });
     };
-    // 見本はイメージと組で使う。作り直しと、別のイメージを決めて開いたときは出さない
-    let shown: Vec<_> = SAMPLES
-        .iter()
-        .filter(|s| {
-            recreate.is_none() && fixed.with_value(|f| f.is_empty() || Some(image_repo(f)) == s.spec()["image"].as_str().map(image_repo))
-        })
-        .collect();
-    let no_samples = shown.is_empty();
     let notes = recreate.as_ref().map(|r| r.notes.join("\n"));
     let title = match &original {
         Some((_, n)) => format!("{n} を設定を変えて作り直す"),
@@ -573,20 +560,13 @@ pub(crate) fn RunDialog(
                     <button id="history-clear" class="danger" on:click=move |_| forget(true)>"履歴をすべて削除"</button></div>
             </Show>
             <label>"テンプレートから入力"
-                <select id="template-select" prop:value=move || format!("{}{}", picked_in("t:"), picked_in("s:")) on:change=pick>
-                    <option value="">{move || if templates.get().is_empty() && no_samples { "保存したテンプレートはありません" } else { "選んでください" }}</option>
+                <select id="template-select" prop:value=move || picked_in("t:") on:change=pick>
+                    <option value="">{move || if templates.get().is_empty() { "保存したテンプレートはありません" } else { "選んでください" }}</option>
                     {move || templates.get().into_iter().map(|t| {
                         let n = t["name"].as_str().unwrap_or("").to_string();
                         view! { <option value=format!("t:{n}")>{n.clone()}</option> }
                     }).collect_view()}
-                    {(!no_samples).then(|| view! { <optgroup label="見本">
-                        {shown.into_iter().map(|s| view! { <option value=format!("s:{}", s.id)>{s.label}</option> }).collect_view()}
-                    </optgroup> })}
                 </select></label>
-            {move || picked.get().strip_prefix("s:").and_then(samples::find).map(|s| view! {
-                <div class="msg sample-note"><p>"見本の手順"</p>
-                    <ol>{s.steps.iter().map(|t| view! { <li>{*t}</li> }).collect_view()}</ol></div>
-            })}
             <label>"イメージ（必須）"<input id="run-image" placeholder="nginx:latest" prop:value=move || image.get() on:input=move |e| image.set(event_target_value(&e)) /></label>
             <label>"コンテナ名"<input id="run-name" prop:value=move || name.get() on:input=move |e| name.set(event_target_value(&e)) /></label>
             <label>"ポート（ホスト:コンテナ/プロトコル、1 行 1 件）"<textarea rows="2" placeholder="8080:80/tcp" prop:value=move || ports.get() on:input=move |e| ports.set(event_target_value(&e))></textarea></label>
