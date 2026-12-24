@@ -1321,4 +1321,28 @@ mod tests {
         assert!(volume_export("/etc", "/x.tar", HELPER_IMAGE).is_err());
         assert!(volume_export("data", "/x.tar", "-v").is_err());
     }
+
+    /// リポジトリの `templates/*.json` が、そのまま実行できる設定になっている。
+    #[test]
+    fn template_files_are_valid() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../templates");
+        let mut count = 0;
+        for f in std::fs::read_dir(dir).unwrap().map(|f| f.unwrap().path()).filter(|p| p.extension().is_some_and(|e| e == "json")) {
+            let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&f).unwrap()).unwrap();
+            for k in v["spec"].as_object().unwrap().keys() {
+                let known = ["image", "name", "ports", "volumes", "env", "restart", "pull", "command", "cpus", "memory", "gpus", "rm"]
+                    .contains(&k.as_str());
+                assert!(known, "{f:?}: {k}");
+            }
+            let spec: RunSpec = serde_json::from_value(v["spec"].clone()).unwrap();
+            container_run(&spec, false).unwrap_or_else(|e| panic!("{f:?}: {e}"));
+            assert_eq!(f.file_stem().unwrap().to_str(), v["name"].as_str());
+            // 環境変数で指すシークレットのファイルは、マウントしておく
+            for n in spec.env.iter().filter_map(|e| e.split_once("=/run/secrets/")?.1.strip_suffix("/value")) {
+                assert!(spec.volumes.contains(&format!("{SECRET_VOLUME_PREFIX}{n}:/run/secrets/{n}:ro")), "{f:?}: {n}");
+            }
+            count += 1;
+        }
+        assert!(count > 0);
+    }
 }

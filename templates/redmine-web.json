@@ -1,0 +1,35 @@
+{
+  "name": "redmine-web",
+  "steps": [
+    "先に redmine-db.json で redmine-db を作成し、redmine-net に接続して起動しておきます。",
+    "「イメージ」で containers\\redmine-web をビルドします。Dockerfile は Containerfile.v7、タグは localhost/redmine-web:7.0.4。",
+    "「ボリューム」で redmine_web_files を作成し、「シークレット」で secret_key_base を登録します（16 進数 128 文字。末尾に改行を入れない）。",
+    "この画面の「作成のみ」で作成し、「接続図」の「設定を変更」で redmine-net に接続してから起動します。",
+    "初回はデータベースの準備に時間がかかります。ログで起動を確かめ、http://localhost:8080/redmine/ を開きます（初期ログインは admin / admin。すぐに変更してください）。"
+  ],
+  "spec": {
+    "image": "localhost/redmine-web:7.0.4",
+    "name": "redmine-web",
+    "ports": ["127.0.0.1:8080:80"],
+    "volumes": [
+      "redmine_web_files:/usr/src/redmine/files",
+      "tsw-secret-db_password:/run/secrets/db_password:ro",
+      "tsw-secret-secret_key_base:/run/secrets/secret_key_base:ro"
+    ],
+    "env": [
+      "TZ=Asia/Tokyo",
+      "RAILS_RELATIVE_URL_ROOT=/redmine",
+      "RUBY_YJIT_ENABLE=1",
+      "REDMINE_WEB_SERVER=passenger",
+      "REDMINE_DB_HOST=redmine-db",
+      "REDMINE_DB_NAME=redmine",
+      "REDMINE_DB_USER=redmine",
+      "REDMINE_DB_PASSWORD_FILE=/run/secrets/db_password/value",
+      "REDMINE_SECRET_KEY_BASE_FILE=/run/secrets/secret_key_base/value",
+      "REDMINE_PLUGINS_MIGRATE=1",
+      "REDMINE_LOAD_DEFAULT_DATA=1",
+      "REDMINE_DEFAULT_DATA_LANG=ja"
+    ],
+    "restart": "always"
+  }
+}

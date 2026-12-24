@@ -1,0 +1,14 @@
+{
+  "name": "apache2",
+  "steps": [
+    "「実行」で起動し、http://localhost:8081/ を開くと、Apache の既定のページが出ます。",
+    "自分のページを出すときは、ボリューム欄に C:\\work\\site:/usr/local/apache2/htdocs:ro のように、この PC のフォルダを指定します。"
+  ],
+  "spec": {
+    "image": "httpd:2.4",
+    "name": "apache2",
+    "ports": ["127.0.0.1:8081:80"],
+    "env": ["TZ=Asia/Tokyo"],
+    "restart": "unless-stopped"
+  }
+}

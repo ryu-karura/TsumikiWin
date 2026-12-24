@@ -68,6 +68,7 @@ ConPTY の動作（入力、大きさの変更、終了コード）は、GitHub 
 
 ### コンテナの作成
 
+- `templates/` の見本（Apache・Mailpit・Redmine）の起動と、Redmine のビルドから画面の表示まで。Redmine から Mailpit へのメール送信
 - 「作成のみ」（`container create`）で作ったコンテナの、一覧での状態の表示と、その後の起動
 
 ### スケジュール

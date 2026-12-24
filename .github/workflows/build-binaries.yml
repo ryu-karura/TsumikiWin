@@ -3,15 +3,6 @@ name: Build binaries (MSVC)
 # Windows（MSVC ツールチェーン）の GitHub ホストランナー上で、配布物（画面アプリとサービスの 2 つの EXE を ZIP にしたもの）をビルドして成果物にする。
 on:
   workflow_dispatch:
-  push:
-    branches: ["main", "claude/**"]
-    paths:
-      - "crates/**"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - "rust-toolchain.toml"
-      - "docs/dist-readme.txt"
-      - ".github/workflows/build-binaries.yml"
 
 permissions:
   contents: read

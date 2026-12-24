@@ -54,6 +54,7 @@ GitHub Releases の `TsumikiWin-v<版>-windows-x64.zip` を展開し、`tsumikiw
 - **イメージをビルドする**：「イメージ」画面の「ビルド」で、フォルダとタグを指定します。API キーなどビルド中だけ要る秘密は「シークレット」で渡すと、イメージに残りません（Dockerfile 側は `RUN --mount=type=secret,id=…` で受け取ります）
 - **公開ポートをブラウザーで開く**：起動中のコンテナの公開ポートは、「コンテナ」画面の「ポート」列から既定のブラウザーで開けます。FTP・SMTP・POP3・IMAP・データベースなどのポートはリンクになりません（除外するポートは「設定」画面で変えられます）
 - **複数のコンテナで同じ秘密を使う**：「シークレット」画面でパスワードなどを登録し、コンテナの作成で選びます。コンテナの中では `/run/secrets/<名前>/value` から読めます（例：`POSTGRES_PASSWORD_FILE` にこのパスを指定）。値は wslc のボリュームに暗号化せずに置かれます
+- **テンプレートのファイルから作る**：「コンテナ実行」の「テンプレートのファイルを読み込む」で JSON を選ぶと、設定と手順が入ります。Apache・Mailpit・Redmine の見本が [templates/](templates/README.md) にあります（配布 ZIP には入っていません）
 - 閉じる・最小化でタスクトレイに格納します。撤去はトレイの「サービスの登録を解除…」または管理者の `tsumikiwin-svc.exe uninstall`
 
 ## 設定・データ・ログの保存先
@@ -99,6 +100,8 @@ cargo run -p tsumikiwin-svc --features dev-auth -- --console --dev-auth \
   --data-dir ./.dev-data --wslc target/debug/fake-wslc
 # https://localhost:47800/  アカウント: 任意 / パスワード: dev
 ```
+
+CI（`.github/workflows/ci.yml`）、配布物ビルド、脆弱性検査（`advisories.yml`）は手動実行だけです（GitHub の Actions でワークフローとブランチを選び「Run workflow」）。自動では動かないため、マージの前に必要なものを実行します。
 
 ビルドとリリースは `.github/workflows/build-binaries.yml`（MSVC のランナーで ZIP を作成）と `.github/workflows/release.yml` です。リリースは、`main` への push で `Cargo.toml` か `release.yml` が変わり、バージョンに対応するタグが無いときに自動で作成します（`v*` タグの push と手動実行でも動きます）。
 

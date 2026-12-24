@@ -44,6 +44,7 @@ WSL 標準のコンテナ CLI `wslc.exe` を画面で操作できるようにす
 - 実行設定の履歴：コンテナの実行・作成・作り直しに成功した設定を、アカウントごとに新しい順で 50 件まで自動で残し、作成の入力で選べる（`GET` / `DELETE /api/run-history`）。同じ設定は 1 件にまとめる。接続図の設定変更による作り直しは残さない。1 件ずつ、またはすべてを削除できる
   - 環境変数は名前だけを残し、値は残さない。履歴から入力して値が空のままの環境変数は、確認のうえ指定せずに作成する。起動コマンドとボリュームはそのまま残すため、そこに書いた秘密は平文で残る
 - 実行テンプレート：実行設定に名前を付けてアカウントごとに保存する。環境変数は選んだときだけ保存する（平文）
+  - ファイルからの読み込み：JSON（256 KB まで）を選ぶと、設定を入力欄に入れ、書かれている手順を表示する。保存はしない（「保存」を押したときだけ残る。手順は残らない）。見本と形式は `templates/README.md`。見本は配布物に含めない
 - イメージのビルド（`POST /api/images/build`）：フォルダ、Dockerfile、タグ、ターゲット、ビルド引数、キャッシュとベースイメージの扱いを指定し、ジョブとして実行する。Dockerfile の相対パスは、指定したフォルダから探す
   - シークレット：ビルド中だけ使う秘密を `image build --secret` で渡す。イメージのレイヤーと履歴に残らない。Dockerfile では `RUN --mount=type=secret,id=<ID>` で受け取る
     - ファイル：この PC の絶対パス。`wslc` は、ファイルのあるフォルダ全体をビルド用の VM に読み取り専用でマウントする
@@ -172,7 +173,7 @@ UI とバックエンドは HTTP(S) で分ける（Tauri IPC は使わない）�
 
 ## 7. 配布
 
-GitHub Releases の `TsumikiWin-v<版>-windows-x64.zip`（`tsumikiwin.exe` と `tsumikiwin-svc.exe`、`README.txt` = `dist-readme.txt`、`LICENSE`、`THIRD-PARTY-NOTICES.html`）。インストーラーは無い。
+GitHub Releases の `TsumikiWin-v<版>-windows-x64.zip`（`tsumikiwin.exe` と `tsumikiwin-svc.exe`、`README.txt` = `dist-readme.txt`、`LICENSE`、`THIRD-PARTY-NOTICES.html`）。インストーラーは無い。CI・配布物ビルド・脆弱性検査のワークフローは手動実行だけ。リリースは `main` でのバージョン変更か `v*` タグで動く。
 
 | コマンド | 動作 |
 |---|---|
