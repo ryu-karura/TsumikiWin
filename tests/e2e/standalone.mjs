@@ -578,6 +578,9 @@ await step("新しい版があると知らせ、変更履歴を見て、サー�
   // サービスの停止の確認。やめれば更新しない
   await page.click("#update-apply");
   await page.locator("#update-dialog", { hasText: "サービスを停止して更新しますか" }).waitFor();
+  const link = page.locator("#update-release a");
+  assert.equal(await link.getAttribute("href"), "https://github.com/ryu-karura/TsumikiWin/releases/tag/v99.0.0");
+  assert.equal(await link.getAttribute("target"), "_blank");
   if (process.env.SHOT_UPDATE) await page.screenshot({ path: process.env.SHOT_UPDATE.replace(".png", "-dialog.png") });
   await page.click("#update-dialog button:has-text('キャンセル')");
   assert.deepEqual(applied, []);

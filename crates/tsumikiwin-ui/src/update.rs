@@ -125,6 +125,13 @@ fn history(changelog: &str) -> String {
     changelog.split("\n## ").skip(1).filter(|s| s.lines().skip(1).any(|l| !l.trim().is_empty())).map(|s| format!("## {s}\n")).collect()
 }
 
+/// GitHub のリリースのページを既定のブラウザーで開くリンク。GitHub 以外の URL は出さない。
+fn release_link(release: &Value, label: String) -> impl IntoView {
+    release["url"].as_str().filter(|u| u.starts_with("https://github.com/")).map(|u| {
+        view! { <a class="portlink" href=u.to_string() target="_blank" rel="noopener noreferrer">{label}</a> }
+    })
+}
+
 /// 設定ページの「更新」。
 #[component]
 pub fn UpdatePanel(update: Update) -> impl IntoView {
@@ -227,10 +234,9 @@ pub fn UpdatePanel(update: Update) -> impl IntoView {
                     <div>{move || releases().into_iter().map(|r| {
                         let version = r["version"].as_str().unwrap_or("").to_string();
                         let day = r["published_at"].as_str().unwrap_or("").chars().take(10).collect::<String>();
-                        let url = r["url"].as_str().filter(|u| u.starts_with("https://github.com/")).unwrap_or("").to_string();
                         view! {
                             <h3>{format!("{version} - {day} ")}
-                                <a class="portlink" href=url target="_blank" rel="noopener noreferrer">"GitHub で見る ↗"</a></h3>
+                                {release_link(&r, "GitHub で見る ↗".into())}</h3>
                             {notes_view(r["notes"].as_str().unwrap_or(""))}
                         }
                     }).collect_view()}</div>
@@ -255,6 +261,9 @@ pub fn UpdatePanel(update: Update) -> impl IntoView {
             <div class="dialog-bg"><div class="dialog" role="dialog" aria-labelledby="update-title" id="update-dialog">
                 <h2 id="update-title">{move || if flag("service_running") { "サービスを停止して更新しますか？" } else { "更新しますか？" }}</h2>
                 <p class="sm">{move || format!("TsumikiWin を {} から {} に更新します。", text("current"), update.latest().unwrap_or_default())}</p>
+                <p class="sm" id="update-release">{move || releases().first().map(|r| {
+                    release_link(r, format!("{} の変更履歴を GitHub で見る ↗", r["version"].as_str().unwrap_or("")))
+                })}</p>
                 <ul class="sm">
                     <li>"GitHub から配布物をダウンロードし、ハッシュを確かめて入れ替えます"</li>
                     {move || if flag("service_running") {
