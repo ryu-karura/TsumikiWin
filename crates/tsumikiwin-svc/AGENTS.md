@@ -13,6 +13,7 @@
 - `setup.rs`：`install` / `uninstall` / `service-start` / `service-stop` / `service-start-type`
 - `service_ctl.rs`：サービスの状態・起動方法の確認（`sc query` / `sc qc`）と操作（単体モードは UAC 昇格で `tsumikiwin-svc <サブコマンド>`、サービス自身は `sc` を直接・停止と解除は別プロセス）
 - `winsvc.rs`・`eventlog.rs`：SCM とイベントログ（Windows のみ）
+- `update.rs`：TsumikiWin 自身の更新（GitHub のリリースの確認、ダウンロードと検証、EXE の入れ替え、サービスの再起動）
 - `tls.rs`：証明書（rustls + ring。aws-lc-rs は入れない）
 
 ## 対話端末の補助プロセス
@@ -36,10 +37,18 @@
 - `install` 後のサービスのルートは `%ProgramFiles%\TsumikiWin`。秘密を置くフォルダ（`data\`・`logs\`）は `setup.rs` で SYSTEM と Administrators だけに絞る。新しいフォルダを足したら権限設定も足す
 - 既定の保存先を変えると既存の利用者のデータが見えなくなる。変えるなら `docs/STORAGE.md` に移行方法を書く
 
+## 更新（`update.rs`）
+
+- 仕様は `docs/SPEC.md` 8 章。配布 ZIP の名前・中身・`SHA256SUMS.txt` の形式（`release.yml`）に依存する。変えると、前の版から更新できなくなる
+- 外部コマンドは `system_command`（`System32` の絶対パス）で呼ぶ。ハッシュの照合を外さない
+- LocalSystem が実行・コピーするファイルは、権限を絞った `data\` の下に置く（サービスの保存先が EXE と同じフォルダでないときは更新しない）
+- UAC で昇格した側（`update-fetch`）には版だけを渡す。昇格の前に用意したファイルやフォルダを渡さない
+- 入れ替えと復元は一時フォルダのテストで確かめる。動いている EXE の入れ替えのテストは Windows だけで動く
+
 ## ログ
 
 - `logging::init(&paths, &cfg, <プレフィックス>, console)` をプロセスの最初に 1 回呼び、戻り値をプロセス終了まで保持する（drop すると書き込まれない分が残る）
-- プレフィックスはプロセスごと：`tsumikiwin`（画面アプリ）、`tsumikiwin-svc`、`tsumikiwin-standalone`
+- プレフィックスはプロセスごと：`tsumikiwin`（画面アプリ）、`tsumikiwin-update`（更新の入れ替え）、`tsumikiwin-svc`、`tsumikiwin-standalone`
 - `standalone` の標準出力は URL の 1 行だけ（CI の E2E が 1 行目を読む）。ログを標準出力に出さない
 - wslc コマンドログはターゲット `wslc`（`wslc_runner::LOG_TARGET`）。アプリログ側のフィルターから除外している
 
@@ -55,4 +64,4 @@ cargo test -p tsumikiwin-svc --features dev-auth
 cargo run -p tsumikiwin-svc -- standalone --data-dir ./.dev-data --wslc target/debug/fake-wslc
 ```
 
-`setup.rs`・`winsvc.rs`・`eventlog.rs` は実機で未検証。変更したら実機確認が要ることを明記する。
+`setup.rs`・`winsvc.rs`・`eventlog.rs` と、`update.rs` のサービスの再起動・UAC・画面アプリの再起動は実機で未検証。変更したら実機確認が要ることを明記する。

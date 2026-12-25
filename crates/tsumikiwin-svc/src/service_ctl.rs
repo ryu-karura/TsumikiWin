@@ -32,12 +32,12 @@ impl SvcState {
 }
 
 #[cfg(windows)]
-fn no_window(c: &mut Command) -> &mut Command {
+pub(crate) fn no_window(c: &mut Command) -> &mut Command {
     use std::os::windows::process::CommandExt;
     c.creation_flags(0x0800_0000) // CREATE_NO_WINDOW
 }
 #[cfg(not(windows))]
-fn no_window(c: &mut Command) -> &mut Command {
+pub(crate) fn no_window(c: &mut Command) -> &mut Command {
     c
 }
 
@@ -107,6 +107,21 @@ fn wait_for(secs: u64, want: impl Fn(&SvcState) -> bool) -> SvcState {
     s
 }
 
+/// サービスを停止し、止まるまで待つ（管理者または LocalSystem）。
+pub(crate) fn stop_and_wait() -> bool {
+    sc(&["stop", SERVICE_NAME]);
+    wait_for(60, |s| s.state_code == 1).state_code == 1
+}
+
+/// サービスを開始し、稼働するまで待つ（管理者または LocalSystem）。
+pub(crate) fn start_and_wait() -> Result<(), String> {
+    sc(&["start", SERVICE_NAME]);
+    match wait_for(60, |s| s.running) {
+        s if s.running => Ok(()),
+        s => Err(format!("サービスを開始できません（状態: {}）", s.state_name())),
+    }
+}
+
 /// 同じフォルダの `tsumikiwin-svc.exe`（自分自身がそれなら自分）。
 pub fn svc_exe() -> Result<PathBuf, String> {
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -126,12 +141,12 @@ pub fn svc_exe() -> Result<PathBuf, String> {
 
 /// 管理者権限（UAC）で `tsumikiwin-svc <args>` を実行し、終わるまで待つ。
 /// `visible` のときは結果を読めるよう別ウィンドウに出して Enter 待ちにする（登録・解除）。それ以外は非表示。
-fn run_elevated(args: &[&str], visible: bool) -> Result<(), String> {
+pub(crate) fn run_elevated(args: &[&str], visible: bool) -> Result<(), String> {
     if !cfg!(windows) {
         return Err("サービスの操作は Windows のみ対応しています".into());
     }
     let exe = svc_exe()?;
-    // 引数は固定の語（サブコマンドと起動方法の値）だけ。PowerShell の単一引用符で囲む
+    // 引数は固定の語（サブコマンドと起動方法の値）と更新の版だけ。PowerShell の単一引用符で囲む
     let q = |s: &str| s.replace('\'', "''");
     let mut list: Vec<String> = args.iter().map(|a| format!("'{}'", q(a))).collect();
     if visible {

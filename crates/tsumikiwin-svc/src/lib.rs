@@ -14,6 +14,7 @@ pub mod service_ctl;
 pub mod setup;
 pub mod standalone;
 mod tls;
+pub mod update;
 
 use anyhow::{bail, Context, Result};
 use config::Config;
@@ -42,8 +43,10 @@ pub struct Options {
     pub no_auth: bool,
     /// `install` / `uninstall` / `standalone` / `service-start` / `service-stop` / `service-start-type`
     pub command: Option<String>,
-    /// `service-start-type` の値（`delayed-auto` / `auto` / `manual` / `disabled`）
+    /// `service-start-type` の値（`delayed-auto` / `auto` / `manual` / `disabled`）、`update-apply` の展開先、`update-fetch` の版
     pub value: Option<String>,
+    /// 画面アプリの単体モード：更新の後に再起動を頼む先
+    pub restart: Option<std::sync::mpsc::Sender<()>>,
 }
 
 pub fn parse_args() -> Result<Options> {
@@ -54,6 +57,11 @@ pub fn parse_args() -> Result<Options> {
             "install" | "uninstall" | "standalone" | "service-start" | "service-stop" => o.command = Some(a),
             "service-start-type" => {
                 o.value = Some(it.next().context("service-start-type に値が必要です（delayed-auto / auto / manual / disabled）")?);
+                o.command = Some(a);
+            }
+            // 内部用：更新の入れ替え（`update` 参照）
+            "update-apply" | "update-fetch" => {
+                o.value = Some(it.next().context("展開先のフォルダか版が必要です")?);
                 o.command = Some(a);
             }
             "service" => o.service = true,
@@ -133,6 +141,9 @@ pub async fn run(
     let local_user = local_user(&cfg, &o)?;
     api_cfg.autostart_when = autostart_when(&cfg, &o).map(String::from);
     api_cfg.schedule_when = schedule_when(&cfg, &o).map(String::from);
+    let mode = if o.service { update::Mode::Service } else { update::Mode::CheckOnly };
+    let updater = update::Update::new(mode, paths.clone());
+    updater.spawn_cleanup();
     let state = AppState::new_with(
         api_cfg,
         auth,
@@ -143,6 +154,7 @@ pub async fn run(
         Some(Arc::new(service_ctl::Control { standalone: false })),
         None,
         local_user,
+        Some(Arc::new(updater)),
     );
     let app = router(state.clone());
 

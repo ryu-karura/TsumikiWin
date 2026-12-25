@@ -553,6 +553,72 @@ await step("狭い画面でも接続図が横にはみ出さない", async () =>
   await page.setViewportSize({ width: 1440, height: 900 });
 });
 
+await step("新しい版があると知らせ、変更履歴を見て、サービスの停止を確認してから更新する", async () => {
+  // 実物の状態に、偽の新しいリリースと稼働中のサービスを重ねる（GitHub には接続しない）
+  const base = await (await ctx.request.get(`${origin}/api/update`)).json();
+  assert.match(base.changelog, /^## 0\./m);
+  const notes = "### 追加\n- 新しい `機能`<img src=x>\n  - 補足\n### 修正\n- 直した";
+  const status = { ...base, supported: true, reason: null, needs_admin: false, service_running: true, checked_at: 1790000000,
+    releases: [{ version: "99.0.0", notes, published_at: "2026-12-30T00:00:00Z", url: "https://github.com/ryu-karura/TsumikiWin/releases/tag/v99.0.0" }] };
+  const checks = [], applied = [];
+  await page.route("**/api/update", (r) => r.fulfill({ json: status }));
+  await page.route("**/api/update/check", (r) => { checks.push(r.request().postDataJSON().force); return r.fulfill({ json: status }); });
+  await page.route("**/api/update/apply", (r) => { applied.push(r.request().postDataJSON()); return r.fulfill({ status: 502, json: { ok: false, error: "更新の試験の失敗" } }); });
+  await page.reload();
+  await page.click("#update-badge");
+  await page.waitForSelector("#update-notes .item");
+  assert.deepEqual(checks, [false]);
+  assert.equal(await page.locator("#update-notes img").count(), 0);
+  assert.equal(await page.locator("#update-notes code").first().textContent(), "機能");
+  if (process.env.SHOT_UPDATE) await page.screenshot({ path: process.env.SHOT_UPDATE });
+  // 手動の確認
+  await page.click("#update-check");
+  await page.waitForFunction(() => document.querySelector("#update-check").textContent.includes("更新を確認"));
+  assert.deepEqual(checks, [false, true]);
+  // サービスの停止の確認。やめれば更新しない
+  await page.click("#update-apply");
+  await page.locator("#update-dialog", { hasText: "サービスを停止して更新しますか" }).waitFor();
+  const link = page.locator("#update-release a");
+  assert.equal(await link.getAttribute("href"), "https://github.com/ryu-karura/TsumikiWin/releases/tag/v99.0.0");
+  assert.equal(await link.getAttribute("target"), "_blank");
+  if (process.env.SHOT_UPDATE) await page.screenshot({ path: process.env.SHOT_UPDATE.replace(".png", "-dialog.png") });
+  await page.click("#update-dialog button:has-text('キャンセル')");
+  assert.deepEqual(applied, []);
+  await page.click("#update-apply");
+  await page.click("#update-confirm");
+  await page.locator("#update-panel .msg.ng", { hasText: "更新の試験の失敗" }).waitFor();
+  assert.deepEqual(applied, [{ version: "99.0.0", stop_service: true }]);
+  // 変更履歴
+  await page.click("#update-history");
+  await page.locator("#history-dialog h3", { hasText: "0.7.0" }).waitFor();
+  await page.click("#history-dialog button:has-text('閉じる')");
+  // 狭い画面でもはみ出さない
+  await page.setViewportSize({ width: 760, height: 900 });
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), 0);
+  await page.setViewportSize({ width: 1440, height: 900 });
+});
+
+await step("自動の更新確認をオフにすると、確認も表示もしない", async () => {
+  await page.locator("#update-auto").uncheck();
+  await page.waitForSelector("#update-badge", { state: "detached" });
+  await page.waitForFunction(async () => (await (await fetch("/api/settings/user")).json()).update_check === false);
+  let checks = 0;
+  page.on("request", (r) => { if (r.url().endsWith("/api/update/check")) checks++; });
+  await page.reload();
+  await page.click("a.navitem:has-text('設定')");
+  await page.waitForSelector("#update-notes");
+  await page.waitForFunction(() => !document.querySelector("#update-auto").disabled);
+  assert.equal(await page.locator("#update-auto").isChecked(), false);
+  assert.equal(await page.locator("#update-badge").count(), 0);
+  assert.equal(checks, 0);
+  await page.unroute("**/api/update");
+  await page.unroute("**/api/update/check");
+  await page.unroute("**/api/update/apply");
+  // この環境（Linux）では、更新できない理由を返す
+  const st = await (await ctx.request.get(`${origin}/api/update`)).json();
+  if (process.platform !== "win32") assert.equal(st.supported, false);
+});
+
 await step("狭い画面でも設定ページが横にはみ出さない", async () => {
   await page.setViewportSize({ width: 820, height: 900 });
   await page.click("a.navitem:has-text('設定')");

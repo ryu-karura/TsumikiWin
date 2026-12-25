@@ -38,6 +38,12 @@ jobs:
           "tag=$tag" >> $env:GITHUB_OUTPUT
           "release=$release" >> $env:GITHUB_OUTPUT
           Write-Host "version=$version tag=$tag release=$release"
+          # リリースの説明（アプリの更新画面にも出る）に、CHANGELOG.md のこの版の節を使う
+          if ($release -eq 'true') {
+            $body = [regex]::Match((Get-Content CHANGELOG.md -Raw), "(?ms)^## $([regex]::Escape($version)) [^\n]*\n(.*?)(?=^## |\z)").Groups[1].Value.Trim()
+            if (-not $body) { throw "CHANGELOG.md に「## $version - 日付」の節がありません" }
+            $body | Out-File -Encoding utf8 release-notes.md
+          }
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: "1.97"
@@ -83,6 +89,8 @@ jobs:
           name: TsumikiWin ${{ steps.ver.outputs.tag }}
           # 0.x はサービス導入の実機検証が済むまで先行版として公開する
           prerelease: ${{ startsWith(steps.ver.outputs.version, '0.') }}
+          body_path: release-notes.md
+          # 変更履歴の後ろに PR の一覧を付ける
           generate_release_notes: true
           files: |
             dist/*.zip
