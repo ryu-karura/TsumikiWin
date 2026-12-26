@@ -131,9 +131,13 @@ impl App {
     pub(super) fn poll_console(&mut self, cx: &mut Context<Self>) {
         let client = self.client.clone();
         let after = self.console.seq;
+        let token = client.csrf();
         cx.spawn(async move |this, cx| {
             let r = client.call("GET", &format!("/console?after={after}"), None).await;
             let _ = this.update(cx, |app, cx| {
+                if app.client.csrf() != token {
+                    return;
+                }
                 let Some(list) = r.body["entries"].as_array().filter(|l| !l.is_empty()) else { return };
                 app.console.merge(list);
                 app.follow_job(cx);
@@ -193,7 +197,7 @@ impl App {
             .py_1()
             .child(div().font_weight(FontWeight::BOLD).child("⌨ コンソール"))
             .child(div().text_size(px(11.)).text_color(rgb(CONMUTED)).child(match count {
-                0 => "画面操作で実行した wslc コマンド".to_string(),
+                0 => format!("画面操作で実行した {} コマンド", tsumikiwin_shared::remote::engine()),
                 n => format!("{n} 件実行中"),
             }))
             .child(div().flex_1())
@@ -254,8 +258,7 @@ impl App {
         match c.pick {
             None => {
                 if c.visible().next().is_none() {
-                    body =
-                        body.child("まだ記録がありません。コンテナの起動・停止などを行うと、実行した wslc コマンドごとにタブが開きます。");
+                    body = body.child("まだ記録がありません。コンテナの起動・停止などを行うと、実行したコマンドごとにタブが開きます。");
                 }
                 // 新しいものを上に出す
                 let rows: Vec<&Value> = c.visible().collect();

@@ -10,6 +10,7 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::time::Duration;
 use tsumikiwin_shared::ports::PublishedPort;
+use tsumikiwin_shared::remote as remote_state;
 use tsumikiwin_shared::runs::{same_image_first, RunInput};
 use tsumikiwin_shared::template::parse_template;
 
@@ -108,9 +109,9 @@ pub fn Home(healthy: RwSignal<Option<bool>>, version: RwSignal<String>, session:
     let fmt_p: fn(f64) -> String = fmt_percent;
 
     view! {
-        <div class="heading"><div><h1>"ホーム"</h1><p>{move || format!("wslc {} / セッション {}", version.get(), session)}</p></div></div>
+        <div class="heading"><div><h1>"ホーム"</h1><p>{move || format!("{} {} / セッション {}", remote_state::engine(), version.get(), session)}</p></div></div>
         {move || match healthy.get() {
-            Some(false) => view! { <div class="msg ng">"wslc が応答しません。WSL の更新（wsl --update）と、サービスの設定（wslc のパス）を確認してください。"</div> }.into_any(),
+            Some(false) => view! { <div class="msg ng">{remote_state::down_hint()}</div> }.into_any(),
             _ => view! { <span></span> }.into_any(),
         }}
         <div class="stats">
@@ -697,8 +698,8 @@ pub(crate) fn ExportDialog(
     view! {
         <div class="dialog-bg"><div class="dialog">
             <h2>{title}</h2>
-            <label>"保存先のファイル（このPCの絶対パス。同名のファイルは上書き）"
-                <input id="export-path" placeholder="C:\\Users\\you\\Documents\\backup.tar" on:input=move |e| path.set(event_target_value(&e)) /></label>
+            <label>{format!("保存先のファイル（{}の絶対パス。同名のファイルは上書き）", remote_state::place())}
+                <input id="export-path" placeholder=remote_state::sample("C:\\Users\\you\\Documents\\backup.tar", "/home/you/backup.tar") on:input=move |e| path.set(event_target_value(&e)) /></label>
             {volume.then(|| view! {
                 <label>"補助コンテナのイメージ（tar が入っているもの。空なら alpine:latest）"
                     <input on:input=move |e| image.set(event_target_value(&e)) /></label>
@@ -778,7 +779,7 @@ fn ImportDialog(kind: &'static str, on_close: impl Fn() + 'static + Copy + Send 
                         view! { <option value=p>{label}</option> }
                     }).collect_view()}
                 </select></label>
-            <label>"ファイル（このPCの絶対パス）"
+            <label>{format!("ファイル（{}の絶対パス）", remote_state::place())}
                 <input id="import-path" prop:value=move || path.get() on:input=move |e| path.set(event_target_value(&e)) /></label>
             {volume.then(|| view! {
                 <label>"取り込み先のボリューム名（無ければ作成）"
@@ -1113,6 +1114,8 @@ pub fn Settings(
     update: crate::update::Update,
     on_open_service: impl Fn() + 'static + Copy + Send + Sync,
 ) -> impl IntoView {
+    // 自動起動の対象外（管理者モードと SSH 接続先）
+    let blocked = elevated || remote_state::is_remote();
     let status = RwSignal::new(Value::Null);
     let bump = RwSignal::new(0u32);
     let running_now = RwSignal::new(false);
@@ -1198,7 +1201,7 @@ pub fn Settings(
                         <span>{move || when().unwrap_or_else(|| "この起動方法では自動では実行しません（設定ファイルで無効、または開発用の起動）。「今すぐ実行」は使えます".into())}</span>
                     </div>
                 </div>
-                <Show when=move || !elevated>
+                <Show when=move || !blocked>
                     <div class="minis">
                         <div class="mini"><span>"自動"</span><strong id="auto-count">{auto_count}</strong></div>
                         <div class="mini"><span>"手動"</span><strong>{manual_count}</strong></div>
@@ -1214,11 +1217,11 @@ pub fn Settings(
                         </div>
                     </div>
                 </Show>
-                <Show when=move || elevated>
-                    <div class="msg">"管理者モードのコンテナ（別の wslc セッション）は自動起動の対象外です。昇格を伴う起動を無人で行わないためです。通常モードでログインすると設定できます。"</div>
+                <Show when=move || blocked>
+                    <div class="msg">{if remote_state::is_remote() { remote_state::NO_AUTOSTART } else { "管理者モードのコンテナ（別の wslc セッション）は自動起動の対象外です。昇格を伴う起動を無人で行わないためです。通常モードでログインすると設定できます。" }}</div>
                 </Show>
                 <Show when=move || !list_error.get().is_empty()><div class="msg ng">{move || list_error.get()}</div></Show>
-                <Show when=move || !elevated>
+                <Show when=move || !blocked>
                     <ul class="startlist" id="autostart-list">
                         <For each=rows key=|(n, r, pos)| format!("{n}|{pos:?}|{}", r.as_ref().map(|r| r["summary"]["State"].as_str().unwrap_or("").to_string()).unwrap_or_default()) let((name, row, pos))>
                             {
@@ -1305,7 +1308,7 @@ pub fn Settings(
                     <h3>"このセッション"</h3>
                     <dl class="kv">
                         <dt>"アカウント"</dt><dd>{account}</dd>
-                        <dt>"wslc セッション"</dt><dd><code>{session}</code></dd>
+                        <dt>{if remote_state::is_remote() { "操作の対象" } else { "wslc セッション" }}</dt><dd><code>{session}</code></dd>
                         <dt>"権限"</dt><dd><span class="badge" class:warn=elevated>{if elevated { "管理者（昇格）" } else { "通常" }}</span></dd>
                     </dl>
                     <p class="sm muted">"自動起動の設定はアカウントごとに保存され、そのアカウント本人の権限で実行されます。"</p>

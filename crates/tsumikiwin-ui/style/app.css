@@ -37,6 +37,9 @@ input.delay { width:64px; padding:3px 6px; }
 .avatar { width:30px; height:30px; flex:none; border-radius:50%; background:#dce8f8; color:#315f9f; display:grid; place-items:center; font-weight:700; font-size:11px; }
 .content { min-width:0; padding:0 28px 28px; display:flex; flex-direction:column; min-height:100vh; }
 .top { display:flex; align-items:center; gap:14px; padding:14px 0; border-bottom:1px solid var(--line); margin-bottom:22px; position:sticky; top:0; background:var(--bg); z-index:2; font-size:12px; color:var(--muted); }
+button.remote-mark { background:var(--warn2); color:#96620f; border-color:transparent; font-weight:600; max-width:40vw; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+@media (max-width:700px) { .top { flex-wrap:wrap; } button.remote-mark { max-width:100%; } #remotes-table td.act { white-space:normal; } #remotes-table td.act button { margin:2px 0; } }
+#connect-dialog .msg { margin:0; overflow-wrap:anywhere; }
 .lamp { width:9px; height:9px; border-radius:50%; background:#bbb; display:inline-block; }
 .lamp.ok { background:var(--ok); box-shadow:0 0 0 3px #23845d22; } .lamp.ng { background:var(--ng); box-shadow:0 0 0 3px #bd4b5522; }
 main { flex:1; min-width:0; }

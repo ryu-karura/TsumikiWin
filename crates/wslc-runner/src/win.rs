@@ -153,16 +153,27 @@ fn environment_block(token: HANDLE, secrets: &[(String, SecretText)]) -> io::Res
     let mut v: Vec<u16> = Vec::new();
     unsafe {
         let mut q = p as *const u16;
-        while !(*q == 0 && *q.add(1) == 0) {
-            v.push(*q);
-            q = q.add(1);
+        while *q != 0 {
+            let len = (0..).take_while(|i| *q.add(*i) != 0).count();
+            let entry = std::slice::from_raw_parts(q, len);
+            // 同じ名前が 2 つあると先のほうが使われるため、足すものは元のブロックから除く
+            if !overridden(entry, secrets) {
+                v.extend_from_slice(entry);
+                v.push(0);
+            }
+            q = q.add(len + 1);
         }
         let _ = DestroyEnvironmentBlock(p);
     }
-    v.push(0); // 最後の要素の終端
     v.extend("NO_COLOR=1".encode_utf16());
     v.push(0);
     Ok(append_secrets(v, secrets))
+}
+
+/// `名前=値` の名前が、足すものの中にあるか（大文字と小文字は区別しない）。
+fn overridden(entry: &[u16], secrets: &[(String, SecretText)]) -> bool {
+    let entry = String::from_utf16_lossy(entry);
+    entry.split_once('=').is_some_and(|(name, _)| secrets.iter().any(|(k, _)| k.eq_ignore_ascii_case(name)))
 }
 
 /// `名前=値` を 1 つずつ NUL で終えて足し、最後にブロックの終端の NUL を付ける。
@@ -277,6 +288,8 @@ mod tests {
             text(&[("K".into(), SecretText::new("値 1".into())), ("L".into(), SecretText::new("2".into()))]),
             "A=1\0K=値 1\0L=2\0\0"
         );
+        let has = |e: &str| overridden(&e.encode_utf16().collect::<Vec<_>>(), &[("SSH_ASKPASS".into(), SecretText::new("x".into()))]);
+        assert!(has("ssh_askpass=old") && !has("PATH=SSH_ASKPASS") && !has("=C:=C:\\"));
     }
 
     #[test]

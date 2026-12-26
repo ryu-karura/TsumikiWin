@@ -56,6 +56,7 @@ GitHub Releases の `TsumikiWin-v<版>-windows-x64.zip` を展開し、`tsumikiw
 - **複数のコンテナで同じ秘密を使う**：「シークレット」画面でパスワードなどを登録し、コンテナの作成で選びます。コンテナの中では `/run/secrets/<名前>/value` から読めます（例：`POSTGRES_PASSWORD_FILE` にこのパスを指定）。値は wslc のボリュームに暗号化せずに置かれます
 - **テンプレートのファイルから作る**：「コンテナ実行」の「テンプレートのファイルを読み込む」で JSON を選ぶと、設定と手順が入ります。Apache・Mailpit・Redmine の見本が [templates/](templates/README.md) にあります（配布 ZIP には入っていません）
 - **更新する**：「設定」画面の「更新」で GitHub のリリースを確認し、変更履歴を見てから更新できます。1 日に 1 回自動で確認し、新しい版があると画面の上に「更新あり」と出ます（オフにできます。自動では更新しません）。サービスの稼働中は、停止してよいかを確認してから更新し、開始し直します（サービスの画面からは管理者モードのログインが必要）
+- **SSH 先の docker を操作する**：「接続先」画面でホストを登録して接続すると、接続先の docker を同じ画面で操作できます。接続先に要るのは SSH サーバーと、`docker` を実行できる権限だけです（[`docs/REMOTE.md`](docs/REMOTE.md)）
 - 閉じるとタスクトレイに格納します。撤去はトレイの「サービスの登録を解除…」または管理者の `tsumikiwin-svc.exe uninstall`
 
 ## 設定・データ・ログの保存先
@@ -76,6 +77,8 @@ GitHub Releases の `TsumikiWin-v<版>-windows-x64.zip` を展開し、`tsumikiw
 | 文書 | 内容 |
 |---|---|
 | [`docs/SPEC.md`](docs/SPEC.md) | 仕様（動作モード、機能、構成、セキュリティ、配布） |
+| [`docs/COMMANDS.md`](docs/COMMANDS.md) | 画面・API ごとに使うコマンドと、`wslc` と `docker` の違い |
+| [`docs/REMOTE.md`](docs/REMOTE.md) | SSH 接続先の docker の操作の仕様 |
 | [`docs/STORAGE.md`](docs/STORAGE.md) | 保存先、ログ（アプリ・wslc コマンド）、`config.toml` |
 | [`docs/FACTS.md`](docs/FACTS.md) | 実機の `wslc` で確かめた事実 |
 | [`docs/PLAN.md`](docs/PLAN.md) | 未実装・未確認の一覧 |

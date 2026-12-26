@@ -119,6 +119,57 @@
 <!-- spec:commands -->
 | 関数 | wslc | docker | 違い |
 |---|---|---|---|
+| `container_list` | `wslc container list --format json --no-trunc --all` | `docker container list --format {{json .}} --no-trunc --all` | JSON の指定 |
+| `container_stats` | `wslc container stats --format json --no-trunc` | `docker container stats --no-stream --format {{json .}} --no-trunc` | `--no-stream` と JSON の指定 |
+| `container_inspect` | `wslc container inspect --format json ID` | `docker container inspect ID` | JSON の指定が要らない |
+| `container_action` | `wslc container start ID` | `docker container start ID` | 同じ |
+| `container_action` | `wslc container stop --time 10 ID` | `docker container stop -t 10 ID` | 秒数のオプション名 |
+| `container_action` | `wslc container restart --timeout 10 ID` | `docker container restart -t 10 ID` | 秒数のオプション名 |
+| `container_action` | `wslc container kill ID` | `docker container kill ID` | 同じ |
+| `container_action` | `wslc container remove --force ID` | `docker container remove --force ID` | 同じ |
+| `container_prune` | `wslc container prune --force` | `docker container prune --force` | 同じ |
+| `container_logs` | `wslc container logs --follow --timestamps --tail 1000 ID` | `docker container logs --follow --timestamps --tail 1000 ID` | 同じ |
+| `container_exec` | `wslc container exec --interactive --tty ID /bin/sh` | `docker container exec --interactive --tty ID /bin/sh` | 同じ |
+| `container_exec_line` | `wslc container exec ID /bin/sh -c LINE` | `docker container exec ID /bin/sh -c LINE` | 同じ |
+| `container_export` | `wslc container export --output /FILE ID` | `docker container export --output /FILE ID` | 同じ |
+| `container_cp` | `wslc container cp -- SRC DST` | `docker container cp -- SRC DST` | 同じ |
+| `container_run` | `wslc container run --detach --name NAME --publish 8080:80 --volume VOL:/data --env K=V --restart always --rm --gpus all --cpus 1.5 --memory 512m IMAGE CMD` | `docker container run --detach --name NAME --publish 8080:80 --volume VOL:/data --env K=V --restart always --rm --gpus all --cpus 1.5 --memory 512m IMAGE CMD` | 同じ |
+| `container_run` | `wslc container create IMAGE` | `docker container create IMAGE` | 同じ |
+| `image_list` | `wslc image list --format json --no-trunc` | `docker image list --format {{json .}} --no-trunc` | JSON の指定 |
+| `image_inspect` | `wslc image inspect --format json IMAGE` | `docker image inspect IMAGE` | JSON の指定が要らない |
+| `image_pull` | `wslc image pull IMAGE` | `docker image pull IMAGE` | 同じ |
+| `image_push` | `wslc image push IMAGE` | `docker image push IMAGE` | 同じ |
+| `image_tag` | `wslc image tag SRC DST` | `docker image tag SRC DST` | 同じ |
+| `image_remove` | `wslc image remove IMAGE` | `docker image remove IMAGE` | 同じ |
+| `image_prune` | `wslc image prune --force` | `docker image prune --force` | 同じ |
+| `image_save` | `wslc image save --output /FILE IMAGE` | `docker image save --output /FILE IMAGE` | 同じ |
+| `image_load` | `wslc image load --input /FILE` | `docker image load --input /FILE` | 同じ |
+| `image_import` | `wslc image import -- /FILE IMAGE` | `docker image import -- /FILE IMAGE` | 同じ |
+| `image_build` | `wslc image build --progress plain -t TAG -f /DIR/Dockerfile --build-arg K=V --target STAGE --no-cache --pull --secret id=ID,type=env,env=TSW_SECRET_0 /DIR` | `docker image build --progress plain -t TAG -f /DIR/Dockerfile --build-arg K=V --target STAGE --no-cache --pull --secret id=ID,type=env,env=TSW_SECRET_0 /DIR` | 引数は同じ。`DOCKER_BUILDKIT=1` を付け、シークレットの値は標準入力で渡す |
+| `volume_list` | `wslc volume list --format json` | `docker volume list --format {{json .}}` | JSON の指定 |
+| `volume_inspect` | `wslc volume inspect --format json VOL` | `docker volume inspect VOL` | JSON の指定が要らない |
+| `volume_create` | `wslc volume create VOL` | `docker volume create VOL` | 同じ |
+| `volume_remove` | `wslc volume remove VOL` | `docker volume remove VOL` | 同じ |
+| `volume_prune` | `wslc volume prune --force` | `docker volume prune --force` | 同じ |
+| `volume_export` | `wslc container run --rm --volume VOL:/tsw-volume:ro --volume /DIR:/tsw-backup HELPER tar -cf /tsw-backup/FILE -C /tsw-volume .` | `docker container run --rm --volume VOL:/tsw-volume:ro --volume /DIR:/tsw-backup HELPER tar -cf /tsw-backup/FILE -C /tsw-volume .` | 同じ |
+| `volume_import` | `wslc container run --rm --volume VOL:/tsw-volume --volume /DIR:/tsw-backup:ro HELPER tar -xf /tsw-backup/FILE -C /tsw-volume` | `docker container run --rm --volume VOL:/tsw-volume --volume /DIR:/tsw-backup:ro HELPER tar -xf /tsw-backup/FILE -C /tsw-volume` | 同じ |
+| `volume_backup` | `wslc container run --rm --volume VOL:/tsw-volume:ro --volume /DIR:/tsw-backup HELPER /bin/sh -c <スクリプト>` | `docker container run --rm --volume VOL:/tsw-volume:ro --volume /DIR:/tsw-backup HELPER /bin/sh -c <スクリプト>` | 同じ |
+| `secret_write` | `wslc container run --rm --interactive --volume tsw-secret-NAME:/tsw-secret HELPER /bin/sh -c <スクリプト>` | `docker container run --rm --interactive --volume tsw-secret-NAME:/tsw-secret HELPER /bin/sh -c <スクリプト>` | 同じ |
+| `network_list` | `wslc network list --format json` | `docker network list --format {{json .}}` | JSON の指定 |
+| `network_inspect` | `wslc network inspect --format json NET` | `docker network inspect NET` | JSON の指定が要らない |
+| `network_create` | `wslc network create NET` | `docker network create NET` | 同じ |
+| `network_remove` | `wslc network remove NET` | `docker network remove NET` | 同じ |
+| `network_prune` | `wslc network prune --force` | `docker network prune --force` | 同じ |
+| `network_connect` | `wslc network connect NET ID` | `docker network connect NET ID` | 同じ |
+| `network_connect` | `wslc network disconnect NET ID` | `docker network disconnect NET ID` | 同じ |
+| `registry_login` | `wslc registry login --username USER --password-stdin SERVER` | `docker login --username USER --password-stdin SERVER` | `registry` を付けない |
+| `registry_logout` | `wslc registry logout SERVER` | `docker logout SERVER` | `registry` を付けない |
+| `system_info` | `wslc system info --format json` | `docker system info --format {{json .}}` | JSON の指定 |
+| `version` | `wslc version --format json` | `docker version --format {{json .}}` | JSON の指定 |
+| `system_events` | `wslc system events --format json` | `docker system events --format {{json .}}` | JSON の指定 |
+| `session_list` | `wslc system session list` | — | docker に無い。接続先では断る |
+| `session_terminate` | `wslc system session terminate NAME` | — | docker に無い。接続先では断る |
+| `settings_reset` | `wslc settings reset` | — | docker に無い。接続先では断る |
 <!-- /spec:commands -->
 
 ## 4. wslc と docker の違い

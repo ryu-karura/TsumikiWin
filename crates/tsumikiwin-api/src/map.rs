@@ -143,7 +143,7 @@ fn infer_links(own: &str, env: &[String], names: &[String]) -> Vec<Link> {
 /// コンソールに記録しない取得。
 pub(crate) async fn quiet(state: &AppState, s: &Session, cmd: WslcCommand) -> Option<CommandResult> {
     let _p = s.limiter.acquire().await.ok()?;
-    Some(state.exec.run(&s.user.identity, cmd, CancelToken::new()).await)
+    Some(state.exec.run(&s.identity, cmd, CancelToken::new()).await)
 }
 
 pub(crate) fn first_object(r: CommandResult) -> Option<Value> {
@@ -488,7 +488,7 @@ async fn run_configure(state: &AppState, s: &Session, id: &str, b: ConfigureBody
     c::image_inspect(&spec.image)?;
     crate::secrets::require(state, s, &spec.volumes).await?;
     if inspect_image(state, s, &spec.image).await.is_none() {
-        return Err(ApiError::bad(format!("イメージ {} がこの PC にありません。先に取得（Pull）してください", spec.image)));
+        return Err(ApiError::bad(format!("イメージ {} がありません。先に取得（Pull）してください", spec.image)));
     }
 
     let running = is_running(&v);

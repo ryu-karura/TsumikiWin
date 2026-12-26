@@ -12,4 +12,5 @@
 - `wslc` はシェルを通さず `WslcCommand` で実行する。パスワードを引数・ログに出さない
 - 設定・データ・ログの場所は `tsumikiwin_svc::paths::Paths` で決める（既定は EXE と同じフォルダ。`docs/STORAGE.md`）
 - コードを変えたら `CHANGELOG.md` の「未リリース」に追記する（`.md` だけの修正は書かない）
+- API のルートと `wslc` / `docker` の引数は `docs/COMMANDS.md`、SSH 接続先の動作は `docs/REMOTE.md` を正とし、コードより先に直す
 - 挙動を変えたら対応する `docs/` を同じコミットで直す

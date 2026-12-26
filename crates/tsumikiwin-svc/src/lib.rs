@@ -277,7 +277,7 @@ fn spawn_autostart(state: &Arc<AppState>, cfg: &Config, o: &Options, logons: Opt
         let state = state.clone();
         let me = standalone_user();
         tokio::spawn(async move {
-            let id = wslc_runner::Identity { account: me.clone(), token: 0, profile_dir: None };
+            let id = wslc_runner::Identity { account: me.clone(), token: 0, profile_dir: None, remote: None };
             run_for(&state, &format!("noauth-{me}"), &me, &id, Trigger::AppStart).await;
         });
         return;
@@ -360,7 +360,7 @@ impl tsumikiwin_api::LocalUser for LocalOnlyAuth {
 
 fn no_auth_user() -> winauth::UserContext {
     let me = standalone_user();
-    let identity = wslc_runner::Identity { account: me.clone(), token: 0, profile_dir: None };
+    let identity = wslc_runner::Identity { account: me.clone(), token: 0, profile_dir: None, remote: None };
     winauth::UserContext::new(format!("noauth-{me}"), me.clone(), &me, false, false, identity, Box::new(()))
 }
 
@@ -404,7 +404,7 @@ fn standalone_user() -> String {
 
 /// `--no-auth` のバックエンド。`wslc` は現在のプロセスのユーザーで起動する。
 fn build_no_auth(cfg: &Config) -> (Arc<dyn tsumikiwin_api::DynAuth>, Arc<dyn tsumikiwin_api::Exec>) {
-    let runner = Runner::new(wslc_runner::StdSpawner, cfg.wslc.path.clone(), cfg.wslc.max_parallel_per_user);
+    let runner = Runner::new(wslc_runner::StdSpawner, cfg.wslc.path.clone(), cfg.wslc.max_parallel_per_user).with_ssh(&cfg.ssh.path);
     (Arc::new(LocalOnlyAuth), Arc::new(runner))
 }
 
@@ -421,7 +421,7 @@ fn build_backends(cfg: &Config, o: &Options) -> Result<(Arc<dyn tsumikiwin_api::
         logon_type: if cfg.auth.logon_type == "batch" { winauth::LogonType::Batch } else { winauth::LogonType::Interactive },
         allow_admin_mode: cfg.auth.allow_admin_mode,
     };
-    let runner = Runner::new(wslc_runner::win::WinSpawner, cfg.wslc.path.clone(), cfg.wslc.max_parallel_per_user);
+    let runner = Runner::new(wslc_runner::win::WinSpawner, cfg.wslc.path.clone(), cfg.wslc.max_parallel_per_user).with_ssh(&cfg.ssh.path);
     Ok((Arc::new(auth), Arc::new(runner)))
 }
 
@@ -433,7 +433,7 @@ fn build_backends(cfg: &Config, o: &Options) -> Result<(Arc<dyn tsumikiwin_api::
     #[cfg(feature = "dev-auth")]
     if o.dev_auth {
         tracing::warn!("開発用認証が有効です。本番では使用しないでください");
-        let runner = Runner::new(wslc_runner::StdSpawner, cfg.wslc.path.clone(), cfg.wslc.max_parallel_per_user);
+        let runner = Runner::new(wslc_runner::StdSpawner, cfg.wslc.path.clone(), cfg.wslc.max_parallel_per_user).with_ssh(&cfg.ssh.path);
         return Ok((Arc::new(winauth::DevAuthenticator), Arc::new(runner)));
     }
     let _ = (cfg, o);

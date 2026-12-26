@@ -62,6 +62,16 @@ ConPTY の動作（入力、大きさの変更、終了コード）は、GitHub 
 - 閉じたときに、コンテナの中のシェルと実行中のコマンドも終わるか
 - シェルの無いイメージでの終了コード（126・127 と見なして案内を出している）
 
+### SSH 接続先
+
+Linux の OpenSSH と Docker Engine 29 で、2 つの画面からの接続と操作を確かめている。Windows の `ssh.exe` では確かめていない。
+
+- Windows 付属の OpenSSH での askpass（パスワード・パスフレーズ）。古い版（8.x）が `SSH_ASKPASS_REQUIRE` に対応しているか
+- `ssh.exe` での、初めてのホストの確認と `known_hosts` への登録、`ssh-agent`、`~/.ssh/config` の踏み台
+- ConPTY の中の `ssh.exe -tt`（ログの追従とターミナル。大きさの変更、閉じたときに接続先の `docker` が終わること）
+- サービスからの起動：ユーザーのトークンでの `ssh.exe` と、そのユーザーの `.ssh` の読み込み
+- 接続先が macOS のとき、ログインシェルが `fish`・`zsh` のとき、Docker Engine の古い版（20.10）
+
 ### エクスポート・インポート
 
 - `container run` のボリューム指定での Windows パスと `:ro`、補助コンテナの `tar`

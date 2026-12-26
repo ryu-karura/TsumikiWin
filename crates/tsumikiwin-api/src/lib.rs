@@ -8,6 +8,7 @@ mod jobs;
 mod map;
 mod metrics;
 mod recreate;
+mod remote;
 pub mod schedule;
 mod secrets;
 pub mod session;
@@ -107,6 +108,8 @@ pub struct ApiConfig {
     pub schedule_when: Option<String>,
     /// ユーザー名とパスワードで別のユーザーとして接続できるか（単体モード・`--no-auth` は不可）
     pub other_user: bool,
+    /// SSH で接続した先の docker を操作できるか
+    pub ssh_enabled: bool,
 }
 impl Default for ApiConfig {
     fn default() -> Self {
@@ -126,6 +129,7 @@ impl Default for ApiConfig {
             autostart_when: None,
             schedule_when: None,
             other_user: true,
+            ssh_enabled: true,
         }
     }
 }
@@ -366,6 +370,9 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/schedules/{id}/runs", get(schedule::runs))
         .route("/settings/user", get(h::settings_get).put(h::settings_put).patch(h::settings_patch))
         .route("/settings/wslc", get(h::settings_wslc_unsupported).put(h::settings_wslc_unsupported))
+        .route("/remotes", get(remote::list).put(remote::put).delete(remote::remove))
+        .route("/remotes/connect", post(remote::connect))
+        .route("/remotes/disconnect", post(remote::disconnect))
         .route("/service/status", get(h::service_status))
         .route("/service/start-type", axum::routing::put(h::service_start_type))
         .route("/service/{op}", post(h::service_op))

@@ -653,6 +653,38 @@ await step("テンプレートのファイルを読み込むと、設定と手�
   assert.ok(log.entries.some((e) => /container create .*redmine_pgdata:\/var\/lib\/postgresql/.test(e.command)));
 });
 
+await step("SSH 接続先を登録・変更・削除でき、今の対象が分かる", async () => {
+  await page.click("a.navitem:has-text('接続先')");
+  await page.locator("#remote-current", { hasText: "この PC（wslc）" }).waitFor();
+  assert.equal(await page.locator("#remote-mark").count(), 0);
+  await page.click("#remote-add");
+  await page.fill("#remote-name", "確認用");
+  await page.fill("#remote-host", "-oProxyCommand=x");
+  await page.click("#remote-save");
+  await page.waitForSelector("#remote-dialog .msg.ng");
+  await page.fill("#remote-host", "server.example.com");
+  await page.fill("#remote-user", "ubuntu");
+  await page.selectOption("#remote-auth", "password");
+  assert.equal(await page.locator("#remote-key").count(), 0);
+  await page.click("#remote-save");
+  const row = page.locator("tr[data-remote='確認用']");
+  await row.waitFor();
+  await row.locator("button:has-text('編集')").click();
+  await page.fill("#remote-port", "2222");
+  await page.click("#remote-save");
+  await page.locator("tr[data-remote='確認用']", { hasText: "ubuntu@server.example.com:2222" }).waitFor();
+  // パスワードを入れるまで接続できない
+  await row.locator("button.primary").click();
+  assert.equal(await page.isDisabled("#connect-submit"), true);
+  await page.click("#connect-dialog button:has-text('キャンセル')");
+  await page.setViewportSize({ width: 420, height: 900 });
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), 0);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  page.once("dialog", (d) => d.accept());
+  await row.locator("button.danger").click();
+  await page.waitForFunction(() => !document.querySelector("tr[data-remote]"));
+});
+
 await step("ログアウトするとログイン画面に戻り、再び接続できる", async () => {
   await page.click("button:has-text('ログアウト')");
   await page.click("button.primary:not([disabled])");

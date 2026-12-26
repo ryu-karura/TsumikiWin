@@ -61,7 +61,7 @@ pub async fn start(o: &Options) -> Result<Running> {
         cfg.wslc.path = w.clone();
     }
     let wslc = config::resolve_wslc(&cfg.wslc.path);
-    let runner = Runner::new(StdSpawner, wslc, cfg.wslc.max_parallel_per_user);
+    let runner = Runner::new(StdSpawner, wslc, cfg.wslc.max_parallel_per_user).with_ssh(&cfg.ssh.path);
     let store = Arc::new(Store::open(&paths.db()).context("データベースを開けません")?);
 
     let mut api_cfg = cfg.api_config();

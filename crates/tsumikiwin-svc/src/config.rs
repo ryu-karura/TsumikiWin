@@ -14,6 +14,7 @@ pub struct Config {
     pub log: Log,
     pub autostart: Autostart,
     pub schedule: Schedule,
+    pub ssh: Ssh,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -73,6 +74,27 @@ pub struct Schedule {
 impl Default for Schedule {
     fn default() -> Self {
         Self { enabled: true }
+    }
+}
+
+/// SSH で接続した先の docker の操作。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct Ssh {
+    /// false にすると、接続先の登録と接続を受け付けない
+    pub enabled: bool,
+    /// OpenSSH のクライアント
+    pub path: String,
+}
+impl Default for Ssh {
+    fn default() -> Self {
+        let path = if cfg!(windows) {
+            let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+            format!(r"{root}\System32\OpenSSH\ssh.exe")
+        } else {
+            "ssh".into()
+        };
+        Self { enabled: true, path }
     }
 }
 
@@ -163,6 +185,7 @@ impl Config {
             lockout_duration: Duration::from_secs(self.auth.lockout_minutes * 60),
             allow_admin_mode: self.auth.allow_admin_mode,
             secure_cookie: true,
+            ssh_enabled: self.ssh.enabled,
             max_parallel_per_user: self.wslc.max_parallel_per_user,
             stop_timeout_sec: 10,
             autostart_retry: self.autostart.retry_sec.iter().map(|&s| Duration::from_secs(s)).collect(),
@@ -213,7 +236,10 @@ mod tests {
         assert_eq!(c.auth.lockout_threshold, 3);
         assert!(c.autostart.enabled);
         let c: Config = toml::from_str("[autostart]\nenabled = false\n").unwrap();
-        assert!(!c.autostart.enabled && c.schedule.enabled);
+        assert!(!c.autostart.enabled && c.schedule.enabled && c.ssh.enabled);
+        let c: Config = toml::from_str("[ssh]\nenabled = false\n").unwrap();
+        assert!(!c.api_config().ssh_enabled && !c.ssh.path.is_empty());
+        let c = Config::default();
         assert_eq!(c.api_config().autostart_retry.len(), 2);
         assert_eq!(c.server.bind, "127.0.0.1:47800");
     }

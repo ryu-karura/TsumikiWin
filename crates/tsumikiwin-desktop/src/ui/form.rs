@@ -10,6 +10,7 @@ use gpui_kit::*;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::rc::Rc;
+use tsumikiwin_shared::remote::host_key_question;
 
 pub enum Kind {
     Text,
@@ -347,10 +348,18 @@ impl Form {
             let (mut done, mut errors) = (String::new(), vec![]);
             let mut stopped = false;
             let mut removed_original = false;
+            let mut host_key = Value::Null;
+            let mut entered = None;
             for req in requests {
                 let r = client.call(req.method, &req.path, req.body).await;
                 if r.ok() {
                     done = r.body["message"].as_str().unwrap_or(req.done).to_string();
+                    // 接続先を切り替えた
+                    entered = r.body["user"].is_object().then_some(r.body);
+                } else if r.body["host_key"].is_object() {
+                    host_key = r.body["host_key"].clone();
+                    stopped = true;
+                    break;
                 } else {
                     errors.push(r.message());
                     removed_original = r.body["data"]["removed_original"] == true;
@@ -368,11 +377,20 @@ impl Form {
                     form.set(&[("replace", String::new()), ("name", name)], window, cx);
                     errors.insert(0, "元のコンテナは削除しましたが、作成に失敗しました。内容を直して、もう一度実行してください。".into());
                 }
+                // 初めてのホストは、指紋を見せて、もう一度押されたら接続する
+                if host_key.is_object() {
+                    let label = form.value("label", cx);
+                    form.set(&[("fingerprint", host_key["fingerprint"].as_str().unwrap_or("").to_string())], window, cx);
+                    errors.push(format!("{}\n\n同じなら、もう一度「接続」を押してください。", host_key_question(&label, &host_key)));
+                }
                 if stopped {
                     form.error = errors.join("\n");
                 } else {
                     let notice = if errors.is_empty() { (true, done) } else { (false, errors.join("\n")) };
                     let _ = form.app.update(cx, |app, cx| {
+                        if let Some(body) = &entered {
+                            app.entered(body, cx);
+                        }
                         app.notice = Some(notice);
                         app.selected.clear();
                         app.refresh(cx);
@@ -562,7 +580,7 @@ impl Render for Form {
             .gap_2()
             .child(body)
             .children(note.map(|n| div().max_h(px(120.)).overflow_hidden().text_color(rgb(WARN)).child(n)))
-            .child(div().id("form-error").max_h(px(160.)).overflow_y_scroll().text_color(rgb(NG)).child(self.error.clone()))
+            .child(div().id("form-error").max_h(px(250.)).overflow_y_scroll().text_color(rgb(NG)).child(self.error.clone()))
             .child(foot)
     }
 }

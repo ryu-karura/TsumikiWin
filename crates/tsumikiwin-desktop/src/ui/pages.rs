@@ -11,6 +11,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use serde_json::{json, Value};
 use tsumikiwin_shared::ports::{open_url, PublishedPort};
+use tsumikiwin_shared::remote::{is_remote, NO_SCHEDULE};
 use tsumikiwin_shared::reply::outcome_label;
 
 /// 表。`widths` は列の幅の比（px）。
@@ -35,11 +36,11 @@ pub fn table(head: &[&str], widths: &[f32], rows: Vec<Vec<AnyElement>>) -> Div {
     t
 }
 
-fn cell(s: impl Into<SharedString>) -> AnyElement {
+pub fn cell(s: impl Into<SharedString>) -> AnyElement {
     div().truncate().child(s.into()).into_any_element()
 }
 
-fn actions(buttons: Vec<Button>) -> AnyElement {
+pub fn actions(buttons: Vec<Button>) -> AnyElement {
     div().flex().flex_wrap().justify_end().gap_1().children(buttons).into_any_element()
 }
 
@@ -62,6 +63,8 @@ impl App {
         let stats = self.rows("/containers/stats").to_vec();
         let auto: Vec<Value> = self.value("/autostart")["containers"].as_array().cloned().unwrap_or_default();
         let available = self.value("/autostart")["available"] == true;
+        let target = tsumikiwin_shared::remote::current();
+        let open_host = target.as_ref().map(|t| t.open_host.as_str());
         let exclude = dialogs::exclude_list(self.value("/settings/user"));
         let rows: Vec<Value> = self
             .rows("/containers?all=true")
@@ -97,7 +100,7 @@ impl App {
                     links = links.child(muted(ports));
                 }
                 for (i, p) in published.into_iter().enumerate() {
-                    match open_url(&p, &exclude).filter(|_| running) {
+                    match open_url(&p, &exclude, open_host).filter(|_| running) {
                         Some(url) => {
                             links = links.child(
                                 div()
@@ -364,9 +367,9 @@ impl App {
     pub(super) fn schedules(&mut self, cx: &mut Context<Self>) -> Div {
         let data = self.value("/schedules").clone();
         let available = data["available"] == true;
-        let mut out = div().flex().flex_col().gap_3().child(muted(
-            data["when"].as_str().unwrap_or("この起動方法ではスケジュールは自動では動きません（「今すぐ実行」は使えます）").to_string(),
-        ));
+        let when = data["when"].as_str().unwrap_or("この起動方法ではスケジュールは自動では動きません（「今すぐ実行」は使えます）");
+        let when = if is_remote() { NO_SCHEDULE } else { when };
+        let mut out = div().flex().flex_col().gap_3().child(muted(when.to_string()));
         out = out.child(
             bar().child(
                 btn("create", "+ スケジュール追加")

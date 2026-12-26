@@ -10,8 +10,8 @@ AI エージェント（Claude Code・GitHub Copilot など）向けの作業指
 
 ```text
 crates/wslc-model        wslc の JSON 出力の型と解釈
-crates/wslc-commands     画面操作 → wslc 引数（AGENTS.md あり）
-crates/wslc-runner       wslc の実行・判定・wslc コマンドログ
+crates/wslc-commands     画面操作 → wslc 引数、SSH 接続先の docker への変換（AGENTS.md あり）
+crates/wslc-runner       wslc と ssh の実行・判定・wslc コマンドログ
 crates/tsumikiwin-shared Web UI と画面アプリで共有する型・計算・文言（wasm32 でもビルドする）
 crates/winauth           Windows 認証・トークン
 crates/tsumikiwin-api    REST / WebSocket（axum）
@@ -37,7 +37,7 @@ cargo clippy -p tsumikiwin-ui --target wasm32-unknown-unknown
 
 - `tsumikiwin-desktop` は Linux でもビルド・テストできる（`libxkbcommon-x11-dev` などが要る）。`Xvfb` と `fake-wslc` で画面を確かめる。Windows 固有のコード（`#[cfg(windows)]`）は `cargo clippy -p tsumikiwin-desktop --target x86_64-pc-windows-gnu`（mingw-w64 が要る）で型を確かめ、動作は Windows で確認する
 - GitHub Actions の CI（`ci.yml`）・配布物ビルド（`build-binaries.yml`）・脆弱性検査（`advisories.yml`）は手動実行だけ。自動では動かない
-- `wslc` は Linux に無い。テストは偽物 `fake-wslc`（`crates/wslc-runner/src/bin/fake-wslc.rs`）を使う
+- `wslc` は Linux に無い。テストは偽物 `fake-wslc`（`crates/wslc-runner/src/bin/fake-wslc.rs`）を使う。SSH 接続先のテストは、同じ場所の `fake-ssh`
 - `--dev-auth` は任意の `dev` パスワードを通す開発専用。Windows 本番ビルドでは使えない
 
 ## 規約
@@ -51,7 +51,7 @@ cargo clippy -p tsumikiwin-ui --target wasm32-unknown-unknown
 
 ## 守ること（セキュリティ）
 
-- `wslc` はシェルを通さず `WslcCommand`（`Vec<OsString>`）で実行する。文字列を連結してコマンドを作らない
+- `wslc` はシェルを通さず `WslcCommand`（`Vec<OsString>`）で実行する。文字列を連結してコマンドを作らない。例外は、SSH の接続先に渡す 1 本の文字列だけ（`wslc-commands` の `ssh.rs` が、すべての引数を引用して作る）
 - パスワード・トークンを引数・ログ・エラーメッセージに出さない。秘密は標準入力で渡し `zeroize` する
 - サービス（LocalSystem）のまま `wslc` を実行しない。必ずログインユーザーのトークンで起動する
 - 状態を変える API には CSRF 検査を付ける。Host / Origin 検査を外さない
@@ -71,6 +71,8 @@ cargo clippy -p tsumikiwin-ui --target wasm32-unknown-unknown
 |---|---|
 | `README.md` | 概要、使い方、保存先の要約、開発の始め方、文書の索引。短く保つ |
 | `docs/SPEC.md` | 現在の仕様（モード、機能、構成、セキュリティ、配布） |
+| `docs/COMMANDS.md` | 画面・API ごとに使うコマンドと、`wslc` と `docker` の違い（テストがコードと照合する） |
+| `docs/REMOTE.md` | SSH 接続先の `docker` の操作の仕様 |
 | `docs/DESIGN_FRONTEND.md` | 現在の画面デザイン方針（配色、配置、部品、文言） |
 | `docs/STORAGE.md` | 保存先・ログ・`config.toml` |
 | `docs/FACTS.md` | 実機で確かめた事実だけ（推測は書かない） |
@@ -99,6 +101,8 @@ cargo clippy -p tsumikiwin-ui --target wasm32-unknown-unknown
 |---|---|
 | コード全般（`.md` だけの修正は除く） | `CHANGELOG.md` |
 | 機能・動作モード・API・コマンドライン引数 | `docs/SPEC.md`、`docs/PLAN.md`（実装・確認が済んだ項目を消す） |
+| API のルート、`wslc` / `docker` の引数 | `docs/COMMANDS.md`（コードより先に直す） |
+| SSH 接続先の動作 | `docs/REMOTE.md`（コードより先に直す） |
 | 起動・ログイン・サービス登録など利用者の操作 | `README.md`、`docs/SPEC.md`、`docs/dist-readme.txt` の 3 つとも |
 | 認証・実行権限 | `docs/SPEC.md` 5 章と、2 章のモードの表 |
 | 保存先・ログ・`config.toml` | `docs/STORAGE.md`、`README.md`、`docs/dist-readme.txt` |

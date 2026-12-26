@@ -12,6 +12,7 @@ use leptos::task::spawn_local;
 use serde_json::Value;
 use std::time::Duration;
 use tsumikiwin_shared::console::*;
+use tsumikiwin_shared::remote as remote_state;
 
 const KEY_OPEN: &str = "tsw.console.open";
 const KEY_ALL: &str = "tsw.console.all";
@@ -238,10 +239,10 @@ pub fn Console(open: RwSignal<bool>) -> impl IntoView {
 
     view! {
         <Show when=move || open.get()>
-            <section class="console" id="console" aria-label="wslc コンソール">
+            <section class="console" id="console" aria-label="コンソール">
                 <div class="console-head">
                     <b>"⌨ コンソール"</b>
-                    <span class="muted">{move || match running_count() { 0 => "画面操作で実行した wslc コマンド".to_string(), n => format!("{n} 件実行中") }}</span>
+                    <span class="muted">{move || match running_count() { 0 => format!("画面操作で実行した {} コマンド", remote_state::engine()), n => format!("{n} 件実行中") }}</span>
                     <span class="spacer"></span>
                     <label class="console-opt" title="新しく実行したコマンドのタブを自動で開いて表示します">
                         <input type="checkbox" id="console-follow" prop:checked=move || follow.get()
@@ -278,7 +279,7 @@ pub fn Console(open: RwSignal<bool>) -> impl IntoView {
                     {move || match selected.get().map(|_| detail.get()) {
                         None => view! {
                             <Show when=move || visible().is_empty()>
-                                <div class="cl-empty">"まだ記録がありません。コンテナの起動・停止などを行うと、実行した wslc コマンドごとにタブが開きます。"</div>
+                                <div class="cl-empty">"まだ記録がありません。コンテナの起動・停止などを行うと、実行したコマンドごとにタブが開きます。"</div>
                             </Show>
                             <div class="cl-list">
                                 <For each=visible key=|e| format!("{}-{}", e["id"], e["seq"]) let(e)>

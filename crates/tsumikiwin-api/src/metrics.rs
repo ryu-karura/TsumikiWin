@@ -119,7 +119,8 @@ impl MetricsStore {
 
 /// 履歴のキー（ユーザーと権限ごとに別の wslc セッションなので分ける）。
 pub fn key_of(s: &Session) -> String {
-    format!("{}|{}", s.user.account.to_lowercase(), s.user.elevated)
+    let remote = s.remote.as_ref().map(|r| format!("|ssh:{}", r.label)).unwrap_or_default();
+    format!("{}|{}{remote}", s.user.account.to_lowercase(), s.user.elevated)
 }
 
 fn now() -> u64 {
@@ -143,7 +144,7 @@ pub fn ensure_collector(state: &Arc<AppState>, session: &Session) {
             let Some(s) = state.sessions.peek(&sid) else { break };
             let Ok(_permit) = s.limiter.clone().try_acquire_owned() else { continue };
             let Ok(cmd) = c::container_stats(&[]) else { continue };
-            let r = state.exec.run(&s.user.identity, cmd, CancelToken::new()).await;
+            let r = state.exec.run(&s.identity, cmd, CancelToken::new()).await;
             if !r.outcome.is_ok() {
                 continue;
             }

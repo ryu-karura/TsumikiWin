@@ -14,6 +14,8 @@ pub struct Identity {
     pub token: isize,
     /// ユーザープロファイルフォルダ（カレントディレクトリ）
     pub profile_dir: Option<std::path::PathBuf>,
+    /// SSH 接続先。あれば、この PC の `wslc` ではなく接続先の `docker` を実行する
+    pub remote: Option<Arc<crate::Remote>>,
 }
 
 pub struct ChildProc {

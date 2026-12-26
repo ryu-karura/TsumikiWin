@@ -113,6 +113,9 @@ pub struct PublishedPort {
     pub ip: String,
     pub host: String,
     pub to: String,
+    /// ループバックだけで待ち受けるか（SSH 接続先のものは、この PC からは開けない）
+    #[serde(default)]
+    pub loopback: bool,
 }
 
 impl PublishedPort {
@@ -120,9 +123,10 @@ impl PublishedPort {
     pub fn new(host: &str, to: &str) -> Self {
         let (ip, host) = host.rsplit_once(':').unwrap_or(("", host));
         let ip = ip.trim_matches(['[', ']']);
+        let loopback = matches!(ip, "127.0.0.1" | "::1");
         // すべてのアドレスとループバックでの待ち受けは localhost で開ける
         let ip = if matches!(ip, "0.0.0.0" | "::" | "127.0.0.1" | "::1") { "" } else { ip };
-        Self { ip: ip.into(), host: host.into(), to: to.trim_end_matches("/tcp").into() }
+        Self { ip: ip.into(), host: host.into(), to: to.trim_end_matches("/tcp").into(), loopback }
     }
 }
 
@@ -185,9 +189,9 @@ impl ImageSummary {
     pub fn is_dangling(&self) -> bool {
         self.repository_opt().is_none() && self.tag_opt().is_none()
     }
-    /// 使用中コンテナ数。解釈できなければ 0。
-    pub fn container_count(&self) -> u32 {
-        self.containers.trim().parse().unwrap_or(0)
+    /// 使用中コンテナ数。数でなければ（docker の版による `N/A`）`None`。
+    pub fn container_count(&self) -> Option<u32> {
+        self.containers.trim().parse().ok()
     }
     /// `repo:tag` 形式の参照。タグ無しは ID を返す。
     pub fn reference(&self) -> String {
@@ -283,7 +287,7 @@ mod tests {
         let l = r#"{"ID":"sha256:1","Repository":"<none>","Tag":"<none>","Containers":"2"}"#;
         let v: Vec<ImageSummary> = parse_lines(l).unwrap();
         assert!(v[0].is_dangling());
-        assert_eq!(v[0].container_count(), 2);
+        assert_eq!(v[0].container_count(), Some(2));
         assert_eq!(v[0].reference(), "sha256:1");
         let l = r#"{"ID":"x","Repository":"nginx","Tag":"latest"}"#;
         let v: Vec<ImageSummary> = parse_lines(l).unwrap();

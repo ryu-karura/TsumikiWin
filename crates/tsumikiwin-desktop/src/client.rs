@@ -139,6 +139,11 @@ impl Client {
         *self.csrf.lock().unwrap() = token.to_string();
     }
 
+    /// 今のログインを見分ける値（ログインと接続先の切り替えで変わる）。
+    pub fn csrf(&self) -> String {
+        self.csrf.lock().unwrap().clone()
+    }
+
     fn ws_request(&self, path: &str) -> Result<tokio_tungstenite::tungstenite::handshake::client::Request, String> {
         let mut u = self.url(path);
         let scheme = if u.scheme() == "https" { "wss" } else { "ws" };

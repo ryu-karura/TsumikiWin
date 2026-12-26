@@ -41,3 +41,9 @@ wslc-runner = { path = "../wslc-runner" }
 name = "fake-wslc"
 path = "../wslc-runner/src/bin/fake-wslc.rs"
 test = false
+
+# 結合テスト用の偽 ssh（接続先の docker は fake-wslc）
+[[bin]]
+name = "fake-ssh"
+path = "../wslc-runner/src/bin/fake-ssh.rs"
+test = false

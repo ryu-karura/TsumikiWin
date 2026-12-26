@@ -19,6 +19,7 @@ use std::time::Duration;
 use tsumikiwin_shared::map::Env;
 use tsumikiwin_shared::map::*;
 use tsumikiwin_shared::ports::PublishedPort;
+use tsumikiwin_shared::remote as remote_state;
 use tsumikiwin_shared::secrets::{secret_name, SECRET_DIR};
 use wasm_bindgen::JsCast;
 use web_sys::Element;
@@ -457,7 +458,7 @@ pub fn Map() -> impl IntoView {
 }
 
 /// 通信の線についての説明。
-const GUESS: &str = "wslc からは通信の記録を取れないため、環境変数の「コンテナ名:ポート」からの推定と、登録した接続先を表示しています";
+const GUESS: &str = "コンテナの間の通信の記録を取れないため、環境変数の「コンテナ名:ポート」からの推定と、登録した接続先を表示しています";
 
 fn blocks_legend() -> impl IntoView {
     view! {
@@ -528,7 +529,7 @@ fn nodes(cx: Ctx, shown: Memo<Data>, k: Kind) -> impl IntoView {
             let (icon, base) = if k == Kind::Image { ("◈", "mnode image") } else { (store_icon(&i.id), "mnode store") };
             let base = format!("{base}{}", if n > 0 { "" } else { " idle" });
             let note = match k {
-                Kind::Store if is_folder(&i.id) => "この PC のフォルダ".to_string(),
+                Kind::Store if is_folder(&i.id) => format!("{}のフォルダ", remote_state::place()),
                 Kind::Store if secret_name(&i.id).is_some() => "コンテナで共有".to_string(),
                 Kind::Store => "ボリューム".to_string(),
                 _ if i.note.is_empty() => "一覧に無いイメージ".to_string(),
@@ -599,7 +600,7 @@ fn card(cx: Ctx, shown: Memo<Data>, d: &Data, c: &Ct) -> impl IntoView {
     let ports = if c.ports.is_empty() {
         view! { <span class="mnoport">"PC への公開なし"</span> }.into_any()
     } else {
-        let url = |p: &Port| if p.host.contains(':') { p.host.clone() } else { format!("localhost:{}", p.host) };
+        let url = |p: &Port| tsumikiwin_shared::remote::port_label(&p.host);
         c.ports.iter().map(|p| view! { <span class="mport">{format!("{} → {}", url(p), p.to)}</span> }).collect_view().into_any()
     };
     let limit = |label: &str, v: &str| (!v.is_empty()).then(|| format!("{label} {v}"));
@@ -741,7 +742,7 @@ fn detail(cx: Ctx, d: &Data, k: Kind, id: &str) -> AnyView {
             let kind = if secret.is_some() {
                 "コンテナで共有"
             } else if folder {
-                "この PC のフォルダ"
+                remote_state::sample("この PC のフォルダ", "SSH 接続先のフォルダ")
             } else {
                 "ボリューム"
             };
@@ -810,7 +811,7 @@ fn container_detail(cx: Ctx, d: &Data, c: &Ct) -> AnyView {
                 <dt>"待ち受け"</dt><dd>{if c.listen.is_empty() { "不明・なし".into_any() } else { codes(c.listen.clone()) }}</dd>
                 <dt>"接続先"</dt><dd>{div(outgoing, "なし")}</dd>
                 <dt>"接続元"</dt><dd>{div(incoming, "なし")}</dd>
-                <dt>"この PC から"</dt><dd>{div(ports, "接続できない（公開なし）")}</dd>
+                <dt>{if remote_state::is_remote() { "公開ポート" } else { "この PC から" }}</dt><dd>{div(ports, "接続できない（公開なし）")}</dd>
                 <dt>"ネットワーク"</dt><dd>{or_none(c.nets.clone(), "なし")}</dd>
                 <dt>"通信できる相手"</dt><dd>{peers}</dd></dl></div>
             <div><h3>"イメージと保存先"</h3><dl class="kv">
@@ -911,7 +912,7 @@ fn EditForm(cx: Ctx) -> impl IntoView {
             .enumerate()
             .map(|(i, m)| {
                 let fields = view! {
-                    <input list="map-store-list" prop:value=m.src placeholder="ボリューム / C:\\フォルダ" aria-label="保存先" autocomplete="off"
+                    <input list="map-store-list" prop:value=m.src placeholder=remote_state::sample("ボリューム / C:\\フォルダ", "ボリューム / /フォルダ") aria-label="保存先" autocomplete="off"
                         on:input=move |e| { let v = event_target_value(&e); cx.change(|c| c.mounts[i].src = v.trim().into()); } /><span>"→"</span>
                     {field(m.dst, "コンテナ内のパス", "コンテナ内のパス", cx, move |c, v| c.mounts[i].dst = v.trim().into())}
                     {check(m.ro, "読取専用".into(), cx, move |c, v| c.mounts[i].ro = v)}
@@ -951,7 +952,7 @@ fn EditForm(cx: Ctx) -> impl IntoView {
                         on:change=move |e| { let v = event_target_checked(&e); cx.change(|c| c.auto = v); } />" 自動で起動する"</label></fieldset>
                 <fieldset id="map-links"><legend>"接続先のコンテナとポート"<em class="fnow">"図の表示だけ"</em></legend>{links}
                     {add("接続先を登録", |c| c.links.push(Link::default()))}</fieldset>
-                <fieldset id="map-ports"><legend>"この PC に公開するポート"{re()}</legend>{ports}
+                <fieldset id="map-ports"><legend>{remote_state::place()}"に公開するポート"{re()}</legend>{ports}
                     {add("ポートを追加", |c| { let to = c.listen.first().cloned().unwrap_or_default(); c.ports.push(Port { host: String::new(), to }); })}</fieldset>
                 <fieldset id="map-mounts"><legend>"保存先"{re()}</legend>{mounts}{add("保存先を追加", |c| c.mounts.push(Mount::default()))}</fieldset>
                 <fieldset id="map-env"><legend>"環境変数"{re()}</legend>{env}{add("環境変数を追加", |c| c.env.push(Env { new: true, ..Default::default() }))}</fieldset>

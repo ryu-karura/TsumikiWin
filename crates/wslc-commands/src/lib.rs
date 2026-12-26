@@ -4,6 +4,9 @@
 //! なるため、識別子・参照は検証で拒否する（引数インジェクション対策）。
 //! 正式な階層名（`container list` 等）だけを使い、短縮形や別名は使わない（4.2 節）。
 
+mod docker;
+pub mod ssh;
+
 use std::ffi::OsString;
 use std::time::Duration;
 use zeroize::Zeroizing;
@@ -17,6 +20,27 @@ pub enum CommandError {
     /// 値は載せない（画面やログに出るため）
     #[error("シークレット {id}: {reason}")]
     Secret { id: String, reason: &'static str },
+    #[error("SSH 接続先の docker では使えません: {0}")]
+    Unsupported(String),
+}
+
+/// 実行するコマンド。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Engine {
+    /// この PC の `wslc`
+    #[default]
+    Wslc,
+    /// SSH 接続先の `docker`（[`WslcCommand::to_docker`] で作る）
+    Docker,
+}
+
+impl Engine {
+    pub fn name(self) -> &'static str {
+        match self {
+            Engine::Wslc => "wslc",
+            Engine::Docker => "docker",
+        }
+    }
 }
 
 /// 秘密の文字列。使い終わったら消去し、`{:?}` でも中身を出さない。
@@ -74,6 +98,8 @@ impl CommandKind {
 /// wslc 実行要求。
 #[derive(Debug, Clone)]
 pub struct WslcCommand {
+    /// `args` がどちらの引数か
+    pub engine: Engine,
     /// 例: `["container","stop","--time","10",id]`
     pub args: Vec<OsString>,
     /// 標準入力に渡す内容。`None` は `NUL`（閉じる）。パスワードは消去付き
@@ -88,7 +114,7 @@ pub struct WslcCommand {
 
 impl WslcCommand {
     fn new(kind: CommandKind, args: Vec<OsString>) -> Self {
-        Self { args, stdin: None, secret_env: vec![], kind, targets: vec![], timeout: kind.default_timeout() }
+        Self { engine: Engine::Wslc, args, stdin: None, secret_env: vec![], kind, targets: vec![], timeout: kind.default_timeout() }
     }
     fn with_targets(mut self, t: &[String]) -> Self {
         self.targets = t.to_vec();
@@ -96,7 +122,7 @@ impl WslcCommand {
     }
     /// 表示・コピー用の文字列（シェル引用つき）。実行には使わない。
     pub fn display(&self) -> String {
-        let mut s = String::from("wslc");
+        let mut s = String::from(self.engine.name());
         for a in &self.args {
             s.push(' ');
             s.push_str(&shell_quote(&a.to_string_lossy()));
@@ -108,7 +134,7 @@ impl WslcCommand {
     /// パスワードは標準入力、シークレットの値は環境変数で渡すため、引数には現れない。
     pub fn display_redacted(&self) -> String {
         const SECRET_VALUE_FLAGS: [&str; 3] = ["--env", "-e", "--build-arg"];
-        let mut s = String::from("wslc");
+        let mut s = String::from(self.engine.name());
         let mut mask_next = false;
         for a in &self.args {
             let a = a.to_string_lossy();

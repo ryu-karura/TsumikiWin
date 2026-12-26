@@ -108,6 +108,8 @@ fn main() {
         }
     }
     match a.as_slice() {
+        // SSH 接続先の `docker`（`fake-ssh` が呼ぶ）
+        ["version", "--format", "{{json .}}"] => out(&args, "{\"Client\":{\"Version\":\"29.0.0\"},\"Server\":{\"Version\":\"29.0.0\"}}\n"),
         ["version", ..] => out(&args, "{\"Client\":{\"Version\":\"3.0.5.0\"}}\n"),
         ["system", "info", ..] => {
             // 環境変数 FAKE_WSLC_FAIL_INFO があるときだけ失敗（エラー分類のテスト用）。通常は実機 3.0.5.0 の形式を返す。
@@ -167,7 +169,7 @@ fn main() {
             }
             out(&args, &(o + "#3 DONE\n"));
         }
-        ["registry", "login", ..] => {
+        ["registry", "login", ..] | ["login", ..] => {
             let mut s = String::new();
             let _ = std::io::stdin().read_to_string(&mut s);
             if s == "right" {

@@ -7,16 +7,21 @@ pub use wslc_model::PublishedPort;
 pub const DEFAULT_EXCLUDE: &str = "20-23, 25, 53, 110, 139, 143, 389, 445, 465, 587, 636, 989, 990, 993, 995, \
 1433, 1521, 1883, 3306, 3389, 5432, 5672, 5900, 6379, 8883, 9092, 11211, 27017";
 
-/// ブラウザーで開く URL。除外リストのポート、TCP 以外、範囲（`8000-8010`）は `None`。
-pub fn open_url(p: &PublishedPort, exclude: &[(u16, u16)]) -> Option<String> {
+/// ブラウザーで開く URL。`remote` は、SSH 接続先を操作しているときのホスト名。
+/// 除外リストのポート、TCP 以外、範囲（`8000-8010`）、接続先のループバックだけのものは `None`。
+pub fn open_url(p: &PublishedPort, exclude: &[(u16, u16)], remote: Option<&str>) -> Option<String> {
     let host = p.host.parse::<u16>().ok().filter(|p| *p > 0)?;
     let to = p.to.parse::<u16>().ok()?;
     if exclude.iter().any(|(a, b)| (*a..=*b).contains(&host) || (*a..=*b).contains(&to)) {
         return None;
     }
     let scheme = if matches!(to, 443 | 8443) { "https" } else { "http" };
-    let ip = match p.ip.as_str() {
-        "" => "localhost".to_string(),
+    let ip = match (p.ip.as_str(), remote) {
+        ("", Some(_)) if p.loopback => return None,
+        ("", host) => host.unwrap_or("localhost"),
+        (ip, _) => ip,
+    };
+    let ip = match ip {
         v6 if v6.contains(':') => format!("[{v6}]"),
         v4 => v4.to_string(),
     };
@@ -45,7 +50,7 @@ mod tests {
     fn urls(ports: &str, exclude: &str) -> Vec<Option<String>> {
         let ex = parse_exclude(exclude).unwrap();
         let c = ContainerSummary { ports: ports.into(), ..Default::default() };
-        c.published().iter().map(|p| open_url(p, &ex)).collect()
+        c.published().iter().map(|p| open_url(p, &ex, None)).collect()
     }
     fn some(s: &str) -> Option<String> {
         Some(s.into())
@@ -65,15 +70,24 @@ mod tests {
     }
 
     #[test]
+    fn remote_ports_open_at_the_remote_host() {
+        let url = |host: &str| open_url(&PublishedPort::new(host, "80"), &[], Some("srv"));
+        assert_eq!(url("0.0.0.0:8080"), some("http://srv:8080"));
+        assert_eq!(url("192.168.1.5:81"), some("http://192.168.1.5:81"));
+        assert_eq!(url("127.0.0.1:8080"), None);
+        assert_eq!(open_url(&PublishedPort::new("[::]:8080", "80"), &[], Some("fd00::1")), some("http://[fd00::1]:8080"));
+    }
+
+    #[test]
     fn default_excludes_non_web_protocols() {
         // コンテナ側（2525->25）と PC 側（143->8000）のどちらが合っても除外する
         assert_eq!(urls("2525->25/tcp, 143->8000/tcp, 5432->5432/tcp", DEFAULT_EXCLUDE), [None, None, None]);
         for p in [20, 21, 25, 110, 143, 465, 587, 993, 995] {
-            assert_eq!(open_url(&PublishedPort::new("40000", &p.to_string()), &parse_exclude(DEFAULT_EXCLUDE).unwrap()), None, "{p}");
+            assert_eq!(open_url(&PublishedPort::new("40000", &p.to_string()), &parse_exclude(DEFAULT_EXCLUDE).unwrap(), None), None, "{p}");
         }
         for p in [80, 443, 3000, 5000, 8000, 8080, 8443, 9000] {
             assert!(
-                open_url(&PublishedPort::new(&p.to_string(), &p.to_string()), &parse_exclude(DEFAULT_EXCLUDE).unwrap()).is_some(),
+                open_url(&PublishedPort::new(&p.to_string(), &p.to_string()), &parse_exclude(DEFAULT_EXCLUDE).unwrap(), None).is_some(),
                 "{p}"
             );
         }

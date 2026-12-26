@@ -9,6 +9,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use serde_json::{json, Value};
 use tsumikiwin_shared::ports::parse_exclude;
+use tsumikiwin_shared::remote::{is_remote, NO_AUTOSTART};
 
 const START_TYPES: [(&str, &str, &str); 4] = [
     ("delayed-auto", "自動（遅延開始）", "Windows の起動後、少し遅れて開始します。WSL の準備を待つため推奨"),
@@ -295,10 +296,12 @@ impl App {
             .gap_1()
             .child(heading("このセッション"))
             .child(muted(format!("アカウント {}", user.account)))
-            .child(muted(format!("wslc セッション {}", user.session)))
+            .child(muted(format!("{} {}", if is_remote() { "操作の対象" } else { "wslc セッション" }, user.session)))
             .child(muted(if user.elevated { "権限 管理者（昇格）" } else { "権限 通常" }));
 
-        let left = if user.elevated {
+        let left = if is_remote() {
+            panel().child(NO_AUTOSTART)
+        } else if user.elevated {
             panel().child("管理者モードのコンテナは自動起動の対象外です。昇格を伴う起動を無人で行わないためです。")
         } else {
             self.autostart_panel(cx)

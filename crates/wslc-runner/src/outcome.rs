@@ -12,8 +12,10 @@ pub enum ErrorClass {
     ElevationRequired,
     /// `WSL_E_LOCAL_SYSTEM_NOT_SUPPORTED`（実装不具合）
     LocalSystem,
-    /// `WSLC_E_*_NOT_FOUND`（対象が存在しない。実機 3.0.5.0 で確認）
+    /// `WSLC_E_*_NOT_FOUND`（実機 3.0.5.0 で確認）、docker の `No such …`（対象が存在しない）
     NotFound,
+    /// SSH で接続先につながらない（認証の失敗を含む）
+    Connection,
     /// 分類不能（stderr 原文を表示）
     Unknown,
 }
@@ -72,9 +74,9 @@ pub fn classify_error(stderr: &str) -> ErrorClass {
         ErrorClass::LocalSystem
     } else if s.contains("ERROR_ELEVATION_REQUIRED") {
         ErrorClass::ElevationRequired
-    } else if s.contains("E_ACCESSDENIED") {
+    } else if s.contains("E_ACCESSDENIED") || s.contains("permission denied while trying to connect to the") {
         ErrorClass::AccessDenied
-    } else if s.contains("WSLC_E_") && s.contains("NOT_FOUND") {
+    } else if s.contains("WSLC_E_") && s.contains("NOT_FOUND") || s.contains("No such ") {
         ErrorClass::NotFound
     } else {
         ErrorClass::Unknown
@@ -169,6 +171,8 @@ mod tests {
     fn classify() {
         assert_eq!(classify_error("x ERROR_ELEVATION_REQUIRED"), ErrorClass::ElevationRequired);
         assert_eq!(classify_error("WSL_E_LOCAL_SYSTEM_NOT_SUPPORTED"), ErrorClass::LocalSystem);
+        assert_eq!(classify_error("Error response from daemon: No such container: x"), ErrorClass::NotFound);
+        assert_eq!(classify_error("permission denied while trying to connect to the docker API at unix:///x"), ErrorClass::AccessDenied);
         assert_eq!(classify_error("E_UNEXPECTED"), ErrorClass::Unknown);
     }
 

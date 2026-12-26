@@ -81,11 +81,7 @@ impl App {
 
         let mut out = div().flex().flex_col().gap_3();
         if self.healthy == Some(false) {
-            out = out.child(
-                div()
-                    .text_color(rgb(NG))
-                    .child("wslc が応答しません。WSL の更新（wsl --update）と、サービスの設定（wslc のパス）を確認してください。"),
-            );
+            out = out.child(div().text_color(rgb(NG)).child(tsumikiwin_shared::remote::down_hint()));
         }
         out.child(stats).child(charts)
     }
