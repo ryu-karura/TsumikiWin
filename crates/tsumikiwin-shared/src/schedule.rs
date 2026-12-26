@@ -1,4 +1,4 @@
-//! スケジュールの表示の文言と見本。画面アプリ（`tsumikiwin-desktop`）も同じファイルを読み込む。
+//! スケジュールの表示の文言と見本。Web UI と画面アプリで共有する。
 
 use serde_json::{json, Value};
 

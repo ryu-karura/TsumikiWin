@@ -4,23 +4,14 @@
 //! - 入力のダイアログは `form`、コンテナなどの一覧は `pages`、各ダイアログの中身は `dialogs`
 
 mod blocks;
-#[path = "../../../tsumikiwin-ui/src/build_model.rs"]
-mod build_model;
 mod configure;
 mod console;
-#[path = "../../../tsumikiwin-ui/src/console_model.rs"]
-mod console_model;
 mod dialogs;
 mod form;
 mod home;
 mod map;
-mod map_model;
 mod pages;
-#[path = "../../../tsumikiwin-ui/src/schedule_model.rs"]
-mod schedule_model;
 mod settings;
-#[path = "../../../tsumikiwin-ui/src/template.rs"]
-mod template;
 mod terminal;
 
 pub use dialogs::close_all as close_dialogs;

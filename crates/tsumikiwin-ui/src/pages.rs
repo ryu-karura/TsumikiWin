@@ -2,14 +2,16 @@
 
 use crate::api::{self, call};
 use crate::image_build::BuildDialog;
-use crate::ports::{parse_ports, port_link, BrowserPorts, ExcludePanel};
+use crate::ports::{port_link, BrowserPorts, ExcludePanel};
 use crate::secrets::SecretPicker;
-use crate::template::parse_template;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::time::Duration;
+use tsumikiwin_shared::ports::PublishedPort;
+use tsumikiwin_shared::runs::{same_image_first, split_env};
+use tsumikiwin_shared::template::parse_template;
 
 /// 一定間隔で `f` を呼ぶ。呼び出したコンポーネントが破棄されたら止める（破棄済みのシグナルに触れないため）。
 pub fn every(interval: Duration, f: impl Fn() + 'static) {
@@ -178,8 +180,8 @@ pub fn Home(healthy: RwSignal<Option<bool>>, version: RwSignal<String>, session:
 }
 
 /// 一覧の「ポート」列。公開ポートごとに PC 側の番号を出す。解釈できないものは元の文字列のまま出す。
-fn ports_cell(ports: &str, running: bool, browser: BrowserPorts) -> AnyView {
-    let list = parse_ports(ports);
+fn ports_cell(published: &Value, ports: &str, running: bool, browser: BrowserPorts) -> AnyView {
+    let list: Vec<PublishedPort> = serde_json::from_value(published.clone()).unwrap_or_default();
     if list.is_empty() {
         return view! { <span class="muted">{ports.to_string()}</span> }.into_any();
     }
@@ -299,7 +301,7 @@ pub fn Containers() -> impl IntoView {
                                 <td>{move || stat_of(&sid, "CPUPerc")}</td>
                                 <td>{move || { let u = stat_of(&sid2, "MemUsage"); let p = stat_of(&sid2, "MemPerc"); if p == "—" { u } else { format!("{u}（{p}）") } }}</td>
                                 <td>{move || stat_of(&sid3, "PIDs")}</td>
-                                <td class="ports">{ports_cell(&ports, running, browser)}</td>
+                                <td class="ports">{ports_cell(&r["published"], &ports, running, browser)}</td>
                                 <td><button class="pill" class:on=is_auto disabled=move || !auto.available() aria-pressed=move || is_auto.get().to_string()
                                     title=move || if is_auto.get() { "自動起動します。クリックで手動に戻します" } else { "手動起動です。クリックで自動起動にします" }
                                     on:click=move |_| auto.set(&cn2, !is_auto.get_untracked(), notice)>{move || if is_auto.get() { "⏻ 自動" } else { "手動" }}</button></td>
@@ -330,26 +332,6 @@ pub(crate) fn confirm(msg: &str) -> bool {
 
 pub(crate) fn lines(s: &str) -> Vec<String> {
     s.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect()
-}
-
-/// タグ・ダイジェストと、Docker Hub の省略できる部分を除いたイメージ名。
-fn image_repo(image: &str) -> &str {
-    let s = image.trim().split('@').next().unwrap_or("");
-    // 最後の `/` より前の `:` はレジストリのポート
-    let s = match s.rfind(':') {
-        Some(i) if !s[i..].contains('/') => &s[..i],
-        _ => s,
-    };
-    let s = s.strip_prefix("docker.io/").unwrap_or(s);
-    s.strip_prefix("library/").unwrap_or(s)
-}
-
-/// 同じイメージ（タグ違いを含む）の設定を先頭に寄せる。それぞれの中の順番は変えない。
-fn same_image_first(mut list: Vec<Value>, image: &str) -> Vec<Value> {
-    if !image.is_empty() {
-        list.sort_by_key(|x| image_repo(x["spec"]["image"].as_str().unwrap_or("")) != image_repo(image));
-    }
-    list
 }
 
 /// 履歴の選択肢の表示（日時・イメージ・名前・ポート）。
@@ -446,8 +428,8 @@ pub(crate) fn RunDialog(
     load_history();
 
     // 履歴から入力した環境変数のうち、値が空のままの行。空の値で上書きしないように、指定から外す
-    let is_unfilled = move |line: &str| line.strip_suffix('=').is_some_and(|n| masked.with_untracked(|m| m.iter().any(|x| x == n)));
-    let env_lines = move || lines(&env.get_untracked()).into_iter().filter(|l| !is_unfilled(l)).collect::<Vec<_>>();
+    let env_split = move || masked.with_untracked(|m| split_env(lines(&env.get_untracked()), m));
+    let env_lines = move || env_split().0;
     let body = move || {
         let opt = |s: String| if s.is_empty() { Value::Null } else { Value::String(s) };
         json!({ "image": image.get_untracked().trim(), "name": opt(name.get_untracked()), "ports": lines(&ports.get_untracked()),
@@ -460,8 +442,7 @@ pub(crate) fn RunDialog(
     let run = {
         let original = original.clone();
         move |create_only: bool| {
-            let blank: Vec<String> =
-                lines(&env.get_untracked()).iter().filter(|l| is_unfilled(l)).map(|l| l.trim_end_matches('=').to_string()).collect();
+            let blank = env_split().1;
             if !blank.is_empty()
                 && !confirm(&format!(
                     "値が空の環境変数（{}）は指定せずに作成します（イメージに既定値があれば使われます）。よろしいですか？",
@@ -1040,7 +1021,7 @@ pub(crate) fn fmt_unix(secs: u64) -> String {
 
 /// コンテナ一覧の 1 行の名前（複数名なら先頭）。
 pub(crate) fn container_name(r: &Value) -> String {
-    r["summary"]["Names"].as_str().unwrap_or("").split(',').next().unwrap_or("").trim().to_string()
+    r["name"].as_str().unwrap_or("").to_string()
 }
 
 /// 自動起動の設定（`GET /autostart`）を取得・保存する。
@@ -1557,15 +1538,5 @@ mod tests {
             let e = parse_template(text).unwrap_err();
             assert!(e.contains(want), "{text}: {e}");
         }
-    }
-
-    #[test]
-    fn same_image_ignores_tag_and_keeps_order() {
-        assert_eq!(image_repo("localhost:5000/a/b:1"), "localhost:5000/a/b");
-        assert_eq!(image_repo("localhost:5000/a"), "localhost:5000/a");
-        assert_eq!(image_repo("docker.io/library/nginx@sha256:00"), "nginx");
-        let of = |i: &str| json!({ "spec": { "image": i } });
-        let list = same_image_first(vec![of("redis"), of("nginx:1"), of("db"), of("nginx")], "nginx:latest");
-        assert_eq!(list, [of("nginx:1"), of("nginx"), of("redis"), of("db")]);
     }
 }

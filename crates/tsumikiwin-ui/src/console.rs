@@ -7,11 +7,11 @@
 //! - 表示中だけ 2 秒ごとに差分（`after`）を取りに行く。実行中のジョブはタブで WebSocket から出力を受け取る
 
 use crate::api::call;
-use crate::console_model::*;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::Value;
 use std::time::Duration;
+use tsumikiwin_shared::console::*;
 
 const KEY_OPEN: &str = "tsw.console.open";
 const KEY_ALL: &str = "tsw.console.all";

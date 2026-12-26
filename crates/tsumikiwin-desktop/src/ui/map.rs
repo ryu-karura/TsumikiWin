@@ -2,7 +2,6 @@
 //!
 //! 線の図は、左にイメージ、中央にコンテナ、右にネットワークと保存先を固定の行で並べる。
 
-use super::map_model::{Data, Kind};
 use super::{btn, muted, panel, App, ACCENT, MUTED, OK, PANEL};
 use super::{configure, dialogs, terminal};
 use crate::client::text;
@@ -11,6 +10,7 @@ use gpui_kit::component::Disableable;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use serde_json::Value;
+use tsumikiwin_shared::map::{Data, Kind};
 
 const ROW: f32 = 58.;
 const W: f32 = 200.;
@@ -203,7 +203,7 @@ impl App {
                 row = row.child(muted("なし"));
             }
             for (i, item) in items.into_iter().enumerate() {
-                let name = super::map_model::short(&item.id);
+                let name = tsumikiwin_shared::map::short(&item.id);
                 if kind == Kind::Image {
                     let image = item.id.clone();
                     row = row.child(btn(format!("toy-image-{i}"), format!("{name} を実行")).on_click(

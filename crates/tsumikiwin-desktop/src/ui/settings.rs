@@ -1,13 +1,14 @@
 //! サービス管理と設定。
 
 use super::form::{self, field, request, Kind, Request, Spec};
-use super::{badge, btn, dialogs, muted, pages, panel, App, MUTED, NG, OK, WARN};
+use super::{badge, btn, dialogs, muted, panel, App, MUTED, NG, OK, WARN};
 use crate::client::text;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::Disableable;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use serde_json::{json, Value};
+use tsumikiwin_shared::ports::parse_exclude;
 
 const START_TYPES: [(&str, &str, &str); 4] = [
     ("delayed-auto", "自動（遅延開始）", "Windows の起動後、少し遅れて開始します。WSL の準備を待つため推奨"),
@@ -125,7 +126,7 @@ impl App {
         let list: Vec<String> = data["containers"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect();
         let delays = data["delays"].clone();
         let mut rows: Vec<(String, Option<usize>)> = list.iter().enumerate().map(|(i, n)| (n.clone(), Some(i))).collect();
-        let mut manual: Vec<String> = containers.iter().map(pages::container_name).filter(|n| !list.contains(n)).collect();
+        let mut manual: Vec<String> = containers.iter().map(|r| text(r, "name")).filter(|n| !list.contains(n)).collect();
         manual.sort();
         rows.extend(manual.into_iter().map(|n| (n, None)));
 
@@ -149,7 +150,7 @@ impl App {
             ),
         );
         for (name, pos) in rows {
-            let exists = containers.iter().any(|r| pages::container_name(r) == name);
+            let exists = containers.iter().any(|r| text(r, "name") == name);
             let delay = delays[&name].as_u64().unwrap_or(0);
             let mut line = div()
                 .flex()
@@ -187,12 +188,13 @@ impl App {
                 let last = i + 1 >= list.len();
                 line = line.child(put(format!("down-{name}"), "↓", if last { list.clone() } else { moved(i + 1) }, available && !last, cx));
             }
-            let mut next = list.clone();
-            next.retain(|n| *n != name);
-            if pos.is_none() {
-                next.push(name.clone());
-            }
-            line = line.child(put(format!("mode-{name}"), if pos.is_some() { "⏻ 自動" } else { "手動" }, next, available, cx));
+            // 切り替えは 1 件だけを送る（並べ替えと違い、一覧全体を書き換えない）
+            let one = json!({ "container": name, "enabled": pos.is_none() });
+            line = line.child(
+                btn(format!("mode-{name}"), if pos.is_some() { "⏻ 自動" } else { "手動" }.to_string()).disabled(!available).on_click(
+                    cx.listener(move |app, _, _, cx| app.act("PUT", "/autostart/container", Some(one.clone()), "保存しました", cx)),
+                ),
+            );
             out = out.child(line);
         }
         if let Some(items) = data["last"]["items"].as_array() {
@@ -276,7 +278,7 @@ impl App {
         let ports = panel().flex().flex_col().gap_2().child(heading("ブラウザーで開かないポート")).child(muted(exclude)).child(
             div().flex().child(btn("exclude", "編集").on_click(cx.listener(move |_, _, w, cx| {
                 let spec = Spec::new("ブラウザーで開かないポート", "保存", |v| {
-                    if dialogs::parse_ranges(v.get("list")).is_none() {
+                    if parse_exclude(v.get("list")).is_err() {
                         return Err("80, 8000-8010 のように番号か範囲で入力してください".into());
                     }
                     request("PATCH", "/settings/user", json!({ "browser_exclude": v.get("list") }), "保存しました")

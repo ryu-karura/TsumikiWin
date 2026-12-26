@@ -2,7 +2,7 @@
 
 use super::form::{self, Request};
 use super::{badge, btn, dialogs, muted, panel, terminal, App, ACCENT, LINE, MUTED, NG, OK};
-use crate::client::{outcome_label, text};
+use crate::client::text;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::Input;
@@ -10,6 +10,8 @@ use gpui_kit::component::Disableable;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use serde_json::{json, Value};
+use tsumikiwin_shared::ports::{open_url, PublishedPort};
+use tsumikiwin_shared::reply::outcome_label;
 
 /// 表。`widths` は列の幅の比（px）。
 pub fn table(head: &[&str], widths: &[f32], rows: Vec<Vec<AnyElement>>) -> Div {
@@ -54,10 +56,6 @@ fn remove_button(id: String, message: String, method: &'static str, path: &'stat
     }))
 }
 
-pub fn container_name(r: &Value) -> String {
-    text(&r["summary"], "Names").split(',').next().unwrap_or("").trim().to_string()
-}
-
 impl App {
     pub(super) fn containers(&mut self, _: &mut Window, cx: &mut Context<Self>) -> Div {
         let q = self.search.read(cx).value().to_lowercase();
@@ -79,7 +77,7 @@ impl App {
             .iter()
             .map(|r| {
                 let s = &r["summary"];
-                let (id, name, running) = (text(s, "ID"), container_name(r), r["running"] == true);
+                let (id, name, running) = (text(s, "ID"), text(r, "name"), r["running"] == true);
                 let stat = stats.iter().find(|x| x["ID"].as_str() == Some(&id));
                 let stat = |k: &str| stat.map_or_else(|| "—".to_string(), |x| text(x, k));
                 let checked = self.selected.contains(&id);
@@ -95,12 +93,12 @@ impl App {
                     }));
                 let ports = text(s, "Ports");
                 let mut links = div().flex().flex_wrap().gap_1();
-                let published = dialogs::parse_ports(&ports);
+                let published: Vec<PublishedPort> = serde_json::from_value(r["published"].clone()).unwrap_or_default();
                 if published.is_empty() {
                     links = links.child(muted(ports));
                 }
                 for (i, p) in published.into_iter().enumerate() {
-                    match p.url(&exclude).filter(|_| running) {
+                    match open_url(&p, &exclude).filter(|_| running) {
                         Some(url) => {
                             links = links.child(
                                 div()
@@ -115,12 +113,9 @@ impl App {
                     }
                 }
                 let is_auto = auto.iter().any(|v| v.as_str() == Some(name.as_str()));
-                let mut list: Vec<Value> = auto.iter().filter(|v| v.as_str() != Some(name.as_str())).cloned().collect();
-                if !is_auto {
-                    list.push(json!(name));
-                }
+                let one_auto = json!({ "container": name, "enabled": !is_auto });
                 let mode = btn(format!("auto-{id}"), if is_auto { "⏻ 自動" } else { "手動" }).disabled(!available).on_click(cx.listener(
-                    move |app, _, _, cx| app.act("PUT", "/autostart", Some(json!({ "containers": list })), "起動方法を変更しました", cx),
+                    move |app, _, _, cx| app.act("PUT", "/autostart/container", Some(one_auto.clone()), "起動方法を変更しました", cx),
                 ));
                 let one = |key: &str, label: &str, action: &'static str, cx: &mut Context<Self>| {
                     let id = id.clone();
@@ -203,7 +198,7 @@ impl App {
             );
         div().flex().flex_col().gap_3().child(top).child(table(
             &["", "名前", "イメージ", "状態", "CPU", "メモリ", "PID", "ポート", "起動", ""],
-            &[30., 120., 140., 70., 60., 120., 40., 90., 70., 330.],
+            &[30., 120., 130., 70., 60., 120., 40., 80., 90., 320.],
             out,
         ))
     }
@@ -390,7 +385,7 @@ impl App {
             let last = if last.is_null() {
                 "まだありません".into()
             } else {
-                super::schedule_model::outcome_label(&text(last, "outcome")).to_string()
+                tsumikiwin_shared::schedule::outcome_label(&text(last, "outcome")).to_string()
             };
             let (edit, name) = (spec.clone(), text(&spec, "name"));
             let buttons = vec![

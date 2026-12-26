@@ -8846,9 +8846,20 @@ dependencies = [
  "tokio-tungstenite 0.27.0",
  "tracing",
  "tray-icon",
+ "tsumikiwin-shared",
  "tsumikiwin-svc",
  "windows 0.101.0",
  "winresource",
+]
+
+[[package]]
+name = "tsumikiwin-shared"
+version = "0.8.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "wslc-commands",
+ "wslc-model",
 ]
 
 [[package]]
@@ -8888,6 +8899,7 @@ dependencies = [
  "leptos",
  "serde",
  "serde_json",
+ "tsumikiwin-shared",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",

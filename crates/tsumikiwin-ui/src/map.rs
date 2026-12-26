@@ -6,21 +6,20 @@
 //! - 線の図の線は、描画の後に要素の位置を測って SVG で描く（`draw_wires`）
 
 mod blocks;
-mod layout;
-mod model;
 
 use crate::api::call;
 use crate::console::{load_flag, save_flag};
 use crate::pages::{confirm, every, notify, ExportDialog, LogsDialog, Notice, NoticeBar, RunDialog};
-use crate::ports::{port_link, BrowserPorts, Published};
-use crate::secrets::{secret_name, SECRET_DIR};
+use crate::ports::{port_link, BrowserPorts};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use model::Env;
-use model::*;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::time::Duration;
+use tsumikiwin_shared::map::Env;
+use tsumikiwin_shared::map::*;
+use tsumikiwin_shared::ports::PublishedPort;
+use tsumikiwin_shared::secrets::{secret_name, SECRET_DIR};
 use wasm_bindgen::JsCast;
 use web_sys::Element;
 
@@ -781,7 +780,7 @@ fn container_detail(cx: Ctx, d: &Data, c: &Ct) -> AnyView {
         .ports
         .iter()
         .map(|p| {
-            let link = port_link(Published::new(&p.host, &p.to), format!("{} → {}", p.host, p.to), c.running, cx.browser);
+            let link = port_link(PublishedPort::new(&p.host, &p.to), format!("{} → {}", p.host, p.to), c.running, cx.browser);
             view! { <div>{link}</div> }.into_any()
         })
         .collect();

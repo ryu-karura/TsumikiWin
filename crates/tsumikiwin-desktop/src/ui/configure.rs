@@ -1,10 +1,10 @@
 //! 接続図のコンテナの設定変更と通信の登録。変更点と行うことを確かめてから反映する。
 
 use super::form::{self, field, request, Field, Group, Kind, Request, Spec, Values};
-use super::map_model::{changes, configure_body, problems, steps, Ct, Data, Env, Link, Mount, Port};
 use super::{terminal, App};
 use gpui_kit::*;
 use serde_json::{json, Value};
+use tsumikiwin_shared::map::{changes, configure_body, problems, steps, Ct, Data, Env, Link, Mount, Port};
 
 const RESTARTS: [&str; 4] = ["no", "always", "on-failure", "unless-stopped"];
 

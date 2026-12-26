@@ -9,9 +9,10 @@ AI エージェント（Claude Code・GitHub Copilot など）向けの作業指
 仕様の全体像は `docs/SPEC.md`、画面のデザイン方針は `docs/DESIGN_FRONTEND.md`、保存先とログは `docs/STORAGE.md`、実機で確かめた wslc の挙動は `docs/FACTS.md`。
 
 ```text
-crates/wslc-model        wslc の JSON 出力の型
+crates/wslc-model        wslc の JSON 出力の型と解釈
 crates/wslc-commands     画面操作 → wslc 引数（AGENTS.md あり）
 crates/wslc-runner       wslc の実行・判定・wslc コマンドログ
+crates/tsumikiwin-shared Web UI と画面アプリで共有する型・計算・文言（wasm32 でもビルドする）
 crates/winauth           Windows 認証・トークン
 crates/tsumikiwin-api    REST / WebSocket（axum）
 crates/tsumikiwin-svc    サーバー本体・保存先・ログ・install（AGENTS.md あり）
@@ -43,6 +44,7 @@ cargo clippy -p tsumikiwin-ui --target wasm32-unknown-unknown
 
 - 言語：コメント・doc コメント・ユーザー向けメッセージ・ドキュメント・コミットメッセージは日本語。識別子は英語
 - 書式：`rustfmt.toml`（`max_width = 140`）。clippy の警告は残さない
+- wslc の出力の解釈はサーバー側（`wslc-model` / `tsumikiwin-api`）で行い、画面は API の値を使う。2 つの画面で使う処理は `tsumikiwin-shared` に置き、片方に書き写さない
 - エラーは `anyhow`（アプリ側）と `thiserror`（ライブラリ側）。ユーザーに見える文言は「何が・どうすればよいか」を書く
 - ログは `tracing`。`println!` / `eprintln!` はコマンドラインの出力（`install` の進捗など）に限る
 - 新しい依存は最小限に。追加したら `cargo deny check`（`deny.toml`）に通るライセンスか確かめる

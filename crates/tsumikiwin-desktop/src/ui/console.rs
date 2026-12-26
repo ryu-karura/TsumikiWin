@@ -1,12 +1,12 @@
 //! wslc コンソール。画面操作で実行した wslc コマンドを、実行ごとのタブと一覧で見せる。
 
-use super::console_model::{kind_label, screen_label, short_command};
 use super::{btn, App, CON, CON2, CONINK, CONMUTED};
 use crate::client::text;
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::Value;
+use tsumikiwin_shared::console::{kind_label, screen_label, short_command};
 
 /// 同時に開くタブと、保持する記録の上限。
 const MAX_TABS: usize = 12;

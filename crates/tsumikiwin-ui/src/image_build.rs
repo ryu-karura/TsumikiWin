@@ -1,11 +1,11 @@
 //! イメージのビルド（`POST /images/build`）の入力。シークレットの値は保存せず、ダイアログを閉じると消える。
 
 use crate::api::call;
-use crate::build_model::*;
 use crate::pages::{lines, Notice};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::{json, Value};
+use tsumikiwin_shared::build::*;
 
 /// シークレット 1 件の入力欄。
 #[derive(Clone, Copy)]

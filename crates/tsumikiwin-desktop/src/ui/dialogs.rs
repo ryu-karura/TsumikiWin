@@ -1,19 +1,17 @@
 //! 各操作のダイアログの中身と、画面の表示に使う変換。
 
-use super::build_model::{dockerfile_example, path_of, suspicious_args};
 use super::form::{self, field, request, Field, Form, Group, Kind, Request, Spec, Values};
-use super::schedule_model::{outcome_label, sample, step_label, when_label, OPS, WEEKDAYS};
-use super::template::parse_template;
 use super::{terminal, App};
 use crate::client::{text, Client};
 use gpui_kit::component::WindowExt;
 use gpui_kit::*;
 use serde_json::{json, Value};
 use std::sync::Arc;
-
-/// ブラウザーでは使えない、よく使われるポート（Web UI と同じ値）。
-pub const DEFAULT_EXCLUDE: &str = "20-23, 25, 53, 110, 139, 143, 389, 445, 465, 587, 636, 989, 990, 993, 995, \
-1433, 1521, 1883, 3306, 3389, 5432, 5672, 5900, 6379, 8883, 9092, 11211, 27017";
+use tsumikiwin_shared::build::{dockerfile_example, path_of, suspicious_args};
+use tsumikiwin_shared::ports::{parse_exclude, DEFAULT_EXCLUDE};
+use tsumikiwin_shared::runs::{same_image_first, split_env};
+use tsumikiwin_shared::schedule::{outcome_label, sample, step_label, when_label, OPS, WEEKDAYS};
+use tsumikiwin_shared::template::parse_template;
 
 fn opt(s: &str) -> Value {
     if s.is_empty() {
@@ -30,66 +28,13 @@ fn required<'a>(v: &'a Values, key: &str, label: &str) -> Result<&'a str, String
     }
 }
 
-/// `"80, 8000-8010"` → 範囲の一覧。解釈できない項目は `None`。
-pub fn parse_ranges(s: &str) -> Option<Vec<(u16, u16)>> {
-    s.split([',', '、', '\n', ' '])
-        .filter(|x| !x.trim().is_empty())
-        .map(|x| {
-            let (a, b) = x.trim().split_once('-').unwrap_or((x.trim(), x.trim()));
-            Some((a.parse().ok()?, b.parse().ok()?))
-        })
-        .collect()
-}
-
 /// `/settings/user` の除外リストの文字列。未保存なら既定値。
 pub fn exclude_text(settings: &Value) -> String {
     settings["browser_exclude"].as_str().unwrap_or(DEFAULT_EXCLUDE).to_string()
 }
 
 pub fn exclude_list(settings: &Value) -> Vec<(u16, u16)> {
-    parse_ranges(&exclude_text(settings)).unwrap_or_default()
-}
-
-/// 公開ポート 1 件。`host` は PC 側、`to` はコンテナ側。
-#[derive(Debug, PartialEq)]
-pub struct Published {
-    pub ip: String,
-    pub host: String,
-    pub to: String,
-}
-
-impl Published {
-    /// ブラウザーで開く URL。除外リストのポート、TCP 以外、範囲は `None`。
-    pub fn url(&self, exclude: &[(u16, u16)]) -> Option<String> {
-        let host = self.host.parse::<u16>().ok().filter(|p| *p > 0)?;
-        let to = self.to.parse::<u16>().ok()?;
-        if exclude.iter().any(|(a, b)| (*a..=*b).contains(&host) || (*a..=*b).contains(&to)) {
-            return None;
-        }
-        let scheme = if matches!(to, 443 | 8443) { "https" } else { "http" };
-        let ip = match self.ip.as_str() {
-            "" => "localhost".to_string(),
-            v6 if v6.contains(':') => format!("[{v6}]"),
-            v4 => v4.to_string(),
-        };
-        Some(format!("{scheme}://{ip}:{host}"))
-    }
-}
-
-/// `container list` の `Ports`（`0.0.0.0:8080->80/tcp, [::]:8080->80/tcp`、JSON の配列の文字列も可）。
-pub fn parse_ports(ports: &str) -> Vec<Published> {
-    let mut out = Vec::new();
-    for item in ports.trim().trim_start_matches("[\"").trim_end_matches("\"]").split(',') {
-        let Some((host, to)) = item.trim_matches(['"', ' ']).split_once("->") else { continue };
-        let (ip, host) = host.rsplit_once(':').unwrap_or(("", host));
-        let ip = ip.trim_matches(['[', ']']);
-        let ip = if matches!(ip, "0.0.0.0" | "::" | "127.0.0.1" | "::1") { "" } else { ip };
-        let p = Published { ip: ip.into(), host: host.into(), to: to.trim_end_matches("/tcp").into() };
-        if !out.contains(&p) {
-            out.push(p);
-        }
-    }
-    out
+    parse_exclude(&exclude_text(settings)).unwrap_or_default()
 }
 
 /// 詳細（JSON）を読み取り専用で見せる。
@@ -132,23 +77,6 @@ fn run_values(spec: &Value) -> Vec<(&'static str, String)> {
     out.extend(["masked", "history"].map(|k| (k, String::new())));
     out.extend(["gpus", "rm"].iter().map(|&k| (k, if spec[k] == true { "1".to_string() } else { String::new() })));
     out
-}
-
-/// 環境変数の行を、送る行と、指定から外す変数名に分ける。履歴に値を残していない変数が空のままなら外す
-/// （空の値でイメージの既定値を上書きしないため）。
-fn split_env(env: Vec<String>, masked: &[String]) -> (Vec<String>, Vec<String>) {
-    let mut unfilled = vec![];
-    let kept = env
-        .into_iter()
-        .filter(|line| match line.strip_suffix('=') {
-            Some(name) if masked.iter().any(|m| m == name) => {
-                unfilled.push(name.to_string());
-                false
-            }
-            _ => true,
-        })
-        .collect();
-    (kept, unfilled)
 }
 
 fn blank_env(v: &Values) -> Option<String> {
@@ -234,34 +162,13 @@ fn read_template(path: &std::path::Path) -> Result<Value, String> {
     parse_template(&std::fs::read_to_string(path).map_err(|e| e.to_string())?)
 }
 
-/// タグ・ダイジェストと、Docker Hub の省略できる部分を除いたイメージ名。
-fn image_repo(image: &str) -> &str {
-    let s = image.trim().split('@').next().unwrap_or("");
-    // 最後の `/` より前の `:` はレジストリのポート
-    let s = match s.rfind(':') {
-        Some(i) if !s[i..].contains('/') => &s[..i],
-        _ => s,
-    };
-    let s = s.strip_prefix("docker.io/").unwrap_or(s);
-    s.strip_prefix("library/").unwrap_or(s)
-}
-
-/// 同じイメージ（タグ違いを含む）の設定を先頭に寄せる。
-fn same_image_first(list: &Value, image: &str) -> Vec<Value> {
-    let mut list = list.as_array().cloned().unwrap_or_default();
-    if !image.is_empty() {
-        list.sort_by_key(|x| image_repo(x["spec"]["image"].as_str().unwrap_or("")) != image_repo(image));
-    }
-    list
-}
-
 /// コンテナの作成・実行。`image` が空でなければ最初から入れる。
 pub fn run(client: Arc<Client>, app: WeakEntity<App>, image: String, window: &mut Window, cx: &mut Context<App>) {
     cx.spawn_in(window, async move |_, cx| {
         let templates = client.call("GET", "/templates", None).await;
         let history = client.call("GET", "/run-history", None).await;
         let mut presets = vec![];
-        for h in same_image_first(&history.body, &image) {
+        for h in same_image_first(history.body.as_array().cloned().unwrap_or_default(), &image) {
             let mut values = run_values(&h["spec"]);
             let masked: Vec<&str> = h["masked"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
             for v in &mut values {
@@ -274,7 +181,7 @@ pub fn run(client: Arc<Client>, app: WeakEntity<App>, image: String, window: &mu
             let when = fmt_time(h["used_at"].as_i64().unwrap_or(0));
             presets.push((format!("{when} {} {}", text(&h["spec"], "image"), text(&h["spec"], "name")), values));
         }
-        for t in same_image_first(&templates.body, &image) {
+        for t in same_image_first(templates.body.as_array().cloned().unwrap_or_default(), &image) {
             let mut values = run_values(&t["spec"]);
             values.push(("template", text(&t, "name")));
             presets.push((format!("テンプレート: {}", text(&t, "name")), values));
@@ -716,7 +623,7 @@ pub fn schedule(app: WeakEntity<App>, current: Option<(i64, Value)>, window: &mu
         };
         let hint = format!(
             "コンテナ: {} ／ ボリューム: {}",
-            containers.body.as_array().into_iter().flatten().map(super::pages::container_name).collect::<Vec<_>>().join(", "),
+            containers.body.as_array().into_iter().flatten().map(|c| text(c, "name")).collect::<Vec<_>>().join(", "),
             names(&volumes.body, "Name")
         );
         let _ = cx.update(|window, cx| open_schedule(app, current, hint, window, cx));
@@ -787,7 +694,7 @@ pub fn close_all(window: &mut Window, cx: &mut gpui_kit::App) {
 #[cfg(test)]
 mod tests {
     // `super::*` だと GPUI の `test` マクロが入るため、要るものだけを取り込む
-    use super::{parse_ports, parse_ranges, split_env, step_values, DEFAULT_EXCLUDE};
+    use super::step_values;
     use serde_json::json;
 
     #[test]
@@ -797,23 +704,5 @@ mod tests {
         let values = step_values(&saved);
         assert_eq!(values.iter().find(|v| v.0 == "timeout").unwrap().1, "90");
         assert_eq!(values.iter().find(|v| v.0 == "keep").unwrap().1, "3");
-    }
-
-    #[test]
-    fn ports_and_exclude() {
-        let p = parse_ports("0.0.0.0:8080->80/tcp, [::]:8080->80/tcp");
-        assert_eq!(p.len(), 1);
-        assert_eq!(p[0].url(&[]), Some("http://localhost:8080".into()));
-        assert_eq!(p[0].url(&parse_ranges(DEFAULT_EXCLUDE).unwrap()), Some("http://localhost:8080".into()));
-        assert_eq!(p[0].url(&[(80, 80)]), None);
-        assert!(parse_ranges("a").is_none());
-    }
-
-    #[test]
-    fn unfilled_masked_env_is_dropped() {
-        let lines = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        let (kept, dropped) = split_env(lines(&["A=", "B=x", "C=", "D="]), &lines(&["A", "B", "D"]));
-        // 値を入れた B と、もともと空の C は残す
-        assert_eq!((kept, dropped), (lines(&["B=x", "C="]), lines(&["A", "D"])));
     }
 }

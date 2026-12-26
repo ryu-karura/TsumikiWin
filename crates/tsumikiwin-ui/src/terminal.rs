@@ -7,6 +7,7 @@ use leptos::ev;
 use leptos::html;
 use leptos::prelude::*;
 use serde_json::{json, Value};
+use tsumikiwin_shared::runs::exit_text;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 
@@ -87,18 +88,6 @@ impl Drop for Screen {
 
 fn size_json(term: &Xterm) -> Value {
     json!({ "cols": term.cols(), "rows": term.rows() })
-}
-
-/// 終了の表示。シェルが無いイメージでは起動直後に終わるため、別のシェルを案内する。
-fn exit_text(code: Option<u64>) -> String {
-    match code {
-        Some(0) => "終了しました".into(),
-        Some(c @ (126 | 127)) => {
-            format!("終了しました（終了コード {c}）。シェルが無いイメージの可能性があります。別のシェルを選んでください")
-        }
-        Some(c) => format!("終了しました（終了コード {c}）"),
-        None => "ターミナルを起動できませんでした".into(),
-    }
 }
 
 fn connect(id: &str, shell: &str, screen: StoredValue<Option<Screen>, LocalStorage>, state: RwSignal<State>) -> Option<Conn> {
@@ -265,18 +254,5 @@ pub(crate) fn TerminalDialog(id: String, name: String, on_close: impl Fn() + 'st
                 <button on:click=move |_| on_close()>"閉じる"</button>
             </div>
         </div></div>
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn exit_text_suggests_another_shell_only_when_missing() {
-        assert_eq!(exit_text(Some(0)), "終了しました");
-        assert_eq!(exit_text(Some(130)), "終了しました（終了コード 130）");
-        assert!(exit_text(Some(127)).contains("別のシェル"));
-        assert!(exit_text(None).contains("起動できません"));
     }
 }

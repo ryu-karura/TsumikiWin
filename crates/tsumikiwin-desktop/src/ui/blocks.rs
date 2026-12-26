@@ -1,75 +1,14 @@
 //! 接続図の積み木：机の上に並べた立体の積み木で描く。
 //!
-//! 場所と線の通り道は、Web UI の `map/layout.rs` をそのまま使う。板＝ネットワーク、積み木＝コンテナ（色と屋根＝イメージ）、
+//! 場所と線の通り道は、Web UI と同じ `tsumikiwin-shared` の `map` を使う。板＝ネットワーク、積み木＝コンテナ（色と屋根＝イメージ）、
 //! 丸太・フォルダ＝保存先、紫の線＝通信、木の線＝保存。図形は canvas に描き、文字の札はその上に重ねる。
-
-#[path = "../../../tsumikiwin-ui/src/map/layout.rs"]
-mod layout;
 
 use super::{App, MUTED, NG, OK, PANEL, WARN};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use layout::{groups, layout, Block, Scene, Shelf, ROUND, SIDE, TALL};
-use serde::Deserialize;
 use serde_json::Value;
-
-#[derive(Clone, Default, Deserialize)]
-pub struct Port {
-    host: String,
-    to: String,
-}
-#[derive(Clone, Default, Deserialize)]
-pub struct Mount {
-    pub src: String,
-    pub ro: bool,
-}
-#[derive(Clone, Default, Deserialize)]
-pub struct Link {
-    pub to: String,
-    #[serde(default, deserialize_with = "number")]
-    pub port: String,
-}
-#[derive(Clone, Default, Deserialize)]
-#[serde(default)]
-pub struct Ct {
-    pub name: String,
-    image: String,
-    running: bool,
-    pub nets: Vec<String>,
-    ports: Vec<Port>,
-    pub mounts: Vec<Mount>,
-    pub links: Vec<Link>,
-}
-#[derive(Clone, Default, Deserialize)]
-pub struct Item {
-    pub id: String,
-}
-/// `GET /api/map` のうち、図に使う項目。
-#[derive(Clone, Default, Deserialize)]
-#[serde(default)]
-pub struct Data {
-    pub containers: Vec<Ct>,
-    pub networks: Vec<Item>,
-}
-
-fn number<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
-    Ok(Value::deserialize(d)?.to_string())
-}
-
-impl Data {
-    fn get(&self, name: &str) -> Option<&Ct> {
-        self.containers.iter().find(|c| c.name == name)
-    }
-    /// 通信が届くか。`Ok` は経由するネットワーク、`Err` は届かない理由。
-    pub fn reach(&self, c: &Ct, l: &Link) -> Result<String, String> {
-        let t = self.get(&l.to).ok_or("相手のコンテナが無い")?;
-        let net = c.nets.iter().find(|n| t.nets.contains(n)).ok_or("同じネットワークにいない")?;
-        if !t.running {
-            return Err("相手が停止中".into());
-        }
-        Ok(net.clone())
-    }
-}
+use tsumikiwin_shared::map::*;
+use tsumikiwin_shared::map::{groups, layout, Block, Scene, Shelf, ROUND, SIDE, TALL};
 
 /// 1 単位の画面上の長さ（px、等倍）と、斜め 30 度の横方向の縮み。
 const S: f32 = 34.0;
@@ -94,8 +33,6 @@ const TRAYS: [(u32, u32, u32); 5] = [
     (0xd3e2a8, 0x7f9142, 0x3f4d12),
     (0xc3d4ea, 0x5d7ba3, 0x213f68),
 ];
-/// シークレットを入れるボリューム名の先頭（`wslc_commands::SECRET_VOLUME_PREFIX` と同じ）。
-const SECRET_PREFIX: &str = "tsw-secret-";
 const PURPLE: u32 = 0x7b61b8;
 const RAIL: u32 = 0x9b7a45;
 
@@ -192,18 +129,6 @@ fn store(v: &View, t: &Shelf) -> Vec<Shape> {
     inner.push(inner[0]);
     out.push(Shape::Line(inner, 1.5, WOOD.2));
     out
-}
-
-/// 長い名前と ID を短くする。
-fn short(id: &str) -> String {
-    if let Some(name) = id.strip_prefix(SECRET_PREFIX) {
-        return format!("シークレット {name}");
-    }
-    let hex = id.strip_prefix("sha256:").unwrap_or(id);
-    if hex.len() >= 40 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
-        return format!("{}…", &hex[..12]);
-    }
-    id.to_string()
 }
 
 /// `len` だけ終点から戻った位置（短い線では中央）。

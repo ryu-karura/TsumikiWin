@@ -2,11 +2,11 @@
 
 use crate::api::call;
 use crate::pages::{confirm, container_name, every, fmt_unix, notify, Notice, NoticeBar};
-use crate::schedule_model::*;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::{json, Value};
 use std::time::Duration;
+use tsumikiwin_shared::schedule::*;
 
 /// 編集中の手順 1 つ。入力の途中の値を、種類を切り替えても失わないように文字列で持つ。
 #[derive(Clone, Copy)]

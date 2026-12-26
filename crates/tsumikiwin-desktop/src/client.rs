@@ -9,6 +9,8 @@ use std::future::Future;
 use std::sync::{Arc, Mutex};
 use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message};
+use tsumikiwin_shared::reply;
+use tsumikiwin_shared::runs::exit_text;
 
 /// 応答。通信できなかったときは `status` が 0。
 #[derive(Debug, Clone)]
@@ -23,42 +25,12 @@ impl Reply {
     }
 
     pub fn ok(&self) -> bool {
-        (200..300).contains(&self.status) && self.body.get("ok").and_then(Value::as_bool).unwrap_or(true)
+        reply::is_ok(self.status, &self.body)
     }
 
-    /// 画面に出すメッセージ。エラー本文と stderr を優先する。
+    /// 画面に出すメッセージ。
     pub fn message(&self) -> String {
-        if let Some(e) = self.body.get("error").and_then(Value::as_str) {
-            return e.to_string();
-        }
-        let mut parts = vec![];
-        if let Some(o) = self.body.get("outcome").and_then(Value::as_str) {
-            parts.push(outcome_label(o).to_string());
-        }
-        for t in self.body["targets"].as_array().into_iter().flatten().filter(|t| t["ok"] == false) {
-            parts.push(format!("失敗: {} {}", text(t, "id"), text(t, "message")));
-        }
-        if let Some(s) = self.body["stderr"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
-            parts.push(s.to_string());
-        }
-        if parts.is_empty() {
-            format!("HTTP {}", self.status)
-        } else {
-            parts.join("\n")
-        }
-    }
-}
-
-pub fn outcome_label(o: &str) -> &str {
-    match o {
-        "success" => "成功",
-        "failure" => "失敗",
-        "partial_failure" => "一部失敗",
-        "cancelled" => "取消",
-        "timeout" => "タイムアウト",
-        "launch_error" => "wslc を起動できません",
-        "running" => "実行中",
-        other => other,
+        reply::message(self.status, &self.body)
     }
 }
 
@@ -249,7 +221,7 @@ impl Client {
                             if let Some(e) = v["error"].as_str() {
                                 let _ = out_tx.send(Err(e.to_string()));
                             } else if v.get("exit").is_some() {
-                                let _ = out_tx.send(Err(format!("終了しました（終了コード {}）", v["exit"])));
+                                let _ = out_tx.send(Err(exit_text(v["exit"].as_u64())));
                             }
                         }
                         Some(Ok(_)) => {}

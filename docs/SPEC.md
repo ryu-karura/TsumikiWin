@@ -92,7 +92,8 @@ WSL 標準のコンテナ CLI `wslc.exe` を画面で操作できるようにす
 
 | クレート | 役割 |
 |---|---|
-| `wslc-model` | wslc の JSON 出力（JSON Lines / inspect 配列）の型とパーサ |
+| `wslc-model` | wslc の JSON 出力（JSON Lines / inspect 配列）の型とパーサ。コンテナ名と公開ポートの解釈もここで行う |
+| `tsumikiwin-shared` | Web UI と画面アプリで共有する型・計算・文言（接続図の配置、テンプレート、スケジュールと結果の表示、ポートの URL など） |
 | `wslc-commands` | 画面操作 → wslc 引数（シェル文字列を作らない引数ビルダー、引数インジェクション検証、ログ用の伏せ字表示） |
 | `wslc-runner` | wslc 子プロセス実行。終了コード判定、一部失敗の突合、タイムアウト、ストリーム、対話端末（ConPTY）、wslc コマンドログ。Windows は `CreateProcessAsUserW` + Job Object |
 | `winauth` | `LogonUserW` 認証、許可グループ、UAC トークン選択、プロファイルのロード |

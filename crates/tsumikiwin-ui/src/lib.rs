@@ -1,18 +1,14 @@
 //! TsumikiWin Web UI（Leptos CSR、設計書 6 章）。
 
 mod api;
-mod build_model;
 mod charts;
 mod console;
-mod console_model;
 mod image_build;
 mod map;
 mod pages;
 mod ports;
 mod schedule;
-mod schedule_model;
 mod secrets;
-mod template;
 mod terminal;
 mod update;
 
