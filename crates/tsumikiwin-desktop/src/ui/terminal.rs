@@ -5,11 +5,13 @@ use crate::client::{Client, TermIn};
 use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::term::cell::Flags;
+use alacritty_terminal::term::color::Colors;
 use alacritty_terminal::term::{Config, Term, TermMode};
-use alacritty_terminal::vte::ansi::Processor;
+use alacritty_terminal::vte::ansi::{Color, CursorShape, Processor};
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::WindowExt;
 use gpui_kit::*;
+use std::ops::Range;
 use std::sync::Arc;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
@@ -218,23 +220,114 @@ impl Terminal {
         let _ = self.input.send(TermIn::Data(data.into_bytes()));
         cx.stop_propagation();
     }
+}
 
-    /// 画面の行。色は使わず、文字とカーソルだけを表示する。
-    fn screen(&self) -> Vec<String> {
-        let mut rows = vec![String::new(); ROWS as usize];
-        let content = self.term.renderable_content();
-        let cursor = content.cursor.point;
-        for c in content.display_iter {
-            let line = c.point.line.0 + content.display_offset as i32;
-            if c.flags.contains(Flags::WIDE_CHAR_SPACER) {
-                continue;
-            }
-            if let Some(row) = usize::try_from(line).ok().and_then(|l| rows.get_mut(l)) {
-                row.push(if c.point == cursor { '█' } else { c.c });
-            }
+/// 1 行の文字と、色などが既定と違う範囲。
+#[derive(Default)]
+struct Row {
+    text: String,
+    styles: Vec<(Range<usize>, Style)>,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+struct Style {
+    fg: Option<u32>,
+    bg: Option<u32>,
+    bold: bool,
+    underline: bool,
+    strike: bool,
+}
+
+impl From<Style> for HighlightStyle {
+    fn from(s: Style) -> Self {
+        HighlightStyle {
+            color: s.fg.map(|c| rgb(c).into()),
+            background_color: s.bg.map(|c| rgb(c).into()),
+            font_weight: s.bold.then_some(FontWeight::BOLD),
+            underline: s.underline.then(|| UnderlineStyle { thickness: px(1.), ..Default::default() }),
+            strikethrough: s.strike.then(|| StrikethroughStyle { thickness: px(1.), ..Default::default() }),
+            ..Default::default()
         }
-        rows
     }
+}
+
+/// 基本の 16 色（暗い背景で読める値）。
+const PALETTE: [u32; 16] = [
+    0x3b4a63, 0xe06c75, 0x8ccf7e, 0xe5c07b, 0x6ca8f0, 0xc792ea, 0x56c8d8, 0xc8d3e6, 0x6b7d99, 0xff8a93, 0xaee89f, 0xffd98e, 0x8fc1ff,
+    0xddb0ff, 0x7fe3f0, 0xffffff,
+];
+
+/// 256 色の番号を RGB にする。
+fn indexed(i: u8) -> u32 {
+    match i {
+        0..=15 => PALETTE[usize::from(i)],
+        16..=231 => {
+            let n = u32::from(i) - 16;
+            let level = |v: u32| if v == 0 { 0 } else { 55 + v * 40 };
+            level(n / 36) << 16 | level(n / 6 % 6) << 8 | level(n % 6)
+        }
+        _ => (8 + (u32::from(i) - 232) * 10) * 0x01_01_01,
+    }
+}
+
+/// セルの色を RGB にする。端末の既定の色なら `None`。コンテナが色の定義を変えていれば、それを使う。
+fn resolve(color: Color, colors: &Colors) -> Option<u32> {
+    let custom = |i: usize| colors[i].map(|c| u32::from(c.r) << 16 | u32::from(c.g) << 8 | u32::from(c.b));
+    match color {
+        Color::Spec(c) => Some(u32::from(c.r) << 16 | u32::from(c.g) << 8 | u32::from(c.b)),
+        Color::Indexed(i) => custom(usize::from(i)).or_else(|| Some(indexed(i))),
+        Color::Named(n) => {
+            let i = n as usize;
+            custom(i).or_else(|| PALETTE.get(i).copied())
+        }
+    }
+}
+
+/// 各色の明るさを 2/3 にする。
+fn dim(c: u32) -> u32 {
+    let part = |shift: u32| ((c >> shift & 0xff) * 2 / 3) << shift;
+    part(16) | part(8) | part(0)
+}
+
+/// 端末の画面を、行ごとの文字と色にする。
+fn screen<T: EventListener>(term: &Term<T>) -> Vec<Row> {
+    let mut rows: Vec<Row> = (0..ROWS).map(|_| Row::default()).collect();
+    let content = term.renderable_content();
+    let cursor = (content.cursor.shape != CursorShape::Hidden).then_some(content.cursor.point);
+    for c in content.display_iter {
+        let line = c.point.line.0 + content.display_offset as i32;
+        if c.flags.contains(Flags::WIDE_CHAR_SPACER) {
+            continue;
+        }
+        let Some(row) = usize::try_from(line).ok().and_then(|l| rows.get_mut(l)) else { continue };
+        let mut fg = resolve(c.fg, content.colors);
+        let mut bg = resolve(c.bg, content.colors);
+        if c.flags.contains(Flags::DIM) {
+            fg = Some(dim(fg.unwrap_or(CONINK)));
+        }
+        // 反転とカーソルは、前景と背景を入れ替えて表す
+        if c.flags.contains(Flags::INVERSE) != (cursor == Some(c.point)) {
+            (fg, bg) = (Some(bg.unwrap_or(CON)), Some(fg.unwrap_or(CONINK)));
+        }
+        let style = Style {
+            fg,
+            bg,
+            bold: c.flags.contains(Flags::BOLD),
+            underline: c.flags.intersects(Flags::ALL_UNDERLINES),
+            strike: c.flags.contains(Flags::STRIKEOUT),
+        };
+        let start = row.text.len();
+        // タブの位置は空白にする
+        row.text.push(if c.flags.contains(Flags::HIDDEN) || c.c == '\t' { ' ' } else { c.c });
+        if style == Style::default() {
+            continue;
+        }
+        match row.styles.last_mut() {
+            Some((range, last)) if range.end == start && *last == style => range.end = row.text.len(),
+            _ => row.styles.push((start..row.text.len(), style)),
+        }
+    }
+    rows
 }
 
 impl Render for Terminal {
@@ -259,7 +352,10 @@ impl Render for Terminal {
             .text_color(rgb(CONINK))
             .font_family("Consolas")
             .text_size(px(12.))
-            .children(self.screen().into_iter().map(|r| div().h(px(16.)).whitespace_nowrap().child(r)));
+            .children(screen(&self.term).into_iter().map(|r| {
+                let styles = r.styles.into_iter().map(|(range, style)| (range, HighlightStyle::from(style)));
+                div().h(px(16.)).whitespace_nowrap().child(StyledText::new(r.text).with_highlights(styles))
+            }));
         div()
             .flex()
             .flex_col()
@@ -296,4 +392,31 @@ pub fn open_terminal(client: Arc<Client>, id: &str, name: &str, window: &mut Win
     // Esc はコンテナに送るので、ダイアログは閉じない
     window.open_dialog(cx, move |d, _, _| d.title(title.clone()).w(px(860.)).keyboard(false).child(view.clone()));
     window.focus(&focus, cx);
+}
+
+#[cfg(test)]
+mod tests {
+    // `gpui_kit` の `test` マクロと重ならないように、使うものだけを読み込む
+    use super::{indexed, screen, Reply, Size, Style, CON, CONINK, PALETTE};
+    use alacritty_terminal::term::{Config, Term};
+    use alacritty_terminal::vte::ansi::Processor;
+
+    #[test]
+    fn colors_of_escape_sequences() {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut term = Term::new(Config::default(), &Size, Reply(tx));
+        let mut parser: Processor = Processor::new();
+        parser.advance(&mut term, b"a\x1b[31;1mbc\x1b[0m\x1b[7md\x1b[0m\x1b[38;2;1;2;3;48;5;21me\x1b[0m");
+        let row = &screen(&term)[0];
+        assert!(row.text.starts_with("abcde"));
+        let style = |at: usize| row.styles.iter().find(|(r, _)| r.contains(&at)).map(|(_, s)| *s);
+        assert_eq!(style(0), None);
+        assert_eq!(style(1), Some(Style { fg: Some(PALETTE[1]), bold: true, ..Default::default() }));
+        assert_eq!(style(2), style(1));
+        assert_eq!(style(3), Some(Style { fg: Some(CON), bg: Some(CONINK), ..Default::default() }));
+        assert_eq!(style(4), Some(Style { fg: Some(0x010203), bg: Some(0x0000ff), ..Default::default() }));
+        // 文字の次の位置はカーソル
+        assert_eq!(style(5), Some(Style { fg: Some(CON), bg: Some(CONINK), ..Default::default() }));
+        assert_eq!((indexed(232), indexed(255)), (0x080808, 0xeeeeee));
+    }
 }
