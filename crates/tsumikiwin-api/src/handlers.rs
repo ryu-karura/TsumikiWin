@@ -901,15 +901,11 @@ pub async fn autostart_set_one(State(state): St, Authed(s): Authed, Json(b): Jso
     require_normal(&s)?;
     let name = b.container.trim().to_string();
     c::container_action(ContainerAction::Start, std::slice::from_ref(&name), false, false, 0)?;
-    let mut names = state.store.autostart(&s.user.sid);
-    names.retain(|n| *n != name);
-    if b.enabled {
-        names.push(name.clone());
-    }
-    if names.len() > 500 {
-        return Err(ApiError::bad("自動起動に指定できるコンテナは 500 件までです"));
-    }
-    state.store.set_autostart(&s.user.sid, &names).map_err(internal)?;
+    let names = state
+        .store
+        .set_autostart_one(&s.user.sid, &name, b.enabled, 500)
+        .map_err(internal)?
+        .ok_or_else(|| ApiError::bad("自動起動に指定できるコンテナは 500 件までです"))?;
     audit(&state, &s, "autostart set", &format!("{name} {}", b.enabled), "success");
     Ok(Json(json!({ "ok": true, "containers": names })).into_response())
 }

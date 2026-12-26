@@ -153,6 +153,30 @@ impl Store {
         tx.commit()
     }
 
+    /// 自動起動の 1 件を追加（末尾に置く）か削除する。読み取りと書き込みを同じロックで行い、同時の切り替えを失わない。
+    /// 追加すると `max` 件を超える場合は、何も変えずに `None`。
+    pub fn set_autostart_one(&self, sid: &str, name: &str, enabled: bool, max: usize) -> rusqlite::Result<Option<Vec<String>>> {
+        let mut c = self.db.lock().unwrap();
+        let tx = c.transaction()?;
+        tx.execute("DELETE FROM container_autostart WHERE sid = ?1 AND name = ?2", params![sid, name])?;
+        if enabled {
+            tx.execute(
+                "INSERT INTO container_autostart (sid, name, position) \
+                 SELECT ?1, ?2, COALESCE(MAX(position) + 1, 0) FROM container_autostart WHERE sid = ?1",
+                params![sid, name],
+            )?;
+        }
+        let names = tx
+            .prepare("SELECT name FROM container_autostart WHERE sid = ?1 ORDER BY position, name")?
+            .query_map(params![sid], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<String>>>()?;
+        if enabled && names.len() > max {
+            return Ok(None);
+        }
+        tx.commit()?;
+        Ok(Some(names))
+    }
+
     /// 接続図に利用者が登録した通信（コンテナ名 → 接続先）。`owner` はユーザーと権限（管理者モードは別のコンテナのため）。
     pub fn links(&self, owner: &str) -> HashMap<String, Vec<Link>> {
         let c = self.db.lock().unwrap();
@@ -427,6 +451,20 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn autostart_switches_do_not_overwrite_each_other() {
+        let store = std::sync::Arc::new(Store::memory().unwrap());
+        std::thread::scope(|t| {
+            for i in 0..16 {
+                let store = store.clone();
+                t.spawn(move || store.set_autostart_one("sid", &format!("c{i}"), true, 500).unwrap());
+            }
+        });
+        assert_eq!(store.autostart("sid").len(), 16);
+        assert_eq!(store.set_autostart_one("sid", "extra", true, 16).unwrap(), None);
+        assert_eq!(store.set_autostart_one("sid", "c0", false, 16).unwrap().unwrap().len(), 15);
+    }
 
     #[test]
     fn settings_roundtrip_per_user() {
