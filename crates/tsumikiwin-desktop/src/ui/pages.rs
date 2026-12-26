@@ -453,7 +453,7 @@ impl App {
                         .disabled(!on)
                         .on_click(cx.listener(move |app, _, _, cx| app.act("DELETE", format!("/jobs/{stop}"), None, "取り消しました", cx))),
                 ];
-                vec![cell(text(j, "kind")), cell(text(j, "title")), cell(text(j, "state")), actions(buttons)]
+                vec![cell(text(j, "kind")), cell(text(j, "title")), cell(outcome_label(&text(j, "state"))), actions(buttons)]
             })
             .collect();
         let history: Vec<Vec<AnyElement>> = data["history"]

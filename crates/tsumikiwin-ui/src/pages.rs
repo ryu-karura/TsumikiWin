@@ -987,7 +987,7 @@ pub fn Jobs() -> impl IntoView {
                     let id = j["id"].as_str().unwrap_or("").to_string();
                     let running = j["state"] == "running";
                     view! { <tr><td>{j["kind"].as_str().unwrap_or("").to_string()}</td><td>{j["title"].as_str().unwrap_or("").to_string()}</td>
-                        <td><span class="badge" class:run=running>{j["state"].as_str().unwrap_or("").to_string()}</span></td>
+                        <td><span class="badge" class:run=running>{crate::api::outcome_label(j["state"].as_str().unwrap_or(""))}</span></td>
                         <td class="act"><Show when=move || running><button on:click={let id = id.clone(); move |_| { let id = id.clone(); spawn_local(async move { let _ = call("DELETE", &format!("/jobs/{id}"), None).await; bump.update(|b| *b += 1); }) }}>"取消"</button></Show></td></tr> }
                 }
             </For>
