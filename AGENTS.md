@@ -16,7 +16,7 @@ crates/winauth           Windows 認証・トークン
 crates/tsumikiwin-api    REST / WebSocket（axum）
 crates/tsumikiwin-svc    サーバー本体・保存先・ログ・install（AGENTS.md あり）
 crates/tsumikiwin-ui     Web UI（Leptos / wasm32）（AGENTS.md あり）
-crates/tsumikiwin-desktop 画面アプリ tsumikiwin.exe（Tauri 2）
+crates/tsumikiwin-desktop 画面アプリ tsumikiwin.exe（GPUI）
 CHANGELOG.md             変更履歴（アプリに埋め込み、リリースの説明にも使う）
 templates/               コンテナのテンプレート（JSON。配布物に入れない）
 design/                  モックアップとスクリーンショット
@@ -34,7 +34,7 @@ cargo test  --workspace --exclude tsumikiwin-ui --exclude tsumikiwin-desktop --f
 cargo clippy -p tsumikiwin-ui --target wasm32-unknown-unknown
 ```
 
-- Linux で `tsumikiwin-desktop` はビルドできない（Tauri が GTK を要求する）。Windows 固有のコード（`#[cfg(windows)]`）と desktop は GitHub Actions の Windows ジョブで確認する
+- `tsumikiwin-desktop` は Linux でもビルド・テストできる（`libxkbcommon-x11-dev` などが要る）。`Xvfb` と `fake-wslc` で画面を確かめる。Windows 固有のコード（`#[cfg(windows)]`）は `cargo clippy -p tsumikiwin-desktop --target x86_64-pc-windows-gnu`（mingw-w64 が要る）で型を確かめ、動作は Windows で確認する
 - GitHub Actions の CI（`ci.yml`）・配布物ビルド（`build-binaries.yml`）・脆弱性検査（`advisories.yml`）は手動実行だけ。自動では動かない
 - `wslc` は Linux に無い。テストは偽物 `fake-wslc`（`crates/wslc-runner/src/bin/fake-wslc.rs`）を使う
 - `--dev-auth` は任意の `dev` パスワードを通す開発専用。Windows 本番ビルドでは使えない

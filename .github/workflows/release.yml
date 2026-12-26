@@ -46,7 +46,7 @@ jobs:
           }
       - uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: "1.97"
+          toolchain: "1.100"
           targets: x86_64-pc-windows-msvc,wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@v2
@@ -56,7 +56,7 @@ jobs:
         run: trunk build --release
         working-directory: crates/tsumikiwin-ui
       - name: EXE をビルド（画面アプリ tsumikiwin.exe とサービス tsumikiwin-svc.exe）
-        run: cargo build --release --locked --target x86_64-pc-windows-msvc -p tsumikiwin-svc -p tsumikiwin-desktop --features tsumikiwin-desktop/custom-protocol
+        run: cargo build --release --locked --target x86_64-pc-windows-msvc -p tsumikiwin-svc -p tsumikiwin-desktop
       - name: 第三者ライセンス表記を生成
         run: cargo about generate about.hbs -o THIRD-PARTY-NOTICES.html
       - name: ZIP にまとめる
