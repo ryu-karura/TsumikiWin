@@ -117,10 +117,9 @@ impl MetricsStore {
     }
 }
 
-/// 履歴のキー（ユーザーと権限ごとに別の wslc セッションなので分ける）。
+/// 履歴のキー（ユーザー・権限・接続先と使うコマンドごとに、コンテナの一覧が別なので分ける）。
 pub fn key_of(s: &Session) -> String {
-    let remote = s.remote.as_ref().map(|r| format!("|ssh:{}", r.label)).unwrap_or_default();
-    format!("{}|{}{remote}", s.user.account.to_lowercase(), s.user.elevated)
+    format!("{}|{}", s.scope(), s.user.elevated)
 }
 
 fn now() -> u64 {

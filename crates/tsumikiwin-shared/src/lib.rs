@@ -5,6 +5,7 @@
 
 pub mod build;
 pub mod console;
+pub mod images;
 pub mod map;
 pub mod ports;
 pub mod remote;

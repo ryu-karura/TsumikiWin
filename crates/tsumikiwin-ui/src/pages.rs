@@ -87,7 +87,7 @@ pub fn Home(healthy: RwSignal<Option<bool>>, version: RwSignal<String>, session:
     let metrics = use_metrics();
     let running = move || containers.get().iter().filter(|r| r["running"] == true).count();
     let total = move || containers.get().len();
-    let unused = move || images.get().iter().filter(|r| r["in_use"] == false).count();
+    let unused = move || tsumikiwin_shared::images::unused_note(&images.get());
 
     let ts = move || metrics.get().iter().map(|s| s["t"].as_u64().unwrap_or(0)).collect::<Vec<_>>();
     // 名前ごとの系列を作る共通処理
@@ -117,7 +117,7 @@ pub fn Home(healthy: RwSignal<Option<bool>>, version: RwSignal<String>, session:
         <div class="stats">
             <div class="stat"><div class="label">"実行中コンテナ"</div><strong>{running}</strong><div class="delta ok">{move || format!("全 {} 件中", total())}</div></div>
             <div class="stat"><div class="label">"停止中"</div><strong>{move || total() - running()}</strong><div class="delta">"コンテナ"</div></div>
-            <div class="stat"><div class="label">"イメージ"</div><strong>{move || images.get().len()}</strong><div class="delta warn">{move || format!("未使用 {} 件", unused())}</div></div>
+            <div class="stat"><div class="label">"イメージ"</div><strong>{move || images.get().len()}</strong><div class="delta warn">{unused}</div></div>
             <div class="stat"><div class="label">"ボリューム"</div><strong>{move || volumes.get().len()}</strong><div class="delta">"一覧"</div></div>
         </div>
         <div class="grid2">
@@ -855,7 +855,7 @@ pub fn Images() -> impl IntoView {
                 <For each=move || rows.get() key=|r| r["summary"]["ID"].as_str().unwrap_or("").to_string() + r["reference"].as_str().unwrap_or("") let(r)>
                     {
                         let reference = r["reference"].as_str().unwrap_or("").to_string();
-                        let state = if r["dangling"] == true { "dangling" } else if r["in_use"] == true { "使用中" } else { "未使用" };
+                        let state = tsumikiwin_shared::images::state_label(&r);
                         let (rf, rf2, rf3) = (reference.clone(), reference.clone(), reference.clone());
                         let dangling = r["dangling"] == true;
                         view! { <tr>

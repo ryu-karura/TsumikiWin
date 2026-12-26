@@ -206,7 +206,7 @@ podman だけの違い（docker と比べて）：
 | 違い | wslc | docker | 対応 |
 |---|---|---|---|
 | `container stats` の `PIDs` | 数値 | 文字列 | どちらも文字列として読む |
-| `image list` の `Containers` | 数 | 版によって `N/A` | 数でなければ「使用中か不明」にする |
+| `image list` の `Containers` | 数 | 版によって `N/A` | 数でなければ使用中か分からないため、イメージ画面の状態は「不明」、ホームは未使用と別に「不明」の件数を出す |
 | `volume list` の `Driver` | `guest` | `local` など | そのまま表示 |
 | `version` | `Client` だけ | `Client` と `Server` | docker では `Server` があることを、接続できる条件にする。podman は `Client` だけのため、`system info` で確かめる |
 | `inspect` | 1 行の配列 | 字下げつきの配列 | どちらも全体を JSON として読む |

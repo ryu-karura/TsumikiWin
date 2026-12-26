@@ -51,7 +51,6 @@ impl App {
         let containers = self.rows("/containers?all=true");
         let images = self.rows("/images");
         let running = containers.iter().filter(|r| r["running"] == true).count();
-        let unused = images.iter().filter(|r| r["in_use"] == false).count();
         let stat = |label: &str, value: usize, note: String, color: u32| {
             panel()
                 .flex_1()
@@ -64,7 +63,7 @@ impl App {
             .gap_3()
             .child(stat("実行中コンテナ", running, format!("全 {} 件中", containers.len()), OK))
             .child(stat("停止中", containers.len() - running, "コンテナ".into(), ACCENT))
-            .child(stat("イメージ", images.len(), format!("未使用 {unused} 件"), WARN))
+            .child(stat("イメージ", images.len(), tsumikiwin_shared::images::unused_note(images), WARN))
             .child(stat("ボリューム", self.rows("/volumes").len(), "一覧".into(), ACCENT));
 
         let samples = self.value("/metrics")["samples"].as_array().cloned().unwrap_or_default();

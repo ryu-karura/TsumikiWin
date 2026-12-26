@@ -204,3 +204,20 @@ async fn failures_are_explained_and_keep_this_pc() {
     }
     assert_eq!(c.call("GET", "/auth/me", Value::Null).await.1["user"]["remote"], Value::Null);
 }
+
+/// 同じホストでも、docker と podman の使用量を同じグラフに混ぜない。
+#[tokio::test]
+async fn metrics_are_kept_apart_by_engine() {
+    let mut c = Client::login(app(true)).await;
+    for engine in ["docker", "podman"] {
+        let body = json!({ "name": engine, "host": "both", "user": "me", "engine": engine });
+        assert_eq!(c.call("PUT", "/remotes", body).await.0, StatusCode::OK);
+        let started = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        assert_eq!(c.connect(engine, json!({})).await.0, StatusCode::OK);
+        // 収集は接続の直後に 1 回、次は 10 秒後。先に使ったほうの測定値が見えてはいけない
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        let (_, v) = c.call("GET", "/metrics", Value::Null).await;
+        let times: Vec<u64> = v["samples"].as_array().unwrap().iter().map(|s| s["t"].as_u64().unwrap()).collect();
+        assert!(times.len() == 1 && times[0] >= started, "{engine}: {started} {times:?}");
+    }
+}

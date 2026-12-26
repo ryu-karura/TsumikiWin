@@ -213,13 +213,7 @@ impl App {
                 let s = &r["summary"];
                 let reference = text(r, "reference");
                 let dangling = r["dangling"] == true;
-                let state = if dangling {
-                    "dangling"
-                } else if r["in_use"] == true {
-                    "使用中"
-                } else {
-                    "未使用"
-                };
+                let state = tsumikiwin_shared::images::state_label(r);
                 let (a, b, c, d) = (reference.clone(), reference.clone(), reference.clone(), reference.clone());
                 let buttons = vec![
                     btn(format!("create-{reference}"), "コンテナ作成")
