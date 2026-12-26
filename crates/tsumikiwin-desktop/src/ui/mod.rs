@@ -4,17 +4,28 @@
 //! - 入力のダイアログは `form`、コンテナなどの一覧は `pages`、各ダイアログの中身は `dialogs`
 
 mod blocks;
+#[path = "../../../tsumikiwin-ui/src/build_model.rs"]
+mod build_model;
+mod configure;
+mod console;
+#[path = "../../../tsumikiwin-ui/src/console_model.rs"]
+mod console_model;
 mod dialogs;
 mod form;
 mod home;
 mod map;
+mod map_model;
 mod pages;
+#[path = "../../../tsumikiwin-ui/src/schedule_model.rs"]
+mod schedule_model;
 mod settings;
+#[path = "../../../tsumikiwin-ui/src/template.rs"]
+mod template;
 mod terminal;
 
 pub use dialogs::close_all as close_dialogs;
 
-use crate::client::{outcome_label, text, Client, Reply};
+use crate::client::{text, Client, Reply};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{Disableable, Sizable, Theme, ThemeMode};
@@ -140,10 +151,7 @@ pub struct App {
     map_lines: bool,
     map_tab: usize,
     map_zoom: f32,
-    console_open: bool,
-    console: Vec<Value>,
-    console_seq: u64,
-    console_pick: Option<u64>,
+    console: console::Console,
     healthy: Option<bool>,
     version: String,
     _subs: Vec<Subscription>,
@@ -208,10 +216,7 @@ impl App {
             map_lines: false,
             map_tab: 0,
             map_zoom: 0.8,
-            console_open: false,
-            console: vec![],
-            console_seq: 0,
-            console_pick: None,
+            console: console::Console::default(),
             healthy: None,
             version: String::new(),
             _subs: subs,
@@ -260,8 +265,7 @@ impl App {
         self.errors.clear();
         self.notice = None;
         self.selected.clear();
-        self.console.clear();
-        self.console_seq = 0;
+        self.console.reset();
         self.healthy = None;
         self.login.options = Value::Null;
         self.login.busy = false;
@@ -309,7 +313,7 @@ impl App {
         if tick.is_multiple_of(if fast { 3 } else { 10 }) {
             self.refresh(cx);
         }
-        if self.console_open {
+        if self.console.open {
             self.poll_console(cx);
         }
         if tick.is_multiple_of(30) {
@@ -407,28 +411,6 @@ impl App {
         cx.spawn(async move |this, cx| {
             client.call("POST", "/auth/logout", None).await;
             let _ = this.update(cx, |app, cx| app.connect(app.client.clone(), cx));
-        })
-        .detach();
-    }
-
-    fn poll_console(&mut self, cx: &mut Context<Self>) {
-        let client = self.client.clone();
-        let after = self.console_seq;
-        cx.spawn(async move |this, cx| {
-            let r = client.call("GET", &format!("/console?after={after}"), None).await;
-            let _ = this.update(cx, |app, cx| {
-                let Some(list) = r.body["entries"].as_array().filter(|l| !l.is_empty()) else { return };
-                for e in list {
-                    app.console_seq = app.console_seq.max(e["seq"].as_u64().unwrap_or(0));
-                    match app.console.iter_mut().find(|x| x["id"] == e["id"]) {
-                        Some(x) => *x = e.clone(),
-                        None => app.console.push(e.clone()),
-                    }
-                }
-                let extra = app.console.len().saturating_sub(50);
-                app.console.drain(..extra);
-                cx.notify();
-            });
         })
         .detach();
     }
@@ -548,56 +530,14 @@ impl App {
             .child(div().size(px(8.)).rounded_full().bg(rgb(lamp)))
             .child(muted(state))
             .when(update, |d| d.child(btn("update-chip", "更新あり").on_click(cx.listener(|app, _, _, cx| app.go(Page::Settings, cx)))))
-            .child(btn("console-toggle", if self.console_open { "コンソールを隠す" } else { "コンソール" }).on_click(cx.listener(
+            .child(btn("console-toggle", if self.console.open { "コンソールを隠す" } else { "コンソール" }).on_click(cx.listener(
                 |app, _, _, cx| {
-                    app.console_open = !app.console_open;
+                    app.console.open = !app.console.open;
                     app.poll_console(cx);
                     cx.notify();
                 },
             )))
             .child(btn("logout", "ログアウト").ghost().on_click(cx.listener(|app, _, _, cx| app.logout(cx))))
-    }
-
-    fn console_view(&mut self, cx: &mut Context<Self>) -> Div {
-        let shown = self.console_pick.or_else(|| self.console.last().and_then(|e| e["id"].as_u64()));
-        let mut tabs = div().id("con-tabs").flex().gap_1().overflow_x_scroll().p_1();
-        for e in self.console.iter().rev().take(12) {
-            let id = e["id"].as_u64().unwrap_or(0);
-            let ng = !matches!(e["outcome"].as_str(), Some("success" | "running" | "stream_start"));
-            tabs = tabs.child(
-                div()
-                    .id(("con", id as usize))
-                    .flex_shrink_0()
-                    .max_w(px(220.))
-                    .truncate()
-                    .px_2()
-                    .py_1()
-                    .rounded(px(6.))
-                    .cursor_pointer()
-                    .text_size(px(11.))
-                    .when(Some(id) == shown, |d| d.bg(rgb(CON2)))
-                    .when(ng, |d| d.text_color(rgb(0xff9aa2)))
-                    .child(text(e, "command"))
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        app.console_pick = Some(id);
-                        cx.notify();
-                    })),
-            );
-        }
-        let body = self.console.iter().find(|e| e["id"].as_u64() == shown);
-        let out = body.map_or_else(
-            || "まだ実行したコマンドはありません".to_string(),
-            |e| format!("> {}\n[{} / {} ms]\n{}", text(e, "command"), outcome_label(&text(e, "outcome")), e["ms"], text(e, "output")),
-        );
-        div()
-            .h(px(220.))
-            .flex_shrink_0()
-            .flex()
-            .flex_col()
-            .bg(rgb(CON))
-            .text_color(rgb(CONINK))
-            .child(tabs)
-            .child(div().id("con-body").flex_1().overflow_y_scroll().px_3().text_size(px(12.)).font_family("Consolas").child(out))
     }
 
     fn main_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -639,7 +579,7 @@ impl App {
         let footer = format!("wslc {} / セッション {}", self.version, self.user.as_ref().map_or("", |u| &u.session));
         body = body.child(page).child(muted(footer));
         let mut col = div().flex_1().min_w_0().h_full().flex().flex_col().child(self.topbar(cx)).child(body);
-        if self.console_open {
+        if self.console.open {
             col = col.child(self.console_view(cx));
         }
         div().size_full().flex().bg(rgb(BG)).child(self.sidebar(cx)).child(col).into_any_element()

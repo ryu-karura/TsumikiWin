@@ -459,11 +459,23 @@ impl App {
         }
 
         let stage = div().relative().w(px(v.w)).h(px(v.h)).child(paint(shapes)).children(tags);
+        // 積み木の色と形（0: 箱、1: 三角屋根、2: 円柱）の見本
+        let mut legend = div().flex().flex_wrap().gap_3().child(label("色と形の見本", MUTED, 11.));
+        for image in &images {
+            let (paint, roof) = look(image);
+            let shape = ["箱", "切妻屋根", "とがり屋根"][roof];
+            legend = legend.child(div().flex().items_center().gap_1().child(div().size(px(10.)).bg(rgb(paint.0))).child(label(
+                format!("{}（{shape}）", short(image)),
+                super::INK,
+                11.,
+            )));
+        }
         div()
             .flex()
             .flex_col()
             .gap_2()
             .child(bar)
             .child(div().id("map-scroll").overflow_x_scroll().bg(rgb(0xf7ecd8)).rounded(px(10.)).child(stage))
+            .child(legend)
     }
 }

@@ -1,6 +1,9 @@
 //! 各操作のダイアログの中身と、画面の表示に使う変換。
 
-use super::form::{self, field, request, Kind, Request, Spec, Values};
+use super::build_model::{dockerfile_example, path_of, suspicious_args};
+use super::form::{self, field, request, Field, Form, Group, Kind, Request, Spec, Values};
+use super::schedule_model::{outcome_label, sample, step_label, when_label, OPS, WEEKDAYS};
+use super::template::parse_template;
 use super::{terminal, App};
 use crate::client::{text, Client};
 use gpui_kit::component::WindowExt;
@@ -126,7 +129,7 @@ fn run_values(spec: &Value) -> Vec<(&'static str, String)> {
     let list = |k: &str| spec[k].as_array().map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("\n")).unwrap_or_default();
     let mut out: Vec<(&'static str, String)> = ["image", "name", "cpus", "memory", "restart"].iter().map(|&k| (k, text(spec, k))).collect();
     out.extend(["ports", "volumes", "env", "command"].iter().map(|&k| (k, list(k))));
-    out.push(("masked", String::new()));
+    out.extend(["masked", "history"].map(|k| (k, String::new())));
     out.extend(["gpus", "rm"].iter().map(|&k| (k, if spec[k] == true { "1".to_string() } else { String::new() })));
     out
 }
@@ -167,13 +170,88 @@ fn run_body(v: &Values) -> Result<Value, String> {
     }))
 }
 
-fn create_request(v: &Values, create_only: bool, replace: Option<&str>) -> Result<Request, String> {
+/// 作り直しで置き換える元のコンテナ（ID と名前）。
+type Replace = Option<(String, String)>;
+
+fn create_request(v: &Values, create_only: bool, replace: &Replace) -> Result<Request, String> {
     let mut body = run_body(v)?;
     body["create_only"] = json!(create_only);
-    if let Some(id) = replace {
+    let replace = replace.as_ref().filter(|_| v.on("replace"));
+    if let Some((id, _)) = replace {
         body["replace"] = json!(id);
     }
-    request("POST", "/containers", body, if create_only { "作成しました" } else { "起動しました" })
+    let mut confirm: Vec<String> = blank_env(v).map(|_| "値が空の環境変数は指定せずに作成します。".to_string()).into_iter().collect();
+    if let Some((_, name)) = replace {
+        confirm.push(format!("コンテナ {name} を削除してから作り直します。コンテナ内だけにあるデータは失われます。"));
+    }
+    let mut r = request("POST", "/containers", body, if create_only { "作成しました" } else { "起動しました" })?;
+    r.confirm = (!confirm.is_empty()).then(|| confirm.join("\n"));
+    Ok(r)
+}
+
+fn delete_history(v: &Values, all: bool) -> Result<Request, String> {
+    let body = if all {
+        json!({ "all": true })
+    } else {
+        json!({ "id": v.get("history").parse::<i64>().map_err(|_| "先に、削除する履歴を選んでください")? })
+    };
+    let mut r = request("DELETE", "/run-history", body, "履歴を削除しました")?;
+    r.confirm = Some(format!("{}を削除します。", if all { "実行設定の履歴をすべて" } else { "選んだ履歴を" }));
+    Ok(r)
+}
+
+/// OS のファイル選択でテンプレート（JSON）を選び、入力欄へ入れる。
+fn load_template(_: &mut Form, window: &mut Window, cx: &mut Context<Form>) {
+    let picked = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: None });
+    cx.spawn_in(window, async move |this, cx| {
+        let result = match picked.await {
+            Ok(Ok(Some(paths))) => match paths.first() {
+                Some(p) => read_template(p),
+                None => return,
+            },
+            Ok(Ok(None)) => return,
+            Ok(Err(e)) => Err(format!("ファイルの選択画面を開けません: {e}")),
+            Err(_) => return,
+        };
+        let _ = this.update_in(cx, |form, window, cx| match result {
+            Ok(t) => {
+                let mut values = run_values(&t["spec"]);
+                values.push(("template", text(&t, "name")));
+                form.set(&values, window, cx);
+                form.set_error("", cx);
+            }
+            Err(why) => form.set_error(format!("テンプレートのファイルを読み込めません。{why}"), cx),
+        });
+    })
+    .detach();
+}
+
+fn read_template(path: &std::path::Path) -> Result<Value, String> {
+    if std::fs::metadata(path).map_err(|e| e.to_string())?.len() > 256 * 1024 {
+        return Err("256 KB 以下のファイルを選んでください".into());
+    }
+    parse_template(&std::fs::read_to_string(path).map_err(|e| e.to_string())?)
+}
+
+/// タグ・ダイジェストと、Docker Hub の省略できる部分を除いたイメージ名。
+fn image_repo(image: &str) -> &str {
+    let s = image.trim().split('@').next().unwrap_or("");
+    // 最後の `/` より前の `:` はレジストリのポート
+    let s = match s.rfind(':') {
+        Some(i) if !s[i..].contains('/') => &s[..i],
+        _ => s,
+    };
+    let s = s.strip_prefix("docker.io/").unwrap_or(s);
+    s.strip_prefix("library/").unwrap_or(s)
+}
+
+/// 同じイメージ（タグ違いを含む）の設定を先頭に寄せる。
+fn same_image_first(list: &Value, image: &str) -> Vec<Value> {
+    let mut list = list.as_array().cloned().unwrap_or_default();
+    if !image.is_empty() {
+        list.sort_by_key(|x| image_repo(x["spec"]["image"].as_str().unwrap_or("")) != image_repo(image));
+    }
+    list
 }
 
 /// コンテナの作成・実行。`image` が空でなければ最初から入れる。
@@ -182,14 +260,23 @@ pub fn run(client: Arc<Client>, app: WeakEntity<App>, image: String, window: &mu
         let templates = client.call("GET", "/templates", None).await;
         let history = client.call("GET", "/run-history", None).await;
         let mut presets = vec![];
-        for h in history.body.as_array().into_iter().flatten().take(6) {
+        for h in same_image_first(&history.body, &image) {
             let mut values = run_values(&h["spec"]);
             let masked: Vec<&str> = h["masked"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-            values.iter_mut().filter(|v| v.0 == "masked").for_each(|v| v.1 = masked.join("\n"));
-            presets.push((format!("履歴: {} {}", text(&h["spec"], "image"), text(&h["spec"], "name")), values));
+            for v in &mut values {
+                match v.0 {
+                    "masked" => v.1 = masked.join("\n"),
+                    "history" => v.1 = h["id"].to_string(),
+                    _ => {}
+                }
+            }
+            let when = fmt_time(h["used_at"].as_i64().unwrap_or(0));
+            presets.push((format!("{when} {} {}", text(&h["spec"], "image"), text(&h["spec"], "name")), values));
         }
-        for t in templates.body.as_array().into_iter().flatten() {
-            presets.push((format!("テンプレート: {}", text(t, "name")), run_values(&t["spec"])));
+        for t in same_image_first(&templates.body, &image) {
+            let mut values = run_values(&t["spec"]);
+            values.push(("template", text(&t, "name")));
+            presets.push((format!("テンプレート: {}", text(&t, "name")), values));
         }
         if !image.is_empty() {
             // 選んだイメージは、履歴やテンプレートを選んでも変えない
@@ -198,9 +285,11 @@ pub fn run(client: Arc<Client>, app: WeakEntity<App>, image: String, window: &mu
         let mut fields = run_fields();
         fields[0].value = image;
         fields.push(field("template", "テンプレート名（保存・削除するとき）", Kind::Text));
-        let mut spec = Spec::new("コンテナの作成・実行", "実行", |v| create_request(v, false, None))
+        let mut spec = Spec::new("コンテナの作成・実行", "実行", |v| create_request(v, false, &None))
             .fields(fields)
-            .also("作成のみ", |v| create_request(v, true, None))
+            .note(blank_env)
+            .tool("テンプレートのファイルを読み込む（.json）", load_template)
+            .also("作成のみ", |v| create_request(v, true, &None))
             .also("テンプレートに保存", |v| {
                 // 環境変数は秘密を含み得るため保存しない
                 let mut body = run_body(v)?;
@@ -214,9 +303,10 @@ pub fn run(client: Arc<Client>, app: WeakEntity<App>, image: String, window: &mu
             })
             .also("テンプレートを削除", |v| {
                 request("DELETE", "/templates", json!({ "name": required(v, "template", "テンプレート名")? }), "テンプレートを削除しました")
-            });
+            })
+            .also("選んだ履歴を削除", |v| delete_history(v, false))
+            .also("履歴をすべて削除", |v| delete_history(v, true));
         spec.presets = presets;
-        spec.warn = Some(("/containers", blank_env));
         let _ = cx.update(|window, cx| form::open(app, spec, window, cx));
     })
     .detach();
@@ -244,11 +334,11 @@ pub fn recreate(client: Arc<Client>, app: WeakEntity<App>, id: String, name: Str
                 Kind::Check,
             ));
             let notes: Vec<&str> = r.body["notes"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-            let spec = Spec::new(format!("{name} を設定を変えて作り直す"), "実行", move |v| {
-                create_request(v, false, v.on("replace").then_some(id.as_str()))
-            })
-            .message(notes.join("\n"))
-            .fields(fields);
+            let replace = Some((id, name.clone()));
+            let spec =
+                Spec::new(format!("{name} を設定を変えて作り直す"), "実行", move |v| create_request(v, false, &replace))
+                    .message(notes.join("\n"))
+                    .fields(fields);
             form::open(app, spec, window, cx);
         });
     })
@@ -268,25 +358,41 @@ pub fn pull(app: WeakEntity<App>, window: &mut Window, cx: &mut gpui_kit::App) {
     form::open(app, spec, window, cx);
 }
 
-/// ビルドのシークレット。`id=file:パス` か `id=env:変数名` を 1 行に 1 件。
-fn build_secrets(v: &Values) -> Result<Vec<Value>, String> {
-    let mut out = v
-        .lines("secrets")
-        .iter()
-        .map(|l| {
-            let bad = || format!("シークレットは ID=file:パス か ID=env:変数名 の形で書いてください: {l}");
-            let (id, rest) = l.split_once('=').ok_or_else(bad)?;
-            match rest.split_once(':').ok_or_else(bad)? {
-                ("file", path) => Ok(json!({ "id": id, "type": "file", "path": path })),
-                ("env", name) => Ok(json!({ "id": id, "type": "env", "name": name })),
-                _ => Err(bad()),
-            }
-        })
-        .collect::<Result<Vec<_>, String>>()?;
-    if !v.get("secret_id").is_empty() {
-        out.push(json!({ "id": v.get("secret_id"), "type": "value", "value": v.raw("secret_value") }));
+/// ビルドのシークレット 1 件の項目。
+fn secret_fields() -> Vec<Field> {
+    let kinds = [("file", "ファイル"), ("value", "値を入力"), ("env", "PC の環境変数")];
+    vec![
+        field("id", "ID（例: api_key）", Kind::Text),
+        field("kind", "渡し方", Kind::Choice(kinds.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect())).with("file"),
+        field("path", "ファイルのパス（例: C:\\keys\\token.txt）", Kind::Text).when(|v| v.get("kind") == "file"),
+        // 伏せ字の欄と、ほかの欄を分ける（入力した値が、伏せ字でない欄に出ないように）
+        field("value", "値（保存しません。複数行の値はファイルで渡してください）", Kind::Password).when(|v| v.get("kind") == "value"),
+        field("name", "環境変数の名前（例: API_KEY）", Kind::Text).when(|v| v.get("kind") == "env"),
+    ]
+}
+
+fn build_secret(v: &Values) -> Value {
+    let id = v.get("id");
+    match v.get("kind") {
+        "value" => json!({ "id": id, "type": "value", "value": v.raw("value") }),
+        "env" => json!({ "id": id, "type": "env", "name": v.get("name") }),
+        _ => json!({ "id": id, "type": "file", "path": path_of(v.get("path")) }),
     }
-    Ok(out)
+}
+
+fn build_note(v: &Values) -> Option<String> {
+    let mut out = vec![];
+    let risky = suspicious_args(&v.lines("args"));
+    if !risky.is_empty() {
+        out.push(format!(
+            "ビルド引数（{}）の値はイメージの履歴に残り、イメージを入手した人が読めます。秘密の値はシークレットで渡してください。",
+            risky.join(", ")
+        ));
+    }
+    if let Some(first) = v.rows("secrets").first() {
+        out.push(format!("Dockerfile では次のように受け取ります:\n{}", dockerfile_example(first.get("id"), first.get("kind"))));
+    }
+    (!out.is_empty()).then(|| out.join("\n"))
 }
 
 pub fn build(app: WeakEntity<App>, window: &mut Window, cx: &mut gpui_kit::App) {
@@ -294,7 +400,7 @@ pub fn build(app: WeakEntity<App>, window: &mut Window, cx: &mut gpui_kit::App) 
         let body = json!({
             "context": required(v, "context", "フォルダ")?, "dockerfile": opt(v.get("dockerfile")), "tags": v.lines("tags"),
             "build_args": v.lines("args"), "target": opt(v.get("target")), "no_cache": v.on("no_cache"), "pull": v.on("pull"),
-            "secrets": build_secrets(v)?,
+            "secrets": v.rows("secrets").iter().map(build_secret).collect::<Vec<_>>(),
         });
         request("POST", "/images/build", body, "ビルドを開始しました。進捗は「ジョブ・操作ログ」で確認できます")
     })
@@ -304,12 +410,11 @@ pub fn build(app: WeakEntity<App>, window: &mut Window, cx: &mut gpui_kit::App) 
         field("tags", "タグ（1 行 1 件）", Kind::Multi),
         field("args", "ビルド引数（KEY=VALUE）", Kind::Multi),
         field("target", "ターゲット", Kind::Text),
-        field("secrets", "シークレット（ID=file:パス か ID=env:変数名）", Kind::Multi),
-        field("secret_id", "値を入力するシークレットの ID", Kind::Text),
-        field("secret_value", "その値", Kind::Password),
         field("no_cache", "キャッシュを使わない", Kind::Check),
         field("pull", "ベースイメージを取り直す", Kind::Check),
-    ]);
+    ])
+    .group(Group::new("secrets", "シークレット（ビルド中だけ渡し、イメージに残さない）", "シークレット", secret_fields, vec![]))
+    .note(build_note);
     form::open(app, spec, window, cx);
 }
 
@@ -411,19 +516,42 @@ pub fn connect(app: WeakEntity<App>, network: &str, window: &mut Window, cx: &mu
     form::open(app, spec, window, cx);
 }
 
+/// ファイルを選び、中身をシークレットの値の欄へ入れる。
+fn load_secret(_: &mut Form, window: &mut Window, cx: &mut Context<Form>) {
+    let picked = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: None });
+    cx.spawn_in(window, async move |this, cx| {
+        let Ok(Ok(Some(paths))) = picked.await else { return };
+        let Some(path) = paths.first() else { return };
+        let read = if std::fs::metadata(path).is_ok_and(|m| m.len() > 64 * 1024) {
+            Err("64 KB 以下のファイルを選んでください".to_string())
+        } else {
+            std::fs::read_to_string(path).map_err(|e| format!("ファイルを読めません: {e}"))
+        };
+        let _ = this.update_in(cx, |form, window, cx| match read {
+            Ok(text) => form.set(&[("multi", "1".into()), ("text", text)], window, cx),
+            Err(e) => form.set_error(e, cx),
+        });
+    })
+    .detach();
+}
+
 /// シークレットの登録（`name` が `None`）か値の変更。
 pub fn secret(app: WeakEntity<App>, name: Option<&str>, window: &mut Window, cx: &mut gpui_kit::App) {
     let name = name.map(String::from);
     let mut fields = vec![
-        field("value", "値（伏せ字。複数行の値は Web UI で登録してください）", Kind::Password),
+        field("value", "値（伏せ字）", Kind::Password).when(|v| !v.on("multi")),
+        field("multi", "複数行の値を入力する（値が画面に表示されます）", Kind::Check),
+        field("text", "値（64 KB まで）", Kind::Multi).when(|v| v.on("multi")),
         field("image", "補助コンテナのイメージ（空なら alpine:latest）", Kind::Text),
     ];
     if name.is_none() {
-        fields.insert(0, field("name", "名前", Kind::Text));
+        fields.insert(0, field("name", "名前（英数字と _.-）", Kind::Text));
     }
     let title = name.as_ref().map_or_else(|| "シークレットの登録".into(), |n| format!("{n} の値を変更"));
     let spec = Spec::new(title, "保存", move |v| {
-        if v.raw("value").is_empty() {
+        // 改行は LF にそろえる
+        let value = if v.on("multi") { v.raw("text").replace("\r\n", "\n") } else { v.raw("value").to_string() };
+        if value.is_empty() {
             return Err("値を入力してください".into());
         }
         let n = match &name {
@@ -431,100 +559,15 @@ pub fn secret(app: WeakEntity<App>, name: Option<&str>, window: &mut Window, cx:
             None => required(v, "name", "名前")?.to_string(),
         };
         let method = if name.is_some() { "PUT" } else { "POST" };
-        request(method, "/secrets", json!({ "name": n, "value": v.raw("value"), "image": v.get("image") }), "保存しました")
+        request(method, "/secrets", json!({ "name": n, "value": value, "image": v.get("image") }), "保存しました")
     })
-    .fields(fields);
+    .fields(fields)
+    .message("値は wslc のボリュームに暗号化せずに置きます。登録した後は、この画面では読み出せません。")
+    .tool("値をファイルから読み込む", load_secret);
     form::open(app, spec, window, cx);
 }
 
 // ---------- スケジュール ----------
-
-/// 手順 1 件を 1 行にする。書式は `[changed:|always:]操作[@分] 対象 引数`。
-fn step_line(s: &Value) -> String {
-    let op = text(s, "op");
-    let cond = match s["run"].as_str() {
-        Some("changed") => "changed:",
-        Some("always") => "always:",
-        _ => "",
-    };
-    let limit = match s["timeout_min"].as_u64() {
-        Some(60) | None => String::new(),
-        Some(m) => format!("@{m}"),
-    };
-    let rest = match op.as_str() {
-        "exec" | "check" => format!("{} {}", text(s, "container"), text(s, "command")),
-        "confirm" => format!("{} {}", text(s, "container"), if s["running"] == true { "running" } else { "stopped" }),
-        "backup" => {
-            let image = text(s, "image");
-            let image = if image.is_empty() { image } else { format!(" | {image}") };
-            format!("{} {} {}{image}", text(s, "volume"), s["keep"].as_u64().unwrap_or(0), text(s, "dir"))
-        }
-        _ => text(s, "container"),
-    };
-    format!("{cond}{op}{limit} {rest}")
-}
-
-pub fn step_lines(steps: &Value) -> String {
-    steps.as_array().into_iter().flatten().map(step_line).collect::<Vec<_>>().join("\n")
-}
-
-fn parse_step(line: &str) -> Result<Value, String> {
-    let bad = || format!("手順の書き方が正しくありません: {line}");
-    let (head, rest) = line.trim().split_once(' ').ok_or_else(bad)?;
-    let (run, head) = match head.split_once(':') {
-        Some((c @ ("changed" | "always"), h)) => (c, h),
-        _ => ("ok", head),
-    };
-    let (op, limit) = match head.split_once('@') {
-        Some((op, m)) => (op, m.parse::<u32>().map_err(|_| bad())?),
-        None => (head, 60),
-    };
-    let rest = rest.trim();
-    let mut s = json!({ "op": op, "run": run, "timeout_min": limit });
-    match op {
-        "start" | "stop" | "restart" => s["container"] = json!(rest),
-        "exec" | "check" => {
-            let (c, command) = rest.split_once(' ').ok_or_else(bad)?;
-            s["container"] = json!(c);
-            s["command"] = json!(command.trim());
-        }
-        "confirm" => {
-            let (c, state) = rest.split_once(' ').ok_or_else(bad)?;
-            s["container"] = json!(c);
-            s["running"] = json!(match state.trim() {
-                "running" => true,
-                "stopped" => false,
-                _ => return Err(bad()),
-            });
-        }
-        "backup" => {
-            let mut parts = rest.splitn(3, ' ');
-            let (volume, keep, dir) = (parts.next(), parts.next(), parts.next());
-            let (Some(volume), Some(keep), Some(dir)) = (volume, keep, dir) else { return Err(bad()) };
-            let (dir, image) = dir.split_once('|').unwrap_or((dir, ""));
-            s["volume"] = json!(volume);
-            s["keep"] = json!(keep.parse::<u32>().map_err(|_| bad())?);
-            s["dir"] = json!(dir.trim());
-            s["image"] = json!(image.trim());
-        }
-        _ => return Err(bad()),
-    }
-    Ok(s)
-}
-
-pub fn when_text(w: &Value) -> String {
-    let days = ["日", "月", "火", "水", "木", "金", "土"];
-    match w["kind"].as_str() {
-        Some("interval") => format!("{} 分ごと", w["minutes"]),
-        Some("weekly") => {
-            let d: Vec<&str> = w["days"].as_array().into_iter().flatten().filter_map(|d| days.get(d.as_u64()? as usize).copied()).collect();
-            format!("毎週 {} {}", d.join("・"), text(w, "time"))
-        }
-        Some("monthly") => format!("毎月 {} 日 {}", w["day"], text(w, "time")),
-        Some("once") => format!("1 回だけ {}", text(w, "at")),
-        _ => String::new(),
-    }
-}
 
 /// UNIX 秒（ミリ秒でも可）を現地時刻にする。
 pub fn fmt_time(t: i64) -> String {
@@ -535,60 +578,200 @@ pub fn fmt_time(t: i64) -> String {
     }
 }
 
-fn when_from(v: &Values) -> Result<Value, String> {
-    let arg = v.get("arg");
-    Ok(match v.get("kind") {
-        "interval" => json!({ "kind": "interval", "minutes": arg.parse::<u32>().map_err(|_| "間隔（分）を数字で入力してください")? }),
-        "weekly" => {
-            let days = ['日', '月', '火', '水', '木', '金', '土'];
-            let picked: Vec<usize> = (0..7).filter(|&i| arg.is_empty() || arg.contains(days[i])).collect();
-            json!({ "kind": "weekly", "days": picked, "time": v.get("time") })
+fn choices(list: &[(&str, &str)]) -> Kind {
+    Kind::Choice(list.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect())
+}
+
+fn step_fields() -> Vec<Field> {
+    let runs = [("ok", "前の手順が成功したら"), ("changed", "変化があったら"), ("always", "必ず（失敗・取消の後も）")];
+    let states = [("stopped", "停止している"), ("running", "起動している")];
+    let command: fn(&Values) -> bool = |v| matches!(v.get("op"), "exec" | "check");
+    let backup: fn(&Values) -> bool = |v| v.get("op") == "backup";
+    vec![
+        field("op", "手順の種類", choices(&OPS)).with("start"),
+        field("run", "実行する条件", choices(&runs)).with("ok"),
+        field("container", "コンテナ", Kind::Text).when(|v| v.get("op") != "backup"),
+        field("state", "状態", choices(&states)).with("stopped").when(|v| v.get("op") == "confirm"),
+        field("command", "コマンド（コンテナの中の /bin/sh で実行する 1 行）", Kind::Text).when(command),
+        field("volume", "ボリューム", Kind::Text).when(backup),
+        field("dir", "保存先のフォルダ（この PC の絶対パス）", Kind::Text).when(backup),
+        field("keep", "残す世代の数（0 は消さない）", Kind::Text).with("0").when(backup),
+        field("image", "補助イメージ（空なら alpine:latest）", Kind::Text).when(backup),
+        field("timeout", "制限時間（分）", Kind::Text).with("60").when(|v| matches!(v.get("op"), "confirm" | "exec" | "check" | "backup")),
+    ]
+}
+
+/// 保存された手順を、入力欄の値にする。
+fn step_values(s: &Value) -> Vec<(&'static str, String)> {
+    let or = |k: &str, d: &str| s[k].as_str().unwrap_or(d).to_string();
+    vec![
+        ("op", or("op", "start")),
+        ("run", or("run", "ok")),
+        ("container", or("container", "")),
+        ("state", if s["running"] == true { "running" } else { "stopped" }.to_string()),
+        ("command", or("command", "")),
+        ("volume", or("volume", "")),
+        ("dir", or("dir", "")),
+        ("keep", s["keep"].as_u64().unwrap_or(0).to_string()),
+        ("image", or("image", "")),
+        ("timeout", s["timeout_min"].as_u64().unwrap_or(60).to_string()),
+    ]
+}
+
+fn step_json(v: &Values) -> Value {
+    let op = v.get("op");
+    let num = |k: &str| v.get(k).parse::<u32>().unwrap_or(0);
+    let mut s = json!({ "op": op, "run": v.get("run"), "timeout_min": num("timeout") });
+    if op == "backup" {
+        s["volume"] = json!(v.get("volume"));
+        s["dir"] = json!(v.get("dir"));
+        s["keep"] = json!(num("keep"));
+        s["image"] = json!(v.get("image"));
+    } else {
+        s["container"] = json!(v.get("container"));
+    }
+    match op {
+        "exec" | "check" => s["command"] = json!(v.get("command")),
+        "confirm" => s["running"] = json!(v.get("state") == "running"),
+        _ => {}
+    }
+    s
+}
+
+fn when_json(v: &Values) -> Value {
+    let num = |k: &str| v.get(k).parse::<u32>().unwrap_or(0);
+    match v.get("kind") {
+        "interval" => json!({ "kind": "interval", "minutes": num("minutes") }),
+        "monthly" => json!({ "kind": "monthly", "day": num("day").min(99), "time": v.get("time") }),
+        "once" => json!({ "kind": "once", "at": v.get("at") }),
+        _ => {
+            let days: Vec<usize> = (0..7).filter(|&i| v.lines("days").iter().any(|d| d == WEEKDAYS[i])).collect();
+            json!({ "kind": "weekly", "days": days, "time": v.get("time") })
         }
-        "monthly" => {
-            json!({ "kind": "monthly", "day": arg.parse::<u8>().map_err(|_| "日を数字で入力してください")?, "time": v.get("time") })
+    }
+}
+
+fn use_sample(kind: &'static str) -> impl Fn(&mut Form, &mut Window, &mut Context<Form>) {
+    move |form, window, cx| {
+        let (title, steps) = sample(kind);
+        if form.value("name", cx).is_empty() {
+            form.set(&[("name", title.to_string())], window, cx);
         }
-        _ => json!({ "kind": "once", "at": arg }),
+        form.set_rows("steps", steps.iter().map(step_values).collect(), window, cx);
+    }
+}
+
+/// 実行の記録を読みやすい文にする。
+fn history_text(runs: &Value) -> String {
+    let runs = runs.as_array().cloned().unwrap_or_default();
+    if runs.is_empty() {
+        return "まだ実行していません。".into();
+    }
+    let mut out = vec![];
+    for r in &runs {
+        let at = fmt_time(r["started_at"].as_i64().unwrap_or(0));
+        out.push(format!("■ {at} {} {}（{}）", outcome_label(&text(r, "outcome")), text(r, "message"), text(r, "trigger")));
+        for i in r["items"].as_array().into_iter().flatten() {
+            let mark = match i["state"].as_str() {
+                Some("ok") => "✓",
+                Some("failed") => "✕",
+                _ => "－",
+            };
+            out.push(format!("  {mark} {} {}", text(i, "name"), text(i, "message")));
+            out.extend(text(i, "output").lines().map(|l| format!("      {l}")));
+        }
+        out.push(String::new());
+    }
+    out.push("新しい順に 30 件まで残ります。出力は手順ごとに末尾の 4000 文字までです。".into());
+    out.join("\n")
+}
+
+pub fn schedule_history(client: Arc<Client>, id: i64, window: &mut Window, cx: &mut Context<App>) {
+    cx.spawn_in(window, async move |_, cx| {
+        let r = client.call("GET", &format!("/schedules/{id}/runs"), None).await;
+        let out = if r.status == 200 { history_text(&r.body["runs"]) } else { r.message() };
+        let _ = cx.update(|window, cx| terminal::open_text("実行の記録", out, window, cx));
     })
+    .detach();
+}
+
+/// 手順の説明と、実行の間隔の説明（一覧に出す）。
+pub fn schedule_summary(spec: &Value) -> (String, Vec<String>) {
+    (when_label(&spec["when"]), spec["steps"].as_array().into_iter().flatten().map(step_label).collect())
 }
 
 /// スケジュールの追加（`current` が `None`）か編集。
-pub fn schedule(app: WeakEntity<App>, current: Option<(i64, Value)>, window: &mut Window, cx: &mut gpui_kit::App) {
+pub fn schedule(app: WeakEntity<App>, current: Option<(i64, Value)>, window: &mut Window, cx: &mut Context<App>) {
+    cx.spawn_in(window, async move |this, cx| {
+        let Ok(client) = this.read_with(cx, |a, _| a.client.clone()) else { return };
+        // 名前の候補。今は無い名前も入力できる
+        let containers = client.call("GET", "/containers?all=true", None).await;
+        let volumes = client.call("GET", "/volumes", None).await;
+        let names = |v: &Value, key: &str| {
+            v.as_array().into_iter().flatten().map(|c| text(c, key)).filter(|n| !n.is_empty()).collect::<Vec<_>>().join(", ")
+        };
+        let hint = format!(
+            "コンテナ: {} ／ ボリューム: {}",
+            containers.body.as_array().into_iter().flatten().map(super::pages::container_name).collect::<Vec<_>>().join(", "),
+            names(&volumes.body, "Name")
+        );
+        let _ = cx.update(|window, cx| open_schedule(app, current, hint, window, cx));
+    })
+    .detach();
+}
+
+fn open_schedule(app: WeakEntity<App>, current: Option<(i64, Value)>, hint: String, window: &mut Window, cx: &mut gpui_kit::App) {
     let spec_value = current.as_ref().map_or(Value::Null, |c| c.1.clone());
     let w = &spec_value["when"];
-    let kind = w["kind"].as_str().unwrap_or("weekly");
-    let arg = match kind {
-        "interval" => text(w, "minutes"),
-        "monthly" => text(w, "day"),
-        "once" => text(w, "at"),
-        _ => w["days"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|d| ["日", "月", "火", "水", "木", "金", "土"].get(d.as_u64()? as usize).copied())
-            .collect(),
+    let or = |v: &Value, d: &str| v.as_str().unwrap_or(d).to_string();
+    let days: Vec<&str> = match w["days"].as_array() {
+        Some(a) => a.iter().filter_map(|d| WEEKDAYS.get(d.as_u64()? as usize).copied()).collect(),
+        None => WEEKDAYS.to_vec(),
     };
-    let kinds = [("weekly", "毎週"), ("interval", "一定間隔"), ("monthly", "毎月"), ("once", "1 回だけ")];
+    let kinds = [("weekly", "曜日と時刻"), ("monthly", "毎月"), ("interval", "一定間隔"), ("once", "1 回だけ")];
     let flag = |b: bool| if b { "1" } else { "" };
     let id = current.as_ref().map(|c| c.0);
-    let spec = Spec::new(if id.is_some() { "スケジュールの編集" } else { "スケジュールの追加" }, "保存", move |v| {
-        let steps = v.lines("steps").iter().map(|l| parse_step(l)).collect::<Result<Vec<_>, _>>()?;
+    let steps = match spec_value["steps"].as_array() {
+        Some(a) => a.iter().map(step_values).collect(),
+        None => vec![step_values(&json!({ "op": "start" }))],
+    };
+    let fields = vec![
+        field("name", "名前", Kind::Text).with(text(&spec_value, "name")),
+        field("kind", "実行する時期", choices(&kinds)).with(or(&w["kind"], "weekly")),
+        field("days", "曜日", Kind::Multiple(WEEKDAYS.iter().map(|d| d.to_string()).collect()))
+            .with(days.join("\n"))
+            .when(|v| v.get("kind") == "weekly"),
+        field("day", "日（その月に無い日は月末）", Kind::Text)
+            .with(w["day"].as_u64().unwrap_or(1).to_string())
+            .when(|v| v.get("kind") == "monthly"),
+        field("time", "時刻（例: 03:30）", Kind::Text)
+            .with(or(&w["time"], "09:00"))
+            .when(|v| matches!(v.get("kind"), "weekly" | "monthly")),
+        field("minutes", "間隔（分）", Kind::Text)
+            .with(w["minutes"].as_u64().unwrap_or(60).to_string())
+            .when(|v| v.get("kind") == "interval"),
+        field("at", "日時（例: 2026-01-31T09:00）", Kind::Text).with(or(&w["at"], "")).when(|v| v.get("kind") == "once"),
+        field("enabled", "有効", Kind::Check).with(flag(spec_value["enabled"] != false)),
+        field("catch_up", "動いていない間に過ぎた予定を、動き始めたときに 1 回だけ実行する", Kind::Check)
+            .with(flag(spec_value["catch_up"] == true)),
+    ];
+    let title = if id.is_some() { "スケジュールの編集" } else { "スケジュールの追加" };
+    let mut spec = Spec::new(title, "保存", move |v| {
+        let steps: Vec<Value> = v.rows("steps").iter().map(step_json).collect();
         let body = json!({ "name": required(v, "name", "名前")?, "enabled": v.on("enabled"), "catch_up": v.on("catch_up"),
-                           "when": when_from(v)?, "steps": steps });
+                           "when": when_json(v), "steps": steps });
         match id {
             Some(id) => request("PUT", format!("/schedules/{id}"), body, "保存しました"),
             None => request("POST", "/schedules", body, "追加しました"),
         }
     })
-    .fields(vec![
-        field("name", "名前", Kind::Text).with(text(&spec_value, "name")),
-        field("kind", "時期", Kind::Choice(kinds.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect())).with(kind),
-        field("arg", "毎週: 曜日（例: 月水金。空なら毎日） / 一定間隔: 分 / 毎月: 日 / 1 回: 2026-01-31T09:00", Kind::Text).with(arg),
-        field("time", "時刻（毎週・毎月。例: 03:30）", Kind::Text).with(text(w, "time")),
-        field("steps", "手順（1 行 1 件）: start 名前 / stop / restart / confirm 名前 running|stopped / exec 名前 コマンド / check 名前 コマンド / backup ボリューム 残す数 フォルダ。先頭の changed: / always: と @分 で条件と制限時間", Kind::Multi)
-            .with(step_lines(&spec_value["steps"])),
-        field("enabled", "有効", Kind::Check).with(flag(spec_value["enabled"] != false)),
-        field("catch_up", "過ぎた予定を、動けるようになったときに 1 回実行する", Kind::Check).with(flag(spec_value["catch_up"] == true)),
-    ]);
+    .fields(fields)
+    .group(Group::new("steps", format!("手順（上から順に実行）　{hint}"), "手順を追加", step_fields, steps).ordered())
+    .message("手順が失敗すると、後の手順は「必ず」のものだけを実行します。止めたコンテナを起動する手順は「必ず」にしてください。コマンドと出力はそのまま記録に残るため、パスワードなどを書かないでください。");
+    if id.is_none() {
+        spec =
+            spec.tool("見本: DB を止めてバックアップ", use_sample("backup")).tool("見本: 証明書が変わったらリロード", use_sample("cert"));
+    }
     form::open(app, spec, window, cx);
 }
 
@@ -600,18 +783,16 @@ pub fn close_all(window: &mut Window, cx: &mut gpui_kit::App) {
 #[cfg(test)]
 mod tests {
     // `super::*` だと GPUI の `test` マクロが入るため、要るものだけを取り込む
-    use super::{parse_ports, parse_ranges, parse_step, split_env, step_lines, DEFAULT_EXCLUDE};
-    use serde_json::{json, Value};
+    use super::{parse_ports, parse_ranges, split_env, step_values, DEFAULT_EXCLUDE};
+    use serde_json::json;
 
     #[test]
     fn steps_round_trip() {
-        let text =
-            "stop web\nchanged:exec@5 web ls -l /data\nalways:confirm web running\nbackup@90 vol 3 C:\\back up | alpine:3\ncheck db cat a";
-        let steps: Vec<Value> = text.lines().map(|l| parse_step(l).unwrap()).collect();
-        assert_eq!(step_lines(&json!(steps)), text);
-        assert_eq!(steps[3]["dir"], "C:\\back up");
-        assert!(parse_step("explode web").is_err());
-        assert!(parse_step("confirm web maybe").is_err());
+        let saved = json!({ "op": "backup", "run": "always", "timeout_min": 90, "volume": "vol", "dir": "C:\\back up",
+                            "keep": 3, "image": "" });
+        let values = step_values(&saved);
+        assert_eq!(values.iter().find(|v| v.0 == "timeout").unwrap().1, "90");
+        assert_eq!(values.iter().find(|v| v.0 == "keep").unwrap().1, "3");
     }
 
     #[test]

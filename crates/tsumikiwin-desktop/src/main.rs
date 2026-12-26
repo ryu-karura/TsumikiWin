@@ -134,13 +134,23 @@ fn watch(
                 cx.update(|cx| cx.quit());
                 return;
             }
+            // 最小化もトレイに格納する
+            if shell::has_tray() {
+                let _ = window.update(cx, |_, window, _| {
+                    if shell::minimized(window) {
+                        shell::hide(window);
+                    }
+                });
+            }
             if let Some(command) = tray.as_ref().and_then(shell::Tray::poll) {
                 match command {
                     shell::Command::Open => {
                         let _ = window.update(cx, |_, window, _| shell::show(window));
                     }
-                    shell::Command::Register => elevated(service_ctl::register_elevated_blocking, "サービスの登録", cx),
-                    shell::Command::Unregister => elevated(service_ctl::unregister_elevated_blocking, "サービスの登録解除", cx),
+                    shell::Command::Register => {
+                        elevated(service_ctl::register_elevated_blocking, "サービスを登録しました。画面を切り替えます", cx)
+                    }
+                    shell::Command::Unregister => elevated(service_ctl::unregister_elevated_blocking, "サービスの登録を解除しました", cx),
                     shell::Command::ToggleAutostart => {}
                     shell::Command::Quit => {
                         cx.update(|cx| cx.quit());
@@ -165,6 +175,11 @@ fn watch(
             };
             match switch {
                 Some(Ok(next)) => {
+                    shell::notify(if next.running.is_none() {
+                        "サービスと連携します。ログインしてください"
+                    } else {
+                        "サービスが停止しているため、単体モードに切り替えました"
+                    });
                     let old = std::mem::replace(&mut server, next);
                     if let Some(r) = old.running {
                         rt.spawn(r.shutdown());
@@ -191,12 +206,19 @@ fn watch(
     .detach();
 }
 
-/// UAC で昇格して登録・解除する。別スレッドで待つ。
-fn elevated(f: fn() -> Result<(), String>, what: &'static str, cx: &mut AsyncApp) {
+/// UAC で昇格して登録・解除する。別スレッドで待ち、結果を通知する。
+fn elevated(f: fn() -> Result<(), String>, ok: &'static str, cx: &mut AsyncApp) {
+    shell::notify("管理者権限の確認（UAC）が表示されます。許可してください");
     let task = cx.background_executor().spawn(async move { f() });
     cx.spawn(async move |_| match task.await {
-        Ok(()) => tracing::info!("{what}が終わりました"),
-        Err(e) => tracing::error!("{what}に失敗: {e}"),
+        Ok(()) => {
+            tracing::info!("{ok}");
+            shell::notify(ok);
+        }
+        Err(e) => {
+            tracing::error!("サービスの登録・解除に失敗: {e}");
+            shell::notify(&e);
+        }
     })
     .detach();
 }

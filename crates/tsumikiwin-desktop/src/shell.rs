@@ -29,6 +29,12 @@ mod other_impl {
         false
     }
     pub fn hide(_: &mut Window) {}
+    pub fn minimized(_: &Window) -> bool {
+        false
+    }
+    pub fn notify(body: &str) {
+        tracing::info!("通知: {body}");
+    }
     pub fn show(window: &mut Window) {
         window.activate_window();
     }
@@ -55,8 +61,9 @@ mod windows_impl {
     use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
     use windows::core::w;
     use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, HWND};
+    use windows::Win32::System::Registry::{RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ};
     use windows::Win32::System::Threading::CreateMutexW;
-    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, SetForegroundWindow, ShowWindow, SW_HIDE, SW_RESTORE, SW_SHOW};
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, IsIconic, SetForegroundWindow, ShowWindow, SW_HIDE, SW_RESTORE, SW_SHOW};
 
     static HAS_TRAY: AtomicBool = AtomicBool::new(false);
 
@@ -98,6 +105,35 @@ mod windows_impl {
             unsafe {
                 let _ = ShowWindow(h, SW_HIDE);
             }
+        }
+    }
+
+    pub fn minimized(window: &Window) -> bool {
+        hwnd(window).is_some_and(|h| unsafe { IsIconic(h) }.as_bool())
+    }
+
+    /// 通知の送り主として登録する名前。
+    const APP_ID: &str = "TsumikiWin";
+
+    /// Windows の通知を出す。出せなくても動作は続ける。
+    pub fn notify(body: &str) {
+        // インストーラーが無いため、送り主の表示名を現在のユーザーのレジストリに登録する
+        let name: Vec<u16> = APP_ID.encode_utf16().chain([0]).collect();
+        let registered = unsafe {
+            RegSetKeyValueW(
+                HKEY_CURRENT_USER,
+                w!("Software\\Classes\\AppUserModelId\\TsumikiWin"),
+                w!("DisplayName"),
+                REG_SZ.0,
+                Some(name.as_ptr().cast()),
+                (name.len() * 2) as u32,
+            )
+        };
+        if let Err(e) = registered.ok() {
+            tracing::warn!("通知の送り主を登録できません: {e}");
+        }
+        if let Err(e) = tauri_winrt_notification::Toast::new(APP_ID).title("TsumikiWin").text1(body).show() {
+            tracing::warn!("通知を出せません: {e}");
         }
     }
 

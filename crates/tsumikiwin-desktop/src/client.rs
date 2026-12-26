@@ -74,6 +74,8 @@ pub fn text(v: &Value, key: &str) -> String {
 /// 端末への入力。
 pub enum TermIn {
     Data(Vec<u8>),
+    /// 画面の大きさ（桁、行）
+    Resize(u16, u16),
 }
 
 pub struct Client {
@@ -241,8 +243,11 @@ impl Client {
             loop {
                 tokio::select! {
                     i = in_rx.recv() => {
-                        let Some(TermIn::Data(d)) = i else { break };
-                        let m = Message::Binary(d.into());
+                        let m = match i {
+                            Some(TermIn::Data(d)) => Message::Binary(d.into()),
+                            Some(TermIn::Resize(cols, rows)) => Message::Text(json!({ "cols": cols, "rows": rows }).to_string().into()),
+                            None => break,
+                        };
                         if ws.send(m).await.is_err() { break }
                     }
                     m = ws.next() => match m {

@@ -59,7 +59,7 @@ impl App {
             }
             actions = actions.child(btn("unregister", "登録を解除").danger().disabled(!can).on_click(cx.listener(|_, _, w, cx| {
                 let msg = "サービス TsumikiWinSvc を停止して削除し、信頼ストアの証明書とイベントログのソースも削除します。設定・データ・ログと許可グループは残ります。";
-                let req = || Request { method: "POST", path: "/service/unregister".into(), body: None, done: "登録を解除しました" };
+                let req = || Request { method: "POST", path: "/service/unregister".into(), body: None, done: "登録を解除しました", confirm: None };
                 form::confirm(cx.weak_entity(), msg.into(), "登録を解除", req, w, cx);
             })));
         }
@@ -86,19 +86,36 @@ impl App {
         if !standalone && !elevated && s["supported"] == true {
             out = out.child(muted("サービスの操作は、管理者モードでログインしたときだけできます。"));
         }
-        out.child(
-            panel()
-                .flex()
-                .items_center()
-                .gap_3()
-                .child(heading("TsumikiWinSvc"))
-                .child(service_badge(&s))
-                .child(muted(if standalone { "この画面: 単体モード" } else { "この画面: サービス連携モード" }))
-                .child(div().flex_1())
-                .child(actions),
-        )
-        .child(types)
-        .child(muted("登録を解除しても、%ProgramFiles%\\TsumikiWin の設定・データ・ログと許可グループ TsumikiWinUsers は残ります。"))
+        let summary = match text(&s, "state").as_str() {
+            "running" => "サービスが動いています。https://localhost:47800/ で Windows アカウントでログインして使えます。",
+            "stopped" => "サービスは登録されていますが、止まっています。画面アプリは単体モードで動きます。",
+            "start-pending" | "stop-pending" => "状態が変わるまでお待ちください。",
+            "not-registered" => "サービスとして登録されていません。画面アプリは単体モード（このアプリだけ）で動いています。",
+            _ => "",
+        };
+        let mut about = panel().flex().flex_col().gap_1().child(heading("サービスについて"));
+        for (title, body) in [
+            ("常時動作", "ログオン前から動き、ブラウザー（https://localhost:47800/）からも使えます。ログインできるのは TsumikiWinUsers のメンバーです。"),
+            ("コンテナの自動起動", "サービスの起動時と Windows へのサインイン時に、各ユーザーが「自動」にしたコンテナを本人の権限で起動します。"),
+            ("必要な権限", "サービスの画面からは、管理者モードのログインで操作できます。登録・解除・開始・停止・起動方法の変更には、管理者権限の確認（UAC）が出ます。"),
+            ("登録を解除しても残るもの", "%ProgramFiles%\\TsumikiWin の設定・データ・ログと、許可グループ TsumikiWinUsers。"),
+        ] {
+            about = about.child(div().child(title)).child(muted(body));
+        }
+        out.child(muted(summary))
+            .child(
+                panel()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(heading("TsumikiWinSvc"))
+                    .child(service_badge(&s))
+                    .child(muted(if standalone { "この画面: 単体モード" } else { "この画面: サービス連携モード" }))
+                    .child(div().flex_1())
+                    .child(actions),
+            )
+            .child(types)
+            .child(about)
     }
 
     fn autostart_panel(&mut self, cx: &mut Context<Self>) -> Div {
@@ -218,13 +235,21 @@ impl App {
         if latest.is_object() {
             let version = text(latest, "version");
             up = up.child(div().child(format!("新しい版 {version}"))).child(div().text_size(px(12.)).child(text(latest, "notes")));
+            up = up.child(muted("GitHub から配布物をダウンロードし、ハッシュを確かめて入れ替えます。"));
             let url = text(latest, "url");
             up = up.child(div().flex().child(btn("release-page", "リリースのページ ↗").on_click(move |_, _, cx| cx.open_url(&url))));
             if update["supported"] == true {
                 let running = update["service_running"] == true;
                 let label = if running { "サービスを停止して更新".to_string() } else { format!("{version} に更新") };
-                let msg =
-                    format!("{version} に更新します。{}よろしいですか？", if running { "サービスを停止して更新します。" } else { "" });
+                let how = if running {
+                    "稼働中のサービス TsumikiWinSvc を停止し、入れ替えた後に開始し直します（接続しているすべてのユーザーの画面が切断されます）。"
+                } else {
+                    "アプリを再起動します。サービスが登録されているときは、管理者権限の確認（UAC）が出ます。"
+                };
+                let msg = format!(
+                    "TsumikiWin を {} から {version} に更新します。\n{how}\n実行中のジョブ・スケジュール・ターミナルは中断します。コンテナは止まりません。設定・データ・ログは残ります。",
+                    text(&update, "current")
+                );
                 up = up.child(div().flex().child(btn("apply", label).primary().disabled(update["needs_admin"] == true).on_click(
                     cx.listener(move |_, _, w, cx| {
                         let version = version.clone();
@@ -233,6 +258,7 @@ impl App {
                             path: "/update/apply".into(),
                             body: Some(json!({ "version": version, "stop_service": running })),
                             done: "更新しました",
+                            confirm: None,
                         };
                         form::confirm(cx.weak_entity(), msg.clone(), "更新する", req, w, cx);
                     }),

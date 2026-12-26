@@ -4,6 +4,8 @@ use super::{btn, muted, CON, CONINK, NG};
 use crate::client::{Client, TermIn};
 use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::Dimensions;
+use alacritty_terminal::index::{Column, Line, Point as Cell, Side};
+use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::color::Colors;
 use alacritty_terminal::term::{Config, Term, TermMode};
@@ -11,7 +13,9 @@ use alacritty_terminal::vte::ansi::{Color, CursorShape, Processor};
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::WindowExt;
 use gpui_kit::*;
+use std::cell::Cell as StdCell;
 use std::ops::Range;
+use std::rc::Rc;
 use std::sync::Arc;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
@@ -124,19 +128,44 @@ impl EventListener for Reply {
     }
 }
 
-const COLS: u16 = 100;
-const ROWS: u16 = 30;
+const FONT_SIZE: f32 = 12.;
+const LINE_HEIGHT: f32 = 16.;
+/// ダイアログの幅と、端末の左右の余白の合計。
+const WIDTH: f32 = 960.;
+const PADDING: f32 = 56.;
 
-struct Size;
+/// 端末の桁と行。
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Size {
+    cols: u16,
+    rows: u16,
+}
+
+impl Default for Size {
+    fn default() -> Self {
+        Self { cols: 100, rows: 30 }
+    }
+}
+
+impl Size {
+    /// ウィンドウの大きさと文字の幅から決める。
+    fn fit(width: f32, height: f32, char_width: f32) -> Self {
+        let cols = ((WIDTH.min(width - 40.) - PADDING) / char_width.max(1.)) as u16;
+        // 見出し・ボタン・説明と、ダイアログの余白の分を引く
+        let rows = ((height - 280.) / LINE_HEIGHT) as u16;
+        Self { cols: cols.clamp(20, 300), rows: rows.clamp(5, 100) }
+    }
+}
+
 impl Dimensions for Size {
     fn total_lines(&self) -> usize {
-        ROWS as usize
+        usize::from(self.rows)
     }
     fn screen_lines(&self) -> usize {
-        ROWS as usize
+        usize::from(self.rows)
     }
     fn columns(&self) -> usize {
-        COLS as usize
+        usize::from(self.cols)
     }
 }
 
@@ -150,13 +179,18 @@ pub struct Terminal {
     ended: Option<String>,
     focus: FocusHandle,
     generation: u32,
+    size: Size,
+    char_width: f32,
+    /// 画面に描いた端末の文字の左上
+    origin: Rc<StdCell<gpui_kit::Point<Pixels>>>,
+    dragging: bool,
 }
 
 impl Terminal {
     fn connect(&mut self, shell: &'static str, cx: &mut Context<Self>) {
-        let (input, mut output) = self.client.terminal(&self.id, shell, COLS, ROWS);
+        let (input, mut output) = self.client.terminal(&self.id, shell, self.size.cols, self.size.rows);
         self.shell = shell;
-        self.term = Term::new(Config::default(), &Size, Reply(input.clone()));
+        self.term = Term::new(Config::default(), &self.size, Reply(input.clone()));
         self.parser = Processor::new();
         self.input = input;
         self.ended = None;
@@ -184,10 +218,53 @@ impl Terminal {
         cx.notify();
     }
 
+    /// ウィンドウの大きさに合わせる。
+    fn fit(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let text = window.text_system();
+        let id = text.resolve_font(&font("Consolas"));
+        self.char_width = text.advance(id, px(FONT_SIZE), 'm').map_or(FONT_SIZE * 0.6, |s| f32::from(s.width));
+        let view = window.viewport_size();
+        let size = Size::fit(f32::from(view.width), f32::from(view.height), self.char_width);
+        if size != self.size {
+            self.size = size;
+            self.term.resize(size);
+            let _ = self.input.send(TermIn::Resize(size.cols, size.rows));
+            cx.notify();
+        }
+    }
+
+    /// マウスの位置のセルと、その左右どちら側か。
+    fn cell(&self, at: gpui_kit::Point<Pixels>) -> (Cell, Side) {
+        let origin = self.origin.get();
+        let x = f32::from(at.x - origin.x).max(0.) / self.char_width.max(1.);
+        let y = f32::from(at.y - origin.y).max(0.) / LINE_HEIGHT;
+        let column = (x as usize).min(usize::from(self.size.cols) - 1);
+        let line = (y as i32).min(i32::from(self.size.rows) - 1) - self.term.grid().display_offset() as i32;
+        let side = if x.fract() < 0.5 { Side::Left } else { Side::Right };
+        (Cell::new(Line(line), Column(column)), side)
+    }
+
+    fn copy(&self, cx: &mut gpui_kit::App) -> bool {
+        match self.term.selection_to_string().filter(|s| !s.is_empty()) {
+            Some(s) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(s));
+                true
+            }
+            None => false,
+        }
+    }
+
     fn key(&mut self, e: &KeyDownEvent, cx: &mut Context<Self>) {
         let k = &e.keystroke;
         let app_cursor = self.term.mode().contains(TermMode::APP_CURSOR);
         let arrow = |c: char| format!("\x1b{}{c}", if app_cursor { 'O' } else { '[' });
+        // 範囲を選んでいるときの Ctrl+C はコピー。それ以外は中断を送る
+        if k.modifiers.control && k.key == "c" && self.copy(cx) {
+            self.term.selection = None;
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         let data: String = if k.modifiers.control && k.key == "v" {
             cx.read_from_clipboard().and_then(|c| c.text()).unwrap_or_default().replace("\r\n", "\r").replace('\n', "\r")
         } else if k.modifiers.control {
@@ -217,6 +294,7 @@ impl Terminal {
                 },
             }
         };
+        self.term.selection = None;
         let _ = self.input.send(TermIn::Data(data.into_bytes()));
         cx.stop_propagation();
     }
@@ -291,7 +369,7 @@ fn dim(c: u32) -> u32 {
 
 /// 端末の画面を、行ごとの文字と色にする。
 fn screen<T: EventListener>(term: &Term<T>) -> Vec<Row> {
-    let mut rows: Vec<Row> = (0..ROWS).map(|_| Row::default()).collect();
+    let mut rows: Vec<Row> = (0..term.screen_lines()).map(|_| Row::default()).collect();
     let content = term.renderable_content();
     let cursor = (content.cursor.shape != CursorShape::Hidden).then_some(content.cursor.point);
     for c in content.display_iter {
@@ -305,8 +383,9 @@ fn screen<T: EventListener>(term: &Term<T>) -> Vec<Row> {
         if c.flags.contains(Flags::DIM) {
             fg = Some(dim(fg.unwrap_or(CONINK)));
         }
-        // 反転とカーソルは、前景と背景を入れ替えて表す
-        if c.flags.contains(Flags::INVERSE) != (cursor == Some(c.point)) {
+        // 反転・カーソル・選んだ範囲は、前景と背景を入れ替えて表す
+        let selected = content.selection.is_some_and(|s| s.contains(c.point));
+        if (c.flags.contains(Flags::INVERSE) != (cursor == Some(c.point))) != selected {
             (fg, bg) = (Some(bg.unwrap_or(CON)), Some(fg.unwrap_or(CONINK)));
         }
         let style = Style {
@@ -331,7 +410,8 @@ fn screen<T: EventListener>(term: &Term<T>) -> Vec<Row> {
 }
 
 impl Render for Terminal {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.fit(window, cx);
         let mut shells = div().flex().gap_1();
         for shell in ["sh", "bash"] {
             let b = btn(shell, shell);
@@ -345,17 +425,36 @@ impl Render for Terminal {
             .id("screen")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|t, e, _, cx| t.key(e, cx)))
-            .on_click(cx.listener(|t, _, w, cx| w.focus(&t.focus, cx)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|t, e: &MouseDownEvent, w, cx| {
+                    w.focus(&t.focus, cx);
+                    let (point, side) = t.cell(e.position);
+                    t.term.selection = Some(Selection::new(SelectionType::Simple, point, side));
+                    t.dragging = true;
+                    cx.notify();
+                }),
+            )
+            .on_mouse_move(cx.listener(|t, e: &MouseMoveEvent, _, cx| {
+                if t.dragging && e.pressed_button == Some(MouseButton::Left) {
+                    let (point, side) = t.cell(e.position);
+                    if let Some(s) = &mut t.term.selection {
+                        s.update(point, side);
+                    }
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(MouseButton::Left, cx.listener(|t, _, _, _| t.dragging = false))
             .p_2()
             .rounded(px(8.))
             .bg(rgb(CON))
             .text_color(rgb(CONINK))
             .font_family("Consolas")
-            .text_size(px(12.))
-            .children(screen(&self.term).into_iter().map(|r| {
+            .text_size(px(FONT_SIZE))
+            .child(div().relative().child(origin_probe(self.origin.clone())).children(screen(&self.term).into_iter().map(|r| {
                 let styles = r.styles.into_iter().map(|(range, style)| (range, HighlightStyle::from(style)));
-                div().h(px(16.)).whitespace_nowrap().child(StyledText::new(r.text).with_highlights(styles))
-            }));
+                div().h(px(LINE_HEIGHT)).whitespace_nowrap().child(StyledText::new(r.text).with_highlights(styles))
+            })));
         div()
             .flex()
             .flex_col()
@@ -363,16 +462,31 @@ impl Render for Terminal {
             .child(shells)
             .children(self.ended.clone().map(|r| div().text_color(rgb(NG)).child(r)))
             .child(screen)
-            .child(muted("入力は端末をクリックしてから。Ctrl+V は貼り付け。"))
-            .child(div().flex().justify_end().child(btn("close", "閉じる").on_click(|_, w, cx| w.close_dialog(cx))))
+            .child(muted("入力は端末をクリックしてから。ドラッグで範囲を選んで Ctrl+C でコピー、Ctrl+V で貼り付け。"))
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(btn("copy", "選んだ範囲をコピー").on_click(cx.listener(|t, _, _, cx| {
+                        t.copy(cx);
+                    })))
+                    .child(btn("close", "閉じる").on_click(|_, w, cx| w.close_dialog(cx))),
+            )
     }
+}
+
+/// 文字の描画位置を覚える（マウスの位置をセルに直すため）。
+fn origin_probe(origin: Rc<StdCell<gpui_kit::Point<Pixels>>>) -> impl IntoElement {
+    canvas(move |bounds, _, _| origin.set(bounds.origin), |_, _, _, _| {}).absolute().size_full()
 }
 
 pub fn open_terminal(client: Arc<Client>, id: &str, name: &str, window: &mut Window, cx: &mut gpui_kit::App) {
     let id = id.to_string();
     let view = cx.new(|cx| {
         let (input, _) = tokio::sync::mpsc::unbounded_channel();
-        let term = Term::new(Config::default(), &Size, Reply(input.clone()));
+        let size = Size::default();
+        let term = Term::new(Config::default(), &size, Reply(input.clone()));
         let mut t = Terminal {
             client,
             id,
@@ -383,6 +497,10 @@ pub fn open_terminal(client: Arc<Client>, id: &str, name: &str, window: &mut Win
             ended: None,
             focus: cx.focus_handle(),
             generation: 0,
+            size,
+            char_width: FONT_SIZE * 0.6,
+            origin: Rc::default(),
+            dragging: false,
         };
         t.connect("sh", cx);
         t
@@ -390,7 +508,9 @@ pub fn open_terminal(client: Arc<Client>, id: &str, name: &str, window: &mut Win
     let focus = view.read(cx).focus.clone();
     let title = format!("ターミナル: {name}");
     // Esc はコンテナに送るので、ダイアログは閉じない
-    window.open_dialog(cx, move |d, _, _| d.title(title.clone()).w(px(860.)).keyboard(false).child(view.clone()));
+    window.open_dialog(cx, move |d, w, _| {
+        d.title(title.clone()).w(px(WIDTH).min(w.viewport_size().width - px(40.))).keyboard(false).child(view.clone())
+    });
     window.focus(&focus, cx);
 }
 
@@ -402,9 +522,15 @@ mod tests {
     use alacritty_terminal::vte::ansi::Processor;
 
     #[test]
+    fn size_follows_window() {
+        assert_eq!(Size::fit(1280., 800., 8.), Size { cols: 113, rows: 32 });
+        assert_eq!(Size::fit(100., 100., 8.), Size { cols: 20, rows: 5 });
+    }
+
+    #[test]
     fn colors_of_escape_sequences() {
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut term = Term::new(Config::default(), &Size, Reply(tx));
+        let mut term = Term::new(Config::default(), &Size::default(), Reply(tx));
         let mut parser: Processor = Processor::new();
         parser.advance(&mut term, b"a\x1b[31;1mbc\x1b[0m\x1b[7md\x1b[0m\x1b[38;2;1;2;3;48;5;21me\x1b[0m");
         let row = &screen(&term)[0];

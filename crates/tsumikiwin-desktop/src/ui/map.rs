@@ -2,8 +2,9 @@
 //!
 //! 線の図は、左にイメージ、中央にコンテナ、右にネットワークと保存先を固定の行で並べる。
 
+use super::map_model::{Data, Kind};
 use super::{btn, muted, panel, App, ACCENT, MUTED, OK, PANEL};
-use super::{dialogs, terminal};
+use super::{configure, dialogs, terminal};
 use crate::client::text;
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::Disableable;
@@ -144,10 +145,11 @@ impl App {
         } else {
             self.blocks_view(&map, cx)
         };
-        let mut out = div().flex().flex_col().gap_3().child(switch).child(figure);
+        let mut out = div().flex().flex_col().gap_3().child(switch).child(figure).child(self.toy_box(&map, cx));
         if let Some(c) = containers.iter().find(|c| Some(text(c, "name")) == pick) {
             let (id, name) = (text(c, "id"), text(c, "name"));
             let (logs, term, term_name, re_id, re_name) = (id.clone(), id.clone(), name.clone(), id.clone(), name.clone());
+            let edit_name = name.clone();
             let links: Vec<String> =
                 c["links"].as_array().into_iter().flatten().map(|l| format!("{}:{}", text(l, "to"), l["port"])).collect();
             out = out.child(
@@ -175,6 +177,11 @@ impl App {
                             .child(btn("map-term", "ターミナル").disabled(c["running"] != true).on_click(
                                 cx.listener(move |app, _, w, cx| terminal::open_terminal(app.client.clone(), &term, &term_name, w, cx)),
                             ))
+                            .child(
+                                btn("map-config", "設定を変更・通信を登録")
+                                    .primary()
+                                    .on_click(cx.listener(move |_, _, w, cx| configure::open(cx.weak_entity(), edit_name.clone(), w, cx))),
+                            )
                             .child(btn("map-edit", "設定を変えて作り直す").on_click(cx.listener(move |app, _, w, cx| {
                                 dialogs::recreate(app.client.clone(), cx.weak_entity(), re_id.clone(), re_name.clone(), w, cx)
                             }))),
@@ -182,5 +189,49 @@ impl App {
             );
         }
         out
+    }
+
+    /// おもちゃ箱：どのコンテナも使っていないイメージ・ボリューム・ネットワーク。
+    fn toy_box(&mut self, map: &Value, cx: &mut Context<Self>) -> Div {
+        let data: Data = serde_json::from_value(map.clone()).unwrap_or_default();
+        let unused = |kind: Kind| data.items(kind).into_iter().filter(|i| data.users(kind, &i.id).is_empty()).collect::<Vec<_>>();
+        let mut body = panel().flex().flex_col().gap_1().child(div().font_weight(FontWeight::BOLD).child("おもちゃ箱（未使用）"));
+        for (kind, label) in [(Kind::Image, "イメージ"), (Kind::Store, "ボリューム"), (Kind::Net, "ネットワーク")] {
+            let mut row = div().flex().flex_wrap().items_center().gap_2().child(div().w(px(100.)).child(muted(label)));
+            let items = unused(kind);
+            if items.is_empty() {
+                row = row.child(muted("なし"));
+            }
+            for (i, item) in items.into_iter().enumerate() {
+                let name = super::map_model::short(&item.id);
+                if kind == Kind::Image {
+                    let image = item.id.clone();
+                    row = row.child(btn(format!("toy-image-{i}"), format!("{name} を実行")).on_click(
+                        cx.listener(move |app, _, w, cx| dialogs::run(app.client.clone(), cx.weak_entity(), image.clone(), w, cx)),
+                    ));
+                } else {
+                    row = row.child(div().px_2().rounded(px(6.)).border_1().border_color(rgb(super::LINE)).child(name));
+                }
+            }
+            body = body.child(row);
+        }
+        body.child(
+            div()
+                .flex()
+                .gap_2()
+                .pt_2()
+                .child(
+                    btn("toy-net", "＋ ネットワーク")
+                        .on_click(cx.listener(|_, _, w, cx| dialogs::create_named(cx.weak_entity(), "/networks", w, cx))),
+                )
+                .child(
+                    btn("toy-volume", "＋ ボリューム")
+                        .on_click(cx.listener(|_, _, w, cx| dialogs::create_named(cx.weak_entity(), "/volumes", w, cx))),
+                )
+                .child(
+                    btn("toy-run", "＋ コンテナ実行")
+                        .on_click(cx.listener(|app, _, w, cx| dialogs::run(app.client.clone(), cx.weak_entity(), String::new(), w, cx))),
+                ),
+        )
     }
 }

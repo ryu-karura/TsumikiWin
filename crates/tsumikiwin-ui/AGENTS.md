@@ -13,6 +13,7 @@ Web UI。Leptos 0.8 の CSR を wasm32 にビルドし（`trunk build`）、`tsu
 - `src/update.rs`：更新（設定ページのパネル、トップバーの「更新あり」、変更履歴の表示）
 - `src/map.rs`：接続図（データ、設定の変更、線の図）。線の図の線は描画の後に要素の位置を測って SVG で描く。入力欄は行の増減のときだけ作り直す
 - `src/map/layout.rs`：積み木の図のタブの組分け・配置・線の通り道の計算（画面に触れない。テストあり）。画面アプリ（`tsumikiwin-desktop` の `ui/blocks.rs`）も同じファイルを読み込むため、`super::Data` の使う項目を増やしたら両方を直す。`src/map/blocks.rs`：その描画
+- `src/map/model.rs`・`src/template.rs`・`src/schedule_model.rs`・`src/console_model.rs`・`src/build_model.rs`：画面に触れない型・計算・文言。画面アプリも同じファイルを読み込むため、Leptos と DOM を使わない。変えたら `cargo test -p tsumikiwin-desktop` も通す
 - `src/schedule.rs`：スケジュール（一覧、編集、実行の記録）
 - `src/terminal.rs`：コンテナのターミナル（同梱の xterm.js を `wasm_bindgen` で呼ぶ。通信の形式は `tsumikiwin-api` の `ws::container_exec`）
 - `vendor/`：同梱している xterm.js。編集しない。更新の手順は `vendor/README.md`

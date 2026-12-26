@@ -49,7 +49,7 @@ fn bar() -> Div {
 fn remove_button(id: String, message: String, method: &'static str, path: &'static str, body: Value, cx: &mut Context<App>) -> Button {
     btn(id, "削除").danger().on_click(cx.listener(move |_, _, w, cx| {
         let body = body.clone();
-        let req = move || Request { method, path: path.into(), body: Some(body.clone()), done: "削除しました" };
+        let req = move || Request { method, path: path.into(), body: Some(body.clone()), done: "削除しました", confirm: None };
         form::confirm(cx.weak_entity(), message.clone(), "削除", req, w, cx);
     }))
 }
@@ -174,6 +174,7 @@ impl App {
                         path: "/containers/actions".into(),
                         body: Some(body.clone()),
                         done: "削除しました",
+                        confirm: None,
                     };
                     form::confirm(cx.weak_entity(), msg, "削除", req, w, cx);
                 } else {
@@ -260,10 +261,13 @@ impl App {
             .child(btn("import", "インポート").on_click(cx.listener(|_, _, w, cx| dialogs::import(cx.weak_entity(), false, w, cx))))
             .child(btn("registry", "レジストリ").on_click(cx.listener(|_, _, w, cx| dialogs::registry(cx.weak_entity(), w, cx))))
             .child(btn("prune", "クリーンアップ").on_click(cx.listener(|_, _, w, cx| {
-                let req =
-                    || Request {
-                        method: "POST", path: "/images/prune".into(), body: Some(json!({ "all": false })), done: "削除しました"
-                    };
+                let req = || Request {
+                    method: "POST",
+                    path: "/images/prune".into(),
+                    body: Some(json!({ "all": false })),
+                    done: "削除しました",
+                    confirm: None,
+                };
                 form::confirm(cx.weak_entity(), "未使用（dangling）のイメージを削除します。よろしいですか？".into(), "削除", req, w, cx);
             })));
         div().flex().flex_col().gap_3().child(top).child(table(
@@ -314,7 +318,13 @@ impl App {
                 top.child(btn("import", "インポート").on_click(cx.listener(|_, _, w, cx| dialogs::import(cx.weak_entity(), true, w, cx))));
         }
         top = top.child(btn("prune", "クリーンアップ").on_click(cx.listener(move |_, _, w, cx| {
-            let req = move || Request { method: "POST", path: format!("{path}/prune"), body: Some(json!({})), done: "削除しました" };
+            let req = move || Request {
+                method: "POST",
+                path: format!("{path}/prune"),
+                body: Some(json!({})),
+                done: "削除しました",
+                confirm: None,
+            };
             form::confirm(cx.weak_entity(), "使っていないものを削除します。よろしいですか？".into(), "削除", req, w, cx);
         })));
         div().flex().flex_col().gap_3().child(top).child(table(&["名前", "ドライバ", ""], &[300., 150., 300.], rows))
@@ -373,7 +383,7 @@ impl App {
             let id = item["id"].as_i64().unwrap_or(0);
             let spec = item["spec"].clone();
             let running = item["running"] == true;
-            let steps = dialogs::step_lines(&spec["steps"]);
+            let (when, steps) = dialogs::schedule_summary(&spec);
             let last = &item["last"];
             let last = if last.is_null() { "まだありません".into() } else { outcome_label(&text(last, "outcome")).to_string() };
             let (edit, name) = (spec.clone(), text(&spec, "name"));
@@ -384,14 +394,18 @@ impl App {
                 btn(format!("cancel-{id}"), "取消").disabled(!running).on_click(
                     cx.listener(move |app, _, _, cx| app.act("POST", format!("/schedules/{id}/cancel"), None, "取り消しました", cx)),
                 ),
-                btn(format!("runs-{id}"), "実行の記録").on_click(cx.listener(move |app, _, w, cx| {
-                    dialogs::inspect(app.client.clone(), "GET", format!("/schedules/{id}/runs"), None, w, cx)
-                })),
+                btn(format!("runs-{id}"), "実行の記録")
+                    .on_click(cx.listener(move |app, _, w, cx| dialogs::schedule_history(app.client.clone(), id, w, cx))),
                 btn(format!("edit-{id}"), "編集")
                     .on_click(cx.listener(move |_, _, w, cx| dialogs::schedule(cx.weak_entity(), Some((id, edit.clone())), w, cx))),
                 btn(format!("rm-{id}"), "削除").danger().on_click(cx.listener(move |_, _, w, cx| {
-                    let req =
-                        move || Request { method: "DELETE", path: format!("/schedules/{id}"), body: None, done: "削除しました" };
+                    let req = move || Request {
+                        method: "DELETE",
+                        path: format!("/schedules/{id}"),
+                        body: None,
+                        done: "削除しました",
+                        confirm: None,
+                    };
                     form::confirm(cx.weak_entity(), format!("スケジュール {name} を削除します。よろしいですか？"), "削除", req, w, cx);
                 })),
             ];
@@ -407,8 +421,8 @@ impl App {
                             .flex_col()
                             .gap_1()
                             .child(div().font_weight(FontWeight::BOLD).child(text(&spec, "name")))
-                            .child(muted(dialogs::when_text(&spec["when"])))
-                            .children(steps.lines().enumerate().map(|(i, l)| div().text_size(px(12.)).child(format!("{}. {l}", i + 1))))
+                            .child(muted(when))
+                            .children(steps.into_iter().enumerate().map(|(i, l)| div().text_size(px(12.)).child(format!("{}. {l}", i + 1))))
                             .child(muted(format!(
                                 "次回 {} / 前回 {last}{}",
                                 dialogs::fmt_time(item["next_run"].as_i64().unwrap_or(0)),
