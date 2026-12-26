@@ -1,6 +1,7 @@
 //! コンテナの作成・実行と、端末の終了の表示。
 
 use serde_json::Value;
+use wslc_commands::RunSpec;
 
 /// タグ・ダイジェストと、Docker Hub の省略できる部分を除いたイメージ名。
 pub fn image_repo(image: &str) -> &str {
@@ -20,6 +21,68 @@ pub fn same_image_first(mut list: Vec<Value>, image: &str) -> Vec<Value> {
         list.sort_by_key(|x| image_repo(x["spec"]["image"].as_str().unwrap_or("")) != image_repo(image));
     }
     list
+}
+
+/// 作成・実行の入力欄の値。複数の値を取る欄は 1 行 1 件。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RunInput {
+    pub image: String,
+    pub name: String,
+    pub ports: String,
+    pub volumes: String,
+    pub env: String,
+    pub command: String,
+    pub restart: String,
+    pub cpus: String,
+    pub memory: String,
+    pub gpus: bool,
+    pub rm: bool,
+}
+
+/// 入力欄の行（空行は除く）。
+pub fn lines(s: &str) -> Vec<String> {
+    s.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect()
+}
+
+impl RunInput {
+    /// 保存された実行設定（`RunSpec`）を入力欄の値にする。
+    pub fn from_spec(spec: &Value) -> Self {
+        let s: RunSpec = serde_json::from_value(spec.clone()).unwrap_or_default();
+        Self {
+            image: s.image,
+            name: s.name.unwrap_or_default(),
+            ports: s.ports.join("\n"),
+            volumes: s.volumes.join("\n"),
+            env: s.env.join("\n"),
+            command: s.command.join("\n"),
+            restart: s.restart.unwrap_or_default(),
+            cpus: s.cpus.unwrap_or_default(),
+            memory: s.memory.unwrap_or_default(),
+            gpus: s.gpus,
+            rm: s.rm,
+        }
+    }
+
+    /// 送る実行設定と、指定から外した環境変数の名前（[`split_env`]）。
+    pub fn to_spec(&self, masked: &[String]) -> (RunSpec, Vec<String>) {
+        let opt = |s: &str| Some(s.trim().to_string()).filter(|s| !s.is_empty());
+        let (env, unfilled) = split_env(lines(&self.env), masked);
+        let spec = RunSpec {
+            image: self.image.trim().to_string(),
+            name: opt(&self.name),
+            ports: lines(&self.ports),
+            volumes: lines(&self.volumes),
+            env,
+            restart: opt(&self.restart),
+            pull: None,
+            rm: self.rm,
+            gpus: self.gpus,
+            cpus: opt(&self.cpus),
+            memory: opt(&self.memory),
+            command: lines(&self.command),
+        };
+        (spec, unfilled)
+    }
 }
 
 /// 環境変数の行を、送る行と、指定から外す変数名に分ける。履歴に値を残していない変数が空のままなら外す
@@ -72,6 +135,15 @@ mod tests {
         assert_eq!(exit_text(Some(130)), "終了しました（終了コード 130）");
         assert!(exit_text(Some(127)).contains("別のシェル"));
         assert!(exit_text(None).contains("起動できません"));
+    }
+
+    #[test]
+    fn run_input_round_trip() {
+        let spec = json!({ "image": "nginx", "name": "web", "ports": ["80:80"], "env": ["A=", "B=1"], "rm": true });
+        let input = RunInput::from_spec(&spec);
+        let (out, unfilled) = input.to_spec(&["A".to_string()]);
+        assert_eq!((out.image.as_str(), out.name.as_deref(), out.rm), ("nginx", Some("web"), true));
+        assert_eq!((out.env, unfilled), (vec!["B=1".to_string()], vec!["A".to_string()]));
     }
 
     #[test]

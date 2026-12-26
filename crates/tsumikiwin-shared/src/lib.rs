@@ -11,4 +11,5 @@ pub mod reply;
 pub mod runs;
 pub mod schedule;
 pub mod secrets;
+pub mod stats;
 pub mod template;

@@ -8821,6 +8821,7 @@ dependencies = [
  "tokio-tungstenite 0.29.0",
  "tower",
  "tracing",
+ "tsumikiwin-shared",
  "winauth",
  "wslc-commands",
  "wslc-model",

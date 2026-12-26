@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::time::Duration;
 use tsumikiwin_shared::ports::PublishedPort;
-use tsumikiwin_shared::runs::{same_image_first, split_env};
+use tsumikiwin_shared::runs::{same_image_first, RunInput};
 use tsumikiwin_shared::template::parse_template;
 
 /// 一定間隔で `f` を呼ぶ。呼び出したコンポーネントが破棄されたら止める（破棄済みのシグナルに触れないため）。
@@ -59,9 +59,6 @@ fn use_list(path: &'static str) -> (RwSignal<Vec<Value>>, RwSignal<String>, RwSi
     (rows, error, bump)
 }
 
-/// 系列の値を計算する関数（サンプル列、現在のサンプル、コンテナ名、添字）。
-type ValueFn<'a> = &'a dyn Fn(&[Value], &Value, &str, usize) -> f64;
-
 /// リソース使用量の履歴（サービスが定期収集したもの）を 10 秒ごとに取得する。
 fn use_metrics() -> RwSignal<Vec<Value>> {
     let samples = RwSignal::new(Vec::<Value>::new());
@@ -81,7 +78,8 @@ fn use_metrics() -> RwSignal<Vec<Value>> {
 
 #[component]
 pub fn Home(healthy: RwSignal<Option<bool>>, version: RwSignal<String>, session: String) -> impl IntoView {
-    use crate::charts::{fmt_bytes, fmt_percent, names_of, value_of, LineChart, Series, COLORS};
+    use crate::charts::{fmt_bytes, fmt_percent, LineChart, Series, COLORS};
+    use tsumikiwin_shared::stats;
     let (containers, _, _) = use_list("/containers?all=true");
     let (images, _, _) = use_list("/images");
     let (volumes, _, _) = use_list("/volumes");
@@ -92,33 +90,17 @@ pub fn Home(healthy: RwSignal<Option<bool>>, version: RwSignal<String>, session:
 
     let ts = move || metrics.get().iter().map(|s| s["t"].as_u64().unwrap_or(0)).collect::<Vec<_>>();
     // 名前ごとの系列を作る共通処理
-    let series_of = move |f: ValueFn, skip_first: bool| -> Vec<Series> {
+    let series_of = move |f: fn(&[Value], &str) -> Vec<f64>| -> Vec<Series> {
         let m = metrics.get();
-        let names = names_of(&m, COLORS.len());
-        names
-            .iter()
+        stats::names(&m, COLORS.len())
+            .into_iter()
             .enumerate()
-            .map(|(k, name)| Series {
-                name: name.clone(),
-                color: COLORS[k % COLORS.len()],
-                values: m.iter().enumerate().skip(usize::from(skip_first)).map(|(i, s)| f(&m, s, name, i)).collect(),
-            })
+            .map(|(k, name)| Series { values: f(&m, &name), color: COLORS[k % COLORS.len()], name })
             .collect()
     };
-    let cpu = move || series_of(&|_, s, n, _| value_of(s, n, "cpu"), false);
-    let mem = move || series_of(&|_, s, n, _| value_of(s, n, "mem"), false);
-    // ネットワークはカウンタの累計なので、前回との差を秒あたりに直す
-    let net = move || {
-        series_of(
-            &|m, s, n, i| {
-                let cur = value_of(s, n, "net_rx") + value_of(s, n, "net_tx");
-                let prev = value_of(&m[i - 1], n, "net_rx") + value_of(&m[i - 1], n, "net_tx");
-                let dt = (s["t"].as_u64().unwrap_or(0).saturating_sub(m[i - 1]["t"].as_u64().unwrap_or(0))).max(1) as f64;
-                ((cur - prev) / dt).max(0.0)
-            },
-            true,
-        )
-    };
+    let cpu = move || series_of(|m, n| stats::series(m, n, "cpu"));
+    let mem = move || series_of(|m, n| stats::series(m, n, "mem"));
+    let net = move || series_of(stats::net_rate);
     let net_ts = move || ts().into_iter().skip(1).collect::<Vec<_>>();
     let latest = move || metrics.get().last().and_then(|s| s["containers"].as_array().cloned()).unwrap_or_default();
     let fmt_rate: fn(f64) -> String = |v| format!("{}/s", fmt_bytes(v));
@@ -199,18 +181,7 @@ pub fn Containers() -> impl IntoView {
     let (rows, error, bump) = use_list("/containers?all=true");
     let (stats, _, _) = use_list("/containers/stats");
     let browser = BrowserPorts::new();
-    let stat_of = move |id: &str, key: &str| -> String {
-        stats
-            .get()
-            .iter()
-            .find(|s| s["ID"].as_str() == Some(id))
-            .map(|s| match &s[key] {
-                Value::String(t) => t.clone(),
-                Value::Null => String::new(),
-                v => v.to_string(),
-            })
-            .unwrap_or_else(|| "—".into())
-    };
+    let stat_of = move |id: &str, col: usize| -> String { tsumikiwin_shared::stats::cells(&stats.get(), id)[col].clone() };
     let selected = RwSignal::new(HashSet::<String>::new());
     let only_running = RwSignal::new(false);
     let query = RwSignal::new(String::new());
@@ -298,9 +269,9 @@ pub fn Containers() -> impl IntoView {
                                 <td>{name}</td>
                                 <td>{r["summary"]["Image"].as_str().unwrap_or("").to_string()}</td>
                                 <td><span class="badge" class:run=running>{r["summary"]["State"].as_str().unwrap_or("").to_string()}</span></td>
-                                <td>{move || stat_of(&sid, "CPUPerc")}</td>
-                                <td>{move || { let u = stat_of(&sid2, "MemUsage"); let p = stat_of(&sid2, "MemPerc"); if p == "—" { u } else { format!("{u}（{p}）") } }}</td>
-                                <td>{move || stat_of(&sid3, "PIDs")}</td>
+                                <td>{move || stat_of(&sid, 0)}</td>
+                                <td>{move || stat_of(&sid2, 1)}</td>
+                                <td>{move || stat_of(&sid3, 2)}</td>
                                 <td class="ports">{ports_cell(&r["published"], &ports, running, browser)}</td>
                                 <td><button class="pill" class:on=is_auto disabled=move || !auto.available() aria-pressed=move || is_auto.get().to_string()
                                     title=move || if is_auto.get() { "自動起動します。クリックで手動に戻します" } else { "手動起動です。クリックで自動起動にします" }
@@ -388,21 +359,20 @@ pub(crate) fn RunDialog(
     let saved = RwSignal::new(String::new());
 
     let fill = move |s: &Value| {
-        let text = |k: &str| s[k].as_str().unwrap_or("").to_string();
-        let list = |k: &str| s[k].as_array().map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("\n")).unwrap_or_default();
+        let i = RunInput::from_spec(s);
         if fixed.with_value(String::is_empty) {
-            image.set(text("image"));
+            image.set(i.image);
         }
-        name.set(text("name"));
-        ports.set(list("ports"));
-        volumes.set(list("volumes"));
-        env.set(list("env"));
-        restart.set(text("restart"));
-        command.set(list("command"));
-        cpus.set(text("cpus"));
-        memory.set(text("memory"));
-        gpus.set(s["gpus"] == true);
-        rm.set(s["rm"] == true);
+        name.set(i.name);
+        ports.set(i.ports);
+        volumes.set(i.volumes);
+        env.set(i.env);
+        restart.set(i.restart);
+        command.set(i.command);
+        cpus.set(i.cpus);
+        memory.set(i.memory);
+        gpus.set(i.gpus);
+        rm.set(i.rm);
     };
     if let Some(r) = &recreate {
         fill(&r.spec);
@@ -428,21 +398,27 @@ pub(crate) fn RunDialog(
     load_history();
 
     // 履歴から入力した環境変数のうち、値が空のままの行。空の値で上書きしないように、指定から外す
-    let env_split = move || masked.with_untracked(|m| split_env(lines(&env.get_untracked()), m));
-    let env_lines = move || env_split().0;
-    let body = move || {
-        let opt = |s: String| if s.is_empty() { Value::Null } else { Value::String(s) };
-        json!({ "image": image.get_untracked().trim(), "name": opt(name.get_untracked()), "ports": lines(&ports.get_untracked()),
-                "volumes": lines(&volumes.get_untracked()), "env": env_lines(), "restart": opt(restart.get_untracked()),
-                "command": lines(&command.get_untracked()), "cpus": opt(cpus.get_untracked()), "memory": opt(memory.get_untracked()),
-                "gpus": gpus.get_untracked(), "rm": rm.get_untracked() })
+    let input = move || RunInput {
+        image: image.get_untracked(),
+        name: name.get_untracked(),
+        ports: ports.get_untracked(),
+        volumes: volumes.get_untracked(),
+        env: env.get_untracked(),
+        command: command.get_untracked(),
+        restart: restart.get_untracked(),
+        cpus: cpus.get_untracked(),
+        memory: memory.get_untracked(),
+        gpus: gpus.get_untracked(),
+        rm: rm.get_untracked(),
     };
+    let to_spec = move || masked.with_untracked(|m| input().to_spec(m));
+    let body = move || json!(to_spec().0);
     let original = recreate.as_ref().map(|r| (r.id.clone(), r.name.clone()));
     let original_name = original.as_ref().map(|o| o.1.clone()).unwrap_or_default();
     let run = {
         let original = original.clone();
         move |create_only: bool| {
-            let blank = env_split().1;
+            let blank = to_spec().1;
             if !blank.is_empty()
                 && !confirm(&format!(
                     "値が空の環境変数（{}）は指定せずに作成します（イメージに既定値があれば使われます）。よろしいですか？",

@@ -16,9 +16,13 @@ fn ports(v: &Value) -> Vec<String> {
             if port.is_empty() {
                 continue;
             }
-            let ip = h["HostIp"].as_str().unwrap_or("");
-            // IPv6 の待ち受けは指定できないため、IP を付けるのは特定の IPv4 だけ
-            let ip = if ip.is_empty() || ip == "0.0.0.0" || ip.contains(':') { String::new() } else { format!("{ip}:") };
+            let ip = match h["HostIp"].as_str().unwrap_or("") {
+                "" | "0.0.0.0" | "::" => String::new(),
+                "::1" => "127.0.0.1:".to_string(),
+                // 特定の IPv6 は指定できない。IP を外すとすべてのアドレスに公開されるため、公開しない
+                v6 if v6.contains(':') => continue,
+                v4 => format!("{v4}:"),
+            };
             let p = format!("{ip}{port}:{container}");
             if !out.contains(&p) {
                 out.push(p);
@@ -26,6 +30,16 @@ fn ports(v: &Value) -> Vec<String> {
         }
     }
     out
+}
+
+/// 作り直しで指定できない公開ポート（特定の IPv6 での待ち受け）があるか。
+pub(crate) fn has_unsupported_publish(v: &Value) -> bool {
+    [&v["HostConfig"]["PortBindings"], &v["NetworkSettings"]["Ports"]]
+        .into_iter()
+        .filter_map(Value::as_object)
+        .flat_map(|o| o.values())
+        .flat_map(|hosts| hosts.as_array().into_iter().flatten())
+        .any(|h| h["HostIp"].as_str().is_some_and(|ip| ip.contains(':') && ip != "::" && ip != "::1"))
 }
 
 fn mounts(v: &Value) -> Vec<String> {
@@ -83,6 +97,9 @@ pub fn from_inspect(v: &Value) -> (RunSpec, Vec<String>) {
 
     let mut notes =
         vec!["読み取れない設定（GPU、ラベル、追加のネットワーク接続など）は引き継がれません。内容を確認してください".to_string()];
+    if has_unsupported_publish(v) {
+        notes.push("特定の IPv6 アドレスで待ち受けるポートは指定できないため、公開しません".into());
+    }
     let networks: Vec<&str> =
         v["NetworkSettings"]["Networks"].as_object().into_iter().flatten().map(|(k, _)| k.as_str()).filter(|k| *k != "bridge").collect();
     if !networks.is_empty() {
@@ -125,6 +142,15 @@ mod tests {
         assert_eq!(s.command.len(), 3);
         assert!(notes.iter().any(|n| n.contains("back")));
         assert!(wslc_commands::container_run(&s, false).is_ok());
+    }
+
+    #[test]
+    fn specific_ipv6_is_not_widened() {
+        let port = |ip: &str| json!({ "HostConfig": { "PortBindings": { "80/tcp": [{ "HostIp": ip, "HostPort": "8080" }] } } });
+        assert_eq!(from_inspect(&port("::1")).0.ports, ["127.0.0.1:8080:80/tcp"]);
+        let (s, notes) = from_inspect(&port("fd00::1"));
+        assert!(s.ports.is_empty());
+        assert!(notes.iter().any(|n| n.contains("IPv6")));
     }
 
     #[test]

@@ -178,7 +178,7 @@ pub fn start_then(
             j.exit_code = exit;
             j.log.join("\n")
         };
-        state2.jobs.push(&id2, format!("[終了] {final_state:?} 終了コード={exit:?}"));
+        let code = exit.map_or_else(String::new, |c| format!("（終了コード {c}）"));
         // コンソールには末尾の 60 行だけ
         let tail: Vec<&str> = log.lines().rev().take(60).collect::<Vec<_>>().into_iter().rev().collect();
         let outcome = match final_state {
@@ -188,6 +188,7 @@ pub fn start_then(
             JobState::Timeout => "timeout",
             JobState::Running => "running",
         };
+        state2.jobs.push(&id2, format!("[終了] {}{code}", tsumikiwin_shared::reply::outcome_label(outcome)));
         state2.console.finish(&ckey, cseq, outcome, exit, t0.elapsed().as_millis() as u64, &tail.join("\n"));
         let rec = JobRecord {
             id: id2.clone(),

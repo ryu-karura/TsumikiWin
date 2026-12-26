@@ -15,6 +15,76 @@ pub const OPS: [(&str, &str); 7] = [
     ("backup", "ボリュームをバックアップ"),
 ];
 
+/// 手順の入力欄の値。種類を切り替えても失わないように、すべて文字列で持つ。
+#[derive(Debug, Clone, PartialEq)]
+pub struct StepInput {
+    pub op: String,
+    pub run: String,
+    pub container: String,
+    /// `running` / `stopped`
+    pub state: String,
+    pub command: String,
+    pub volume: String,
+    pub dir: String,
+    pub keep: String,
+    pub image: String,
+    pub timeout: String,
+}
+
+fn num(s: &str) -> u32 {
+    s.trim().parse().unwrap_or(0)
+}
+
+impl StepInput {
+    /// 保存された手順（や見本）から。無い項目は既定値。
+    pub fn from_json(s: &Value) -> Self {
+        let t = |k: &str, d: &str| s[k].as_str().unwrap_or(d).to_string();
+        let n = |k: &str, d: u64| s[k].as_u64().unwrap_or(d).to_string();
+        Self {
+            op: t("op", "start"),
+            run: t("run", "ok"),
+            container: t("container", ""),
+            state: if s["running"] == true { "running" } else { "stopped" }.into(),
+            command: t("command", ""),
+            volume: t("volume", ""),
+            dir: t("dir", ""),
+            keep: n("keep", 0),
+            image: t("image", ""),
+            timeout: n("timeout_min", 60),
+        }
+    }
+
+    /// API に送る形。手順の種類が使う項目だけを入れる。
+    pub fn to_json(&self) -> Value {
+        let op = self.op.trim();
+        let mut v = json!({ "op": op, "run": self.run.trim(), "timeout_min": num(&self.timeout) });
+        if op == "backup" {
+            v["volume"] = json!(self.volume.trim());
+            v["dir"] = json!(self.dir.trim());
+            v["keep"] = json!(num(&self.keep));
+            v["image"] = json!(self.image.trim());
+        } else {
+            v["container"] = json!(self.container.trim());
+        }
+        match op {
+            "exec" | "check" => v["command"] = json!(self.command.trim()),
+            "confirm" => v["running"] = json!(self.state.trim() == "running"),
+            _ => {}
+        }
+        v
+    }
+}
+
+/// 「いつ実行するか」の入力欄の値から、API に送る形を作る。`days` は曜日（0 = 日曜）。
+pub fn when_json(kind: &str, minutes: &str, day: &str, days: &[u64], time: &str, at: &str) -> Value {
+    match kind {
+        "interval" => json!({ "kind": "interval", "minutes": num(minutes) }),
+        "monthly" => json!({ "kind": "monthly", "day": num(day).min(99), "time": time.trim() }),
+        "once" => json!({ "kind": "once", "at": at.trim() }),
+        _ => json!({ "kind": "weekly", "days": days, "time": time.trim() }),
+    }
+}
+
 /// 手順の短い説明（一覧）。
 pub fn step_label(s: &Value) -> String {
     let t = |k: &str| s[k].as_str().unwrap_or("").to_string();

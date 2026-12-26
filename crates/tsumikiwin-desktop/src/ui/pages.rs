@@ -78,8 +78,7 @@ impl App {
             .map(|r| {
                 let s = &r["summary"];
                 let (id, name, running) = (text(s, "ID"), text(r, "name"), r["running"] == true);
-                let stat = stats.iter().find(|x| x["ID"].as_str() == Some(&id));
-                let stat = |k: &str| stat.map_or_else(|| "—".to_string(), |x| text(x, k));
+                let [cpu, mem, pids] = tsumikiwin_shared::stats::cells(&stats, &id);
                 let checked = self.selected.contains(&id);
                 let sel = id.clone();
                 let check =
@@ -148,9 +147,9 @@ impl App {
                     cell(name),
                     cell(text(s, "Image")),
                     div().flex().child(badge(state, if running { OK } else { MUTED })).into_any_element(),
-                    cell(stat("CPUPerc")),
-                    cell(stat("MemUsage")),
-                    cell(stat("PIDs")),
+                    cell(cpu),
+                    cell(mem),
+                    cell(pids),
                     links.into_any_element(),
                     mode.into_any_element(),
                     actions(buttons),

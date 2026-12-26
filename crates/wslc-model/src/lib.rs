@@ -126,6 +126,28 @@ impl PublishedPort {
     }
 }
 
+/// `container stats --format json` の 1 行。値は表示用の文字列のまま持つ。
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ContainerStats {
+    #[serde(rename = "ID", deserialize_with = "flex_string")]
+    pub id: String,
+    #[serde(rename = "Name", deserialize_with = "flex_string")]
+    pub name: String,
+    #[serde(rename = "CPUPerc", deserialize_with = "flex_string")]
+    pub cpu_perc: String,
+    #[serde(rename = "MemUsage", deserialize_with = "flex_string")]
+    pub mem_usage: String,
+    #[serde(rename = "MemPerc", deserialize_with = "flex_string")]
+    pub mem_perc: String,
+    #[serde(rename = "NetIO", deserialize_with = "flex_string")]
+    pub net_io: String,
+    #[serde(rename = "BlockIO", deserialize_with = "flex_string")]
+    pub block_io: String,
+    #[serde(rename = "PIDs", deserialize_with = "flex_string")]
+    pub pids: String,
+}
+
 /// `image list --format json` の 1 行。値はすべて文字列、欠損は `"<none>"`。
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default, rename_all = "PascalCase")]

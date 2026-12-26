@@ -308,7 +308,7 @@ pub async fn metrics(State(state): St, Authed(s): Authed) -> R {
 }
 
 pub async fn containers_stats(State(state): St, Authed(s): Authed) -> R {
-    query(&state, &s, c::container_stats(&[])?, parse_list::<Value>).await
+    query(&state, &s, c::container_stats(&[])?, parse_list::<wslc_model::ContainerStats>).await
 }
 
 pub async fn containers_run(State(state): St, Authed(s): Authed, Json(spec): Json<RunBody>) -> R {

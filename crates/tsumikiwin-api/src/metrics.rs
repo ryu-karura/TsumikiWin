@@ -7,12 +7,14 @@
 
 use crate::session::Session;
 use crate::AppState;
+use serde::Deserialize;
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use wslc_commands as c;
+use wslc_model::ContainerStats;
 use wslc_runner::CancelToken;
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
@@ -69,30 +71,23 @@ pub fn parse_pair(s: &str) -> (u64, u64) {
     (parse_size(it.next().unwrap_or("")), parse_size(it.next().unwrap_or("")))
 }
 
-fn text(v: &Value, k: &str) -> String {
-    match &v[k] {
-        Value::String(s) => s.clone(),
-        Value::Null => String::new(),
-        o => o.to_string(),
-    }
-}
-
 /// `container stats --format json` の 1 行を数値化する。
 pub fn parse_stats_row(v: &Value) -> ContainerSample {
-    let (mem, mem_limit) = parse_pair(&text(v, "MemUsage"));
-    let (net_rx, net_tx) = parse_pair(&text(v, "NetIO"));
-    let (blk_r, blk_w) = parse_pair(&text(v, "BlockIO"));
+    let v = ContainerStats::deserialize(v).unwrap_or_default();
+    let (mem, mem_limit) = parse_pair(&v.mem_usage);
+    let (net_rx, net_tx) = parse_pair(&v.net_io);
+    let (blk_r, blk_w) = parse_pair(&v.block_io);
     ContainerSample {
-        id: text(v, "ID"),
-        name: text(v, "Name"),
-        cpu: parse_percent(&text(v, "CPUPerc")),
+        id: v.id,
+        name: v.name,
+        cpu: parse_percent(&v.cpu_perc),
         mem,
         mem_limit,
         net_rx,
         net_tx,
         blk_r,
         blk_w,
-        pids: text(v, "PIDs").trim().parse().unwrap_or(0),
+        pids: v.pids.trim().parse().unwrap_or(0),
     }
 }
 

@@ -7,6 +7,7 @@
 use crate::handlers::{audit, exec, op_response};
 use crate::http::{ApiError, Authed};
 use crate::recreate::{from_inspect, strings};
+use crate::secrets::listed;
 use crate::session::Session;
 use crate::AppState;
 use axum::extract::{Path, State};
@@ -19,7 +20,7 @@ use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use wslc_commands::{self as c, ContainerAction, RunSpec};
-use wslc_model::{parse_inspect, parse_list, ContainerSummary, ImageSummary, NamedResource, ParseError};
+use wslc_model::{parse_inspect, parse_list, ContainerSummary, ImageSummary, NamedResource};
 use wslc_runner::{CancelToken, CommandResult, WslcCommand};
 
 type R<T = Response> = Result<T, ApiError>;
@@ -68,14 +69,19 @@ fn lost_settings(v: &Value, image: Option<&Value>) -> Vec<&'static str> {
     let empty = |x: &Value| {
         x.is_null() || x.as_str() == Some("") || x.as_array().is_some_and(|a| a.is_empty()) || x.as_object().is_some_and(|o| o.is_empty())
     };
-    [("Entrypoint", "ENTRYPOINT の上書き"), ("User", "実行ユーザー"), ("WorkingDir", "作業フォルダ"), ("Labels", "ラベル")]
-        .into_iter()
-        .filter(|(k, _)| {
-            let (a, b) = (&v["Config"][k], &i["Config"][k]);
-            !empty(a) && a != b
-        })
-        .map(|(_, label)| label)
-        .collect()
+    let mut lost: Vec<&str> =
+        [("Entrypoint", "ENTRYPOINT の上書き"), ("User", "実行ユーザー"), ("WorkingDir", "作業フォルダ"), ("Labels", "ラベル")]
+            .into_iter()
+            .filter(|(k, _)| {
+                let (a, b) = (&v["Config"][k], &i["Config"][k]);
+                !empty(a) && a != b
+            })
+            .map(|(_, label)| label)
+            .collect();
+    if crate::recreate::has_unsupported_publish(v) {
+        lost.push("特定の IPv6 アドレスでのポート公開");
+    }
+    lost
 }
 
 /// 待ち受けポート（`80`、`53/udp`）。コンテナ・イメージの EXPOSE と、公開ポートから集める。
@@ -220,10 +226,6 @@ fn container_json(
     out
 }
 
-fn parsed<T>(r: &CommandResult, parse: impl Fn(&str) -> Result<Vec<T>, ParseError>) -> R<Vec<T>> {
-    parse(&r.stdout).map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, format!("wslc の出力を解析できません: {e}")))
-}
-
 pub async fn get(State(state): State<Arc<AppState>>, Authed(s): Authed) -> R {
     let lists =
         join_all([c::container_list(true), c::image_list(), c::network_list(), c::volume_list()].map(|cmd| exec(&state, &s, cmd))).await;
@@ -231,10 +233,10 @@ pub async fn get(State(state): State<Arc<AppState>>, Authed(s): Authed) -> R {
     if let Some(bad) = lists.iter().find(|r| !r.outcome.is_ok()) {
         return Ok(op_response(bad, None));
     }
-    let containers: Vec<ContainerSummary> = parsed(&lists[0], parse_list)?;
-    let images: Vec<ImageSummary> = parsed(&lists[1], parse_list)?;
-    let networks: Vec<NamedResource> = parsed(&lists[2], parse_list)?;
-    let volumes: Vec<NamedResource> = parsed(&lists[3], parse_list)?;
+    let containers: Vec<ContainerSummary> = listed(&lists[0], parse_list)?;
+    let images: Vec<ImageSummary> = listed(&lists[1], parse_list)?;
+    let networks: Vec<NamedResource> = listed(&lists[2], parse_list)?;
+    let volumes: Vec<NamedResource> = listed(&lists[3], parse_list)?;
 
     let details: Vec<Option<Value>> =
         join_all(containers.iter().map(|x| async { first_object(quiet(&state, &s, c::container_inspect(&x.id).ok()?).await?) })).await;

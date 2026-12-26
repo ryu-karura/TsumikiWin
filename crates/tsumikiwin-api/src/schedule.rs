@@ -833,6 +833,26 @@ mod tests {
         w.next(&t(after), &t(after)).map(|x| x.strftime("%Y-%m-%dT%H:%M").to_string())
     }
 
+    /// 画面が作る手順と日時（`tsumikiwin-shared`）を、ここの型で読めること。
+    #[test]
+    fn screen_input_matches_the_types() {
+        use tsumikiwin_shared::schedule::{when_json, StepInput, OPS};
+        for (op, _) in OPS {
+            let mut input = StepInput::from_json(&serde_json::json!({ "op": op }));
+            input.container = "web".into();
+            input.command = "true".into();
+            input.volume = "data".into();
+            input.dir = "C:\\backup".into();
+            let step: Step = serde_json::from_value(input.to_json()).unwrap_or_else(|e| panic!("{op}: {e}"));
+            assert_eq!(serde_json::to_value(&step).unwrap()["op"], op);
+        }
+        for kind in ["interval", "weekly", "monthly", "once"] {
+            let v = when_json(kind, "5", "1", &[1], "09:00", "2027-01-01T09:00");
+            let when: When = serde_json::from_value(v).unwrap_or_else(|e| panic!("{kind}: {e}"));
+            assert_eq!(serde_json::to_value(&when).unwrap()["kind"], kind);
+        }
+    }
+
     #[test]
     fn daylight_saving_time() {
         // 米国東部：2027-03-14 02:00 → 03:00、2027-11-07 02:00 → 01:00

@@ -9,8 +9,8 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 use tsumikiwin_shared::build::{dockerfile_example, path_of, suspicious_args};
 use tsumikiwin_shared::ports::{parse_exclude, DEFAULT_EXCLUDE};
-use tsumikiwin_shared::runs::{same_image_first, split_env};
-use tsumikiwin_shared::schedule::{outcome_label, sample, step_label, when_label, OPS, WEEKDAYS};
+use tsumikiwin_shared::runs::{same_image_first, RunInput};
+use tsumikiwin_shared::schedule::{outcome_label, sample, step_label, when_json, when_label, StepInput, OPS, WEEKDAYS};
 use tsumikiwin_shared::template::parse_template;
 
 fn opt(s: &str) -> Value {
@@ -71,16 +71,27 @@ fn run_fields() -> Vec<form::Field> {
 
 /// 保存された実行設定（`RunSpec`）を入力欄の値にする。
 fn run_values(spec: &Value) -> Vec<(&'static str, String)> {
-    let list = |k: &str| spec[k].as_array().map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("\n")).unwrap_or_default();
-    let mut out: Vec<(&'static str, String)> = ["image", "name", "cpus", "memory", "restart"].iter().map(|&k| (k, text(spec, k))).collect();
-    out.extend(["ports", "volumes", "env", "command"].iter().map(|&k| (k, list(k))));
-    out.extend(["masked", "history"].map(|k| (k, String::new())));
-    out.extend(["gpus", "rm"].iter().map(|&k| (k, if spec[k] == true { "1".to_string() } else { String::new() })));
-    out
+    let i = RunInput::from_spec(spec);
+    let flag = |b: bool| if b { "1".to_string() } else { String::new() };
+    vec![
+        ("image", i.image),
+        ("name", i.name),
+        ("cpus", i.cpus),
+        ("memory", i.memory),
+        ("restart", i.restart),
+        ("ports", i.ports),
+        ("volumes", i.volumes),
+        ("env", i.env),
+        ("command", i.command),
+        ("masked", String::new()),
+        ("history", String::new()),
+        ("gpus", flag(i.gpus)),
+        ("rm", flag(i.rm)),
+    ]
 }
 
 fn blank_env(v: &Values) -> Option<String> {
-    let (_, names) = split_env(v.lines("env"), &v.lines("masked"));
+    let (_, names) = run_input(v).to_spec(&v.lines("masked"));
     (!names.is_empty()).then(|| {
         format!(
             "値が空の環境変数（{}）は指定せずに作成します（イメージに既定値があれば使われます）。指定するには値を入れてください。",
@@ -89,13 +100,40 @@ fn blank_env(v: &Values) -> Option<String> {
     })
 }
 
+fn run_input(v: &Values) -> RunInput {
+    let t = |k: &str| v.get(k).to_string();
+    RunInput {
+        image: t("image"),
+        name: t("name"),
+        ports: t("ports"),
+        volumes: t("volumes"),
+        env: t("env"),
+        command: t("command"),
+        restart: t("restart"),
+        cpus: t("cpus"),
+        memory: t("memory"),
+        gpus: v.on("gpus"),
+        rm: v.on("rm"),
+    }
+}
+
+/// テンプレートのファイルに書かれた手順。
+fn template_steps(t: &Value) -> String {
+    t["steps"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join("\n")
+}
+
+/// 作成ダイアログの下に出す案内（テンプレートの手順と、空の環境変数）。
+fn run_note(v: &Values) -> Option<String> {
+    let steps = v.lines("steps");
+    let steps = (!steps.is_empty())
+        .then(|| format!("手順\n{}", steps.iter().enumerate().map(|(i, s)| format!("{}. {s}", i + 1)).collect::<Vec<_>>().join("\n")));
+    let parts: Vec<String> = steps.into_iter().chain(blank_env(v)).collect();
+    (!parts.is_empty()).then(|| parts.join("\n\n"))
+}
+
 fn run_body(v: &Values) -> Result<Value, String> {
-    Ok(json!({
-        "image": required(v, "image", "イメージ")?, "name": opt(v.get("name")), "ports": v.lines("ports"),
-        "volumes": v.lines("volumes"), "env": split_env(v.lines("env"), &v.lines("masked")).0, "restart": opt(v.get("restart")),
-        "command": v.lines("command"), "cpus": opt(v.get("cpus")), "memory": opt(v.get("memory")),
-        "gpus": v.on("gpus"), "rm": v.on("rm"),
-    }))
+    required(v, "image", "イメージ")?;
+    Ok(json!(run_input(v).to_spec(&v.lines("masked")).0))
 }
 
 /// 作り直しで置き換える元のコンテナ（ID と名前）。
@@ -146,6 +184,7 @@ fn load_template(_: &mut Form, window: &mut Window, cx: &mut Context<Form>) {
             Ok(t) => {
                 let mut values = run_values(&t["spec"]);
                 values.push(("template", text(&t, "name")));
+                values.push(("steps", template_steps(&t)));
                 form.set(&values, window, cx);
                 form.set_error("", cx);
             }
@@ -193,9 +232,10 @@ pub fn run(client: Arc<Client>, app: WeakEntity<App>, image: String, window: &mu
         let mut fields = run_fields();
         fields[0].value = image;
         fields.push(field("template", "テンプレート名（保存・削除するとき）", Kind::Text));
+        fields.push(field("steps", "", Kind::Hidden));
         let mut spec = Spec::new("コンテナの作成・実行", "実行", |v| create_request(v, false, &None))
             .fields(fields)
-            .note(blank_env)
+            .note(run_note)
             .tool("テンプレートのファイルを読み込む（.json）", load_template)
             .also("作成のみ", |v| create_request(v, true, &None))
             .also("テンプレートに保存", |v| {
@@ -514,52 +554,41 @@ fn step_fields() -> Vec<Field> {
 
 /// 保存された手順を、入力欄の値にする。
 fn step_values(s: &Value) -> Vec<(&'static str, String)> {
-    let or = |k: &str, d: &str| s[k].as_str().unwrap_or(d).to_string();
+    let i = StepInput::from_json(s);
     vec![
-        ("op", or("op", "start")),
-        ("run", or("run", "ok")),
-        ("container", or("container", "")),
-        ("state", if s["running"] == true { "running" } else { "stopped" }.to_string()),
-        ("command", or("command", "")),
-        ("volume", or("volume", "")),
-        ("dir", or("dir", "")),
-        ("keep", s["keep"].as_u64().unwrap_or(0).to_string()),
-        ("image", or("image", "")),
-        ("timeout", s["timeout_min"].as_u64().unwrap_or(60).to_string()),
+        ("op", i.op),
+        ("run", i.run),
+        ("container", i.container),
+        ("state", i.state),
+        ("command", i.command),
+        ("volume", i.volume),
+        ("dir", i.dir),
+        ("keep", i.keep),
+        ("image", i.image),
+        ("timeout", i.timeout),
     ]
 }
 
 fn step_json(v: &Values) -> Value {
-    let op = v.get("op");
-    let num = |k: &str| v.get(k).parse::<u32>().unwrap_or(0);
-    let mut s = json!({ "op": op, "run": v.get("run"), "timeout_min": num("timeout") });
-    if op == "backup" {
-        s["volume"] = json!(v.get("volume"));
-        s["dir"] = json!(v.get("dir"));
-        s["keep"] = json!(num("keep"));
-        s["image"] = json!(v.get("image"));
-    } else {
-        s["container"] = json!(v.get("container"));
+    let t = |k: &str| v.get(k).to_string();
+    StepInput {
+        op: t("op"),
+        run: t("run"),
+        container: t("container"),
+        state: t("state"),
+        command: t("command"),
+        volume: t("volume"),
+        dir: t("dir"),
+        keep: t("keep"),
+        image: t("image"),
+        timeout: t("timeout"),
     }
-    match op {
-        "exec" | "check" => s["command"] = json!(v.get("command")),
-        "confirm" => s["running"] = json!(v.get("state") == "running"),
-        _ => {}
-    }
-    s
+    .to_json()
 }
 
-fn when_json(v: &Values) -> Value {
-    let num = |k: &str| v.get(k).parse::<u32>().unwrap_or(0);
-    match v.get("kind") {
-        "interval" => json!({ "kind": "interval", "minutes": num("minutes") }),
-        "monthly" => json!({ "kind": "monthly", "day": num("day").min(99), "time": v.get("time") }),
-        "once" => json!({ "kind": "once", "at": v.get("at") }),
-        _ => {
-            let days: Vec<usize> = (0..7).filter(|&i| v.lines("days").iter().any(|d| d == WEEKDAYS[i])).collect();
-            json!({ "kind": "weekly", "days": days, "time": v.get("time") })
-        }
-    }
+fn schedule_when(v: &Values) -> Value {
+    let days: Vec<u64> = (0..7).filter(|&i| v.lines("days").iter().any(|d| d == WEEKDAYS[i])).map(|i| i as u64).collect();
+    when_json(v.get("kind"), v.get("minutes"), v.get("day"), &days, v.get("time"), v.get("at"))
 }
 
 fn use_sample(kind: &'static str) -> impl Fn(&mut Form, &mut Window, &mut Context<Form>) {
@@ -670,7 +699,7 @@ fn open_schedule(app: WeakEntity<App>, current: Option<(i64, Value)>, hint: Stri
     let mut spec = Spec::new(title, "保存", move |v| {
         let steps: Vec<Value> = v.rows("steps").iter().map(step_json).collect();
         let body = json!({ "name": required(v, "name", "名前")?, "enabled": v.on("enabled"), "catch_up": v.on("catch_up"),
-                           "when": when_json(v), "steps": steps });
+                           "when": schedule_when(v), "steps": steps });
         match id {
             Some(id) => request("PUT", format!("/schedules/{id}"), body, "保存しました"),
             None => request("POST", "/schedules", body, "追加しました"),

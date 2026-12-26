@@ -26,46 +26,38 @@ struct Row {
 
 impl Row {
     fn new(key: u32, s: &Value) -> Self {
-        let t = |k: &str, d: &str| RwSignal::new(s[k].as_str().unwrap_or(d).to_string());
-        let n = |k: &str, d: u64| RwSignal::new(s[k].as_u64().unwrap_or(d).to_string());
+        let i = StepInput::from_json(s);
+        let v = RwSignal::new;
         Row {
             key,
-            op: t("op", "start"),
-            container: t("container", ""),
-            command: t("command", ""),
-            state: RwSignal::new(if s["running"] == true { "running" } else { "stopped" }.into()),
-            volume: t("volume", ""),
-            dir: t("dir", ""),
-            keep: n("keep", 0),
-            image: t("image", ""),
-            run: t("run", "ok"),
-            timeout: n("timeout_min", 60),
+            op: v(i.op),
+            container: v(i.container),
+            command: v(i.command),
+            state: v(i.state),
+            volume: v(i.volume),
+            dir: v(i.dir),
+            keep: v(i.keep),
+            image: v(i.image),
+            run: v(i.run),
+            timeout: v(i.timeout),
         }
     }
     fn to_json(self) -> Value {
-        let t = |s: RwSignal<String>| s.get_untracked().trim().to_string();
-        let op = t(self.op);
-        let mut v = json!({ "op": op, "run": t(self.run), "timeout_min": num(self.timeout) });
-        match op.as_str() {
-            "backup" => {
-                v["volume"] = json!(t(self.volume));
-                v["dir"] = json!(t(self.dir));
-                v["keep"] = json!(num(self.keep));
-                v["image"] = json!(t(self.image));
-            }
-            _ => v["container"] = json!(t(self.container)),
+        let t = |s: RwSignal<String>| s.get_untracked();
+        StepInput {
+            op: t(self.op),
+            run: t(self.run),
+            container: t(self.container),
+            state: t(self.state),
+            command: t(self.command),
+            volume: t(self.volume),
+            dir: t(self.dir),
+            keep: t(self.keep),
+            image: t(self.image),
+            timeout: t(self.timeout),
         }
-        match op.as_str() {
-            "exec" | "check" => v["command"] = json!(t(self.command)),
-            "confirm" => v["running"] = json!(t(self.state) == "running"),
-            _ => {}
-        }
-        v
+        .to_json()
     }
-}
-
-fn num(s: RwSignal<String>) -> u32 {
-    s.get_untracked().trim().parse().unwrap_or(0)
 }
 
 #[component]
@@ -240,12 +232,14 @@ fn EditDialog(id: Option<i64>, spec: Value, on_close: impl Fn(bool) + 'static + 
         rows.set(steps.iter().map(make).collect());
     };
     let save = move || {
-        let when = match kind.get_untracked().as_str() {
-            "interval" => json!({ "kind": "interval", "minutes": num(minutes) }),
-            "monthly" => json!({ "kind": "monthly", "day": num(day).min(99), "time": time.get_untracked() }),
-            "once" => json!({ "kind": "once", "at": at.get_untracked() }),
-            _ => json!({ "kind": "weekly", "days": days.get_untracked(), "time": time.get_untracked() }),
-        };
+        let when = when_json(
+            &kind.get_untracked(),
+            &minutes.get_untracked(),
+            &day.get_untracked(),
+            &days.get_untracked(),
+            &time.get_untracked(),
+            &at.get_untracked(),
+        );
         let steps: Vec<Value> = rows.get_untracked().into_iter().map(Row::to_json).collect();
         let body =
             json!({ "name": name.get_untracked(), "enabled": enabled, "steps": steps, "when": when, "catch_up": catch_up.get_untracked() });
