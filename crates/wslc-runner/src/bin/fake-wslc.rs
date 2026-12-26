@@ -6,7 +6,7 @@
 //! - コンテナは実行中の `web` と停止中の `db`。状態は持たない（操作しても変わらない）
 //! - `container exec <ID> /bin/sh -c <行>` は行をそのまま出力する。行が `exit <n>` ならその終了コードで終わる。`now` なら毎回違う値を出す
 //! - `container exec --interactive --tty <ID> <シェル>` は対話端末。打った行を `exec: <行>` と返す。`err <文字>` は標準エラーにも出す。`exit <n>` で終わり、`size` は端末の大きさを出す（Windows のみ）
-//! - 最初の引数が `pty-host` なら、対話端末の補助プロセスとして動く（`wslc_runner::run_host_if_requested`）
+//! - 最初の引数が `pty-host`・`ssh-client` なら、対話端末・SSH の補助プロセスとして動く（`wslc_runner::run_host_if_requested`）
 //! - シークレットは `db_password` があり、`web` と `db` が使う。書き込みは標準入力の長さが合うときだけ成功する
 //! - `image build` は、受け取ったシークレットを `id=値`（ファイルは `id=パス`）の形で出力する（伏せ字のテスト用）。変数が無ければ失敗
 //! - `big` を含む引数があれば大量の出力を続ける
@@ -108,7 +108,14 @@ fn main() {
         }
     }
     match a.as_slice() {
+        // SSH 接続先の `docker`（テスト用の SSH サーバーが呼ぶ）
+        ["version", "--format", "{{json .}}"] => out(&args, "{\"Client\":{\"Version\":\"29.0.0\"},\"Server\":{\"Version\":\"29.0.0\"}}\n"),
         ["version", ..] => out(&args, "{\"Client\":{\"Version\":\"3.0.5.0\"}}\n"),
+        // SSH 接続先の `podman`
+        ["system", "info", ..] if std::env::args().next().is_some_and(|n| n.ends_with("podman")) => {
+            let v = std::env::var("FAKE_PODMAN_VERSION").unwrap_or("4.9.3".into());
+            out(&args, &format!("{{\"host\":{{\"security\":{{\"rootless\":true}}}},\"version\":{{\"Version\":\"{v}\"}}}}\n"));
+        }
         ["system", "info", ..] => {
             // 環境変数 FAKE_WSLC_FAIL_INFO があるときだけ失敗（エラー分類のテスト用）。通常は実機 3.0.5.0 の形式を返す。
             if std::env::var_os("FAKE_WSLC_FAIL_INFO").is_some() {
@@ -136,7 +143,7 @@ fn main() {
             "{\"ID\":\"sha256:1\",\"Repository\":\"nginx\",\"Tag\":\"latest\",\"Containers\":\"1\"}\n{\"ID\":\"sha256:2\",\"Repository\":\"<none>\",\"Tag\":\"<none>\",\"Containers\":\"0\"}\n",
         ),
         ["volume", "list", ..] => out(&args, "{\"Name\":\"data\",\"Driver\":\"local\"}\n{\"Name\":\"tsw-secret-db_password\",\"Driver\":\"local\"}\n"),
-        ["network", "list", ..] => out(&args, "{\"Name\":\"bridge\",\"Driver\":\"bridge\"}\n{\"Name\":\"backend\",\"Driver\":\"bridge\"}\n"),
+        ["network", "list" | "ls", ..] => out(&args, "{\"Name\":\"bridge\",\"Driver\":\"bridge\"}\n{\"Name\":\"backend\",\"Driver\":\"bridge\"}\n"),
         ["container", "inspect", .., id] => out(&args, &inspect(id)),
         // 存在しないイメージ（missing で始まる）は、実物と同じく空の配列と終了コード 1
         ["image", "inspect", .., img] if img.starts_with("missing") => {
@@ -167,7 +174,7 @@ fn main() {
             }
             out(&args, &(o + "#3 DONE\n"));
         }
-        ["registry", "login", ..] => {
+        ["registry", "login", ..] | ["login", ..] => {
             let mut s = String::new();
             let _ = std::io::stdin().read_to_string(&mut s);
             if s == "right" {

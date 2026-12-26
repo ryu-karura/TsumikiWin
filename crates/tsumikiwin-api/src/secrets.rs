@@ -29,7 +29,7 @@ pub(crate) fn listed<T>(r: &CommandResult, parse: impl Fn(&str) -> Result<Vec<T>
     if !r.outcome.is_ok() {
         return Err(ApiError::new(StatusCode::BAD_GATEWAY, format!("一覧を取得できません: {}", r.stderr.trim())));
     }
-    parse(&r.stdout).map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, format!("wslc の出力を解析できません: {e}")))
+    parse(&r.stdout).map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, format!("コマンドの出力を解析できません: {e}")))
 }
 
 async fn names(state: &AppState, s: &Session) -> R<Vec<String>> {

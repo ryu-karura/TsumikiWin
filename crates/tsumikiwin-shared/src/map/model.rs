@@ -2,6 +2,7 @@
 //! Web UI と画面アプリで共有する。
 
 use super::{secret_name, SECRET_DIR};
+use crate::remote::place;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -258,12 +259,12 @@ pub fn problems(d: &Data, a: &Ct, c: &Ct) -> Vec<String> {
         }
         let same = |x: &Port| host_port(&x.host) == host_port(&p.host) && proto(x) == proto(p);
         if c.ports.iter().take(i).any(|x| x == p) {
-            out.insert(format!("PC のポート {} が重複しています", p.host));
+            out.insert(format!("{}のポート {} が重複しています", place(), p.host));
         }
         // 前から同じ設定のものは指摘しない（停止中のコンテナ同士などで重なっていることがある）
         if !a.ports.contains(p) {
             if let Some(o) = d.containers.iter().find(|o| o.name != c.name && o.ports.iter().any(same)) {
-                out.insert(format!("PC のポート {} は {} が使っています", p.host, o.name));
+                out.insert(format!("{}のポート {} は {} が使っています", place(), p.host, o.name));
             }
         }
     }
@@ -277,7 +278,7 @@ pub fn problems(d: &Data, a: &Ct, c: &Ct) -> Vec<String> {
             }
         }
         if c.mounts.iter().any(|m| m.src.is_empty()) {
-            out.insert("保存先のボリュームか PC のフォルダを入力してください".into());
+            out.insert(format!("保存先のボリュームか、{}のフォルダを入力してください", place()));
         }
     }
     if c.links.iter().any(|l| l.to.is_empty() || !valid_port(&l.port)) {

@@ -5,6 +5,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::Semaphore;
 use winauth::UserContext;
+use wslc_commands::Engine;
+use wslc_runner::{Identity, Remote, WslcCommand};
 
 /// 暗号論的乱数 256 bit の hex。
 pub fn random_token() -> String {
@@ -25,10 +27,25 @@ pub fn ct_eq(a: &str, b: &str) -> bool {
 /// 1 セッションで同時に開けるターミナルの数。
 pub const MAX_TERMINALS: usize = 8;
 
+/// 操作している SSH 接続先の表示用の情報。
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct RemoteInfo {
+    pub name: String,
+    /// `user@host:port`
+    pub label: String,
+    /// 公開ポートを開くときのホスト名
+    pub open_host: String,
+    /// 接続先で使うコマンド（`docker` か `podman`）
+    pub engine: Engine,
+}
+
 pub struct Session {
     pub id: String,
     pub csrf: String,
     pub user: Arc<UserContext>,
+    /// 実行に使う識別。SSH 接続先を操作している間は、接続先を含む
+    pub identity: Identity,
+    pub remote: Option<RemoteInfo>,
     pub created: Instant,
     last: Mutex<Instant>,
     /// ユーザーあたりの wslc 同時実行制御（7.3 節）
@@ -38,6 +55,21 @@ pub struct Session {
 }
 
 impl Session {
+    /// 接続先ごとに分けるデータ（ジョブ・コンソール・履歴など）のキー。この PC は SID のまま。
+    pub fn scope(&self) -> String {
+        match &self.remote {
+            Some(r) if r.engine == Engine::Podman => format!("{}|ssh:{}|podman", self.user.sid, r.label),
+            Some(r) => format!("{}|ssh:{}", self.user.sid, r.label),
+            None => self.user.sid.clone(),
+        }
+    }
+    /// 記録や表示に使う、実際に実行する形のコマンド。接続先で使えないものは元のまま返す（実行のときに断られる）。
+    pub fn adapt(&self, cmd: WslcCommand) -> WslcCommand {
+        match &self.remote {
+            Some(r) => cmd.to_engine(r.engine).unwrap_or(cmd),
+            None => cmd,
+        }
+    }
     pub fn touch(&self) {
         *self.last.lock().unwrap() = Instant::now();
     }
@@ -59,11 +91,26 @@ impl SessionStore {
     }
 
     pub fn create(&self, user: UserContext) -> Arc<Session> {
+        self.insert(Arc::new(user), Instant::now(), None)
+    }
+
+    /// 操作の対象を切り替える。ID と CSRF トークンを作り直し、元のセッションは破棄する（ほかのタブに残った画面から、
+    /// 別の対象を操作させないため）。ログインの期限は引き継ぐ。
+    pub fn switch(&self, old: &Session, remote: Option<(RemoteInfo, Arc<Remote>)>) -> Arc<Session> {
+        let s = self.insert(old.user.clone(), old.created, remote);
+        self.remove(&old.id);
+        s
+    }
+
+    fn insert(&self, user: Arc<UserContext>, created: Instant, remote: Option<(RemoteInfo, Arc<Remote>)>) -> Arc<Session> {
+        let (info, remote) = remote.unzip();
         let s = Arc::new(Session {
             id: random_token(),
             csrf: random_token(),
-            user: Arc::new(user),
-            created: Instant::now(),
+            identity: Identity { remote, ..user.identity.clone() },
+            remote: info,
+            user,
+            created,
             last: Mutex::new(Instant::now()),
             limiter: Arc::new(Semaphore::new(self.parallel)),
             terminals: Arc::new(Semaphore::new(MAX_TERMINALS)),

@@ -6,15 +6,20 @@ use gpui_kit::*;
 use serde_json::{json, Value};
 use tsumikiwin_shared::map::{changes, configure_body, problems, steps, Ct, Data, Env, Link, Mount, Port};
 
+use tsumikiwin_shared::remote::place;
+
 const RESTARTS: [&str; 4] = ["no", "always", "on-failure", "unless-stopped"];
 
 fn port_fields() -> Vec<Field> {
-    vec![field("host", "この PC のポート（IP:ポート も可）", Kind::Text), field("to", "コンテナのポート（/udp も可）", Kind::Text)]
+    vec![
+        field("host", format!("{}のポート（IP:ポート も可）", place()), Kind::Text),
+        field("to", "コンテナのポート（/udp も可）", Kind::Text),
+    ]
 }
 
 fn mount_fields() -> Vec<Field> {
     vec![
-        field("src", "ボリューム名か、この PC のフォルダ", Kind::Text),
+        field("src", format!("ボリューム名か、{}のフォルダ", place()), Kind::Text),
         field("dst", "コンテナ内のパス", Kind::Text),
         field("ro", "読取専用", Kind::Check),
     ]
@@ -70,7 +75,10 @@ fn summary(a: &Ct, b: &Ct) -> String {
         .collect();
     out.extend(steps(a, b).iter().enumerate().map(|(i, s)| format!("{}. {s}", i + 1)));
     if changes(a, b).iter().any(|c| !c.now) {
-        out.push("コンテナを作り直します。作業中は停止します。コンテナの中だけにあるデータは失われます。ボリュームと PC のフォルダの中身は残ります。".into());
+        out.push(
+            "コンテナを作り直します。作業中は停止します。コンテナの中だけにあるデータは失われます。ボリュームとフォルダの中身は残ります。"
+                .into(),
+        );
         if !a.lost.is_empty() {
             out.push(format!("引き継がれない設定: {}", a.lost.join("、")));
         }
@@ -179,7 +187,7 @@ fn spec(data: Data, a: Ct, can_auto: bool) -> Spec {
         .message(message)
         .fields(fields)
         .group(Group::new("links", "接続先のコンテナとポート（図の表示だけ）", "接続先", link_fields, links))
-        .group(Group::new("ports", "この PC に公開するポート（作り直し）", "ポート", port_fields, ports))
+        .group(Group::new("ports", format!("{}に公開するポート（作り直し）", place()), "ポート", port_fields, ports))
         .group(Group::new("mounts", "保存先（作り直し）", "保存先", mount_fields, mounts))
         .group(Group::new("env", "環境変数（作り直し）", "環境変数", env_fields, env))
 }

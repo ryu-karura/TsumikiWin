@@ -9,6 +9,7 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 use tsumikiwin_shared::build::{dockerfile_example, path_of, suspicious_args};
 use tsumikiwin_shared::ports::{parse_exclude, DEFAULT_EXCLUDE};
+use tsumikiwin_shared::remote::{self, is_remote, place};
 use tsumikiwin_shared::runs::{same_image_first, RunInput};
 use tsumikiwin_shared::schedule::{outcome_label, sample, step_label, when_json, when_label, StepInput, OPS, WEEKDAYS};
 use tsumikiwin_shared::template::parse_template;
@@ -311,11 +312,12 @@ pub fn pull(app: WeakEntity<App>, window: &mut Window, cx: &mut gpui_kit::App) {
 
 /// ビルドのシークレット 1 件の項目。
 fn secret_fields() -> Vec<Field> {
-    let kinds = [("file", "ファイル"), ("value", "値を入力"), ("env", "PC の環境変数")];
+    let kinds = [("file", "ファイル"), ("value", "値を入力"), ("env", if is_remote() { "SSH 接続先の環境変数" } else { "PC の環境変数" })];
     vec![
         field("id", "ID（例: api_key）", Kind::Text),
         field("kind", "渡し方", Kind::Choice(kinds.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect())).with("file"),
-        field("path", "ファイルのパス（例: C:\\keys\\token.txt）", Kind::Text).when(|v| v.get("kind") == "file"),
+        field("path", remote::sample("ファイルのパス（例: C:\\keys\\token.txt）", "ファイルのパス（例: /home/you/token.txt）"), Kind::Text)
+            .when(|v| v.get("kind") == "file"),
         // 伏せ字の欄と、ほかの欄を分ける（入力した値が、伏せ字でない欄に出ないように）
         field("value", "値（保存しません。複数行の値はファイルで渡してください）", Kind::Password).when(|v| v.get("kind") == "value"),
         field("name", "環境変数の名前（例: API_KEY）", Kind::Text).when(|v| v.get("kind") == "env"),
@@ -356,7 +358,7 @@ pub fn build(app: WeakEntity<App>, window: &mut Window, cx: &mut gpui_kit::App) 
         request("POST", "/images/build", body, "ビルドを開始しました。進捗は「ジョブ・操作ログ」で確認できます")
     })
     .fields(vec![
-        field("context", "フォルダ（絶対パス）", Kind::Text),
+        field("context", format!("フォルダ（{}の絶対パス）", place()), Kind::Text),
         field("dockerfile", "Dockerfile（空ならフォルダ直下）", Kind::Text),
         field("tags", "タグ（1 行 1 件）", Kind::Multi),
         field("args", "ビルド引数（KEY=VALUE）", Kind::Multi),
@@ -381,7 +383,7 @@ pub fn tag(app: WeakEntity<App>, source: &str, window: &mut Window, cx: &mut gpu
 
 pub fn export(app: WeakEntity<App>, volume: bool, target: &str, window: &mut Window, cx: &mut gpui_kit::App) {
     let target = target.to_string();
-    let mut fields = vec![field("path", "出力先のファイル（この PC の絶対パス。.tar）", Kind::Text)];
+    let mut fields = vec![field("path", format!("出力先のファイル（{}の絶対パス。.tar）", place()), Kind::Text)];
     if volume {
         fields.push(field("image", "補助コンテナのイメージ（空なら alpine:latest）", Kind::Text));
     }
@@ -407,7 +409,7 @@ pub fn import(app: WeakEntity<App>, volume: bool, window: &mut Window, cx: &mut 
         let Ok(client) = this.read_with(cx, |a, _| a.client.clone()) else { return };
         let kind = if volume { "volume" } else { "image" };
         let history = client.call("GET", &format!("/exports?kind={kind}"), None).await;
-        let mut fields = vec![field("path", "ファイル（この PC の絶対パス）", Kind::Text)];
+        let mut fields = vec![field("path", format!("ファイル（{}の絶対パス）", place()), Kind::Text)];
         if volume {
             fields.push(field("name", "取り込み先のボリューム名（無ければ作成）", Kind::Text));
             fields.push(field("image", "補助コンテナのイメージ（空なら alpine:latest）", Kind::Text));
@@ -513,7 +515,7 @@ pub fn secret(app: WeakEntity<App>, name: Option<&str>, window: &mut Window, cx:
         request(method, "/secrets", json!({ "name": n, "value": value, "image": v.get("image") }), "保存しました")
     })
     .fields(fields)
-    .message("値は wslc のボリュームに暗号化せずに置きます。登録した後は、この画面では読み出せません。")
+    .message(format!("値は {} のボリュームに暗号化せずに置きます。登録した後は、この画面では読み出せません。", remote::engine()))
     .tool("値をファイルから読み込む", load_secret);
     form::open(app, spec, window, cx);
 }

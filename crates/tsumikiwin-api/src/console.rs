@@ -71,7 +71,7 @@ pub fn key(sid: &str, elevated: bool) -> String {
     format!("{sid}|{elevated}")
 }
 pub fn key_of(s: &Session) -> String {
-    key(&s.user.sid, s.user.elevated)
+    key(&s.scope(), s.user.elevated)
 }
 
 fn now_ms() -> u64 {
@@ -178,6 +178,7 @@ mod tests {
 
     fn result(stdout: &str) -> CommandResult {
         CommandResult {
+            ssh: None,
             outcome: Outcome::Success,
             exit_code: Some(0),
             stdout: stdout.into(),

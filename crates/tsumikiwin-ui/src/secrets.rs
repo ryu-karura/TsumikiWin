@@ -6,6 +6,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::{json, Value};
 use std::time::Duration;
+use tsumikiwin_shared::remote as remote_state;
 
 pub(crate) use tsumikiwin_shared::secrets::{secret_name, SECRET_DIR, SECRET_VOLUME_PREFIX as PREFIX};
 
@@ -109,7 +110,7 @@ fn SecretDialog(name: String, on_close: impl Fn(bool) + 'static + Copy + Send + 
                     prop:value=move || value.get() on:input=move |e| value.set(event_target_value(&e))></textarea></label>
             <label class="check"><input type="checkbox" on:change=move |e| show.set(event_target_checked(&e)) />" 値を表示"</label>
             <div class="msg secret-note">
-                <p>"値は wslc のボリュームに暗号化せずに置きます。登録した後は、この画面では読み出せません。"</p>
+                <p>{format!("値は {} のボリュームに暗号化せずに置きます。登録した後は、この画面では読み出せません。", remote_state::engine())}</p>
                 <p>"初回は、書き込みに使うイメージ（alpine）を取得するため時間がかかることがあります。"</p>
             </div>
             <Show when=move || !err.get().is_empty()><div class="msg ng" id="shared-secret-error">{move || err.get()}</div></Show>

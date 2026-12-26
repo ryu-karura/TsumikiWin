@@ -36,10 +36,11 @@ pub(crate) fn audit(state: &AppState, s: &Session, action: &str, target: &str, r
 /// wslc を実行（並行数制限つき）。
 pub(crate) async fn exec(state: &AppState, s: &Session, cmd: WslcCommand) -> R<CommandResult> {
     let _p = s.limiter.acquire().await.map_err(|_| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "停止中です"))?;
+    let cmd = s.adapt(cmd);
     // 画面下のコンソールに記録する
     let key = crate::console::key_of(s);
     let seq = state.console.begin(&key, crate::console::kind_name(cmd.kind), &cmd);
-    let r = state.exec.run(&s.user.identity, cmd, CancelToken::new()).await;
+    let r = state.exec.run(&s.identity, cmd, CancelToken::new()).await;
     state.console.finish_result(&key, seq, &r);
     Ok(r)
 }
@@ -100,7 +101,7 @@ async fn query<T: serde::Serialize>(
     }
     match parse(&r.stdout) {
         Ok(v) => Ok(Json(v).into_response()),
-        Err(e) => Err(ApiError::new(StatusCode::BAD_GATEWAY, format!("wslc の出力を解析できません: {e}"))),
+        Err(e) => Err(ApiError::new(StatusCode::BAD_GATEWAY, format!("コマンドの出力を解析できません: {e}"))),
     }
 }
 
@@ -181,9 +182,15 @@ fn open_session(state: &std::sync::Arc<AppState>, user: winauth::UserContext, ac
         target: s.user.wslc_session.clone(),
         result: "success".into(),
     });
-    let body = json!({ "ok": true, "csrf_token": s.csrf, "user": user_json(&s) });
+    session_response(state, &s)
+}
+
+/// 新しいセッションの Cookie・CSRF トークン・利用者の情報。
+pub(crate) fn session_response(state: &AppState, s: &Session) -> Response {
+    let body = json!({ "ok": true, "csrf_token": s.csrf, "user": user_json(s) });
     let mut res = Json(body).into_response();
-    res.headers_mut().insert(header::SET_COOKIE, set_cookie(state, &s.id, state.cfg.absolute_timeout.as_secs() as i64));
+    let left = state.cfg.absolute_timeout.saturating_sub(s.created.elapsed());
+    res.headers_mut().insert(header::SET_COOKIE, set_cookie(state, &s.id, left.as_secs() as i64));
     res
 }
 
@@ -250,7 +257,8 @@ pub async fn login_current(State(state): St, parts: axum::http::request::Parts) 
 }
 
 fn user_json(s: &Session) -> Value {
-    json!({ "account": s.user.account, "sid": s.user.sid, "session": s.user.wslc_session, "elevated": s.user.elevated, "is_admin": s.user.is_admin })
+    let session = s.remote.as_ref().map_or_else(|| s.user.wslc_session.clone(), |r| format!("SSH: {}", r.label));
+    json!({ "account": s.user.account, "sid": s.user.sid, "session": session, "elevated": s.user.elevated, "is_admin": s.user.is_admin, "remote": s.remote })
 }
 
 pub async fn logout(State(state): St, Authed(s): Authed) -> R {
@@ -315,7 +323,7 @@ pub async fn containers_run(State(state): St, Authed(s): Authed, Json(spec): Jso
     // 置き換える場合も、先に新しい設定を検査する（不正な入力で元のコンテナを失わない）
     let cmd = c::container_run(&spec.spec, spec.create_only)?;
     crate::secrets::require(&state, &s, &spec.spec.volumes).await?;
-    let display = cmd.display();
+    let display = s.adapt(cmd.clone()).display();
     if let Some(old) = spec.replace.as_deref() {
         let remove = c::container_action(ContainerAction::Remove, &[old.to_string()], true, false, state.cfg.stop_timeout_sec)?;
         let r = exec(&state, &s, remove).await?;
@@ -353,7 +361,8 @@ pub async fn container_recreate_spec(State(state): St, Authed(s): Authed, axum::
     if !r.outcome.is_ok() {
         return Ok(op_response(&r, None));
     }
-    let list = parse_inspect(&r.stdout).map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, format!("wslc の出力を解析できません: {e}")))?;
+    let list =
+        parse_inspect(&r.stdout).map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, format!("コマンドの出力を解析できません: {e}")))?;
     let Some(v) = list.first() else { return Err(ApiError::new(StatusCode::NOT_FOUND, "コンテナがありません")) };
     let (spec, notes) = crate::recreate::from_inspect(v);
     Ok(Json(json!({ "spec": spec, "notes": notes })).into_response())
@@ -387,7 +396,7 @@ fn remember_run(state: &AppState, s: &Session, mut spec: c::RunSpec) {
         return;
     }
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
-    if let Err(e) = state.store.add_run(&s.user.sid, &text, now) {
+    if let Err(e) = state.store.add_run(&s.scope(), &text, now) {
         tracing::warn!("実行設定の履歴の保存に失敗: {e}");
     }
 }
@@ -395,7 +404,7 @@ fn remember_run(state: &AppState, s: &Session, mut spec: c::RunSpec) {
 pub async fn run_history_get(State(state): St, Authed(s): Authed) -> Json<Value> {
     let list: Vec<Value> = state
         .store
-        .runs(&s.user.sid)
+        .runs(&s.scope())
         .into_iter()
         .filter_map(|r| {
             let v = serde_json::from_str::<Value>(&r.json).ok()?;
@@ -418,7 +427,7 @@ pub async fn run_history_delete(State(state): St, Authed(s): Authed, Json(b): Js
     if b.id.is_some() == b.all {
         return Err(ApiError::bad("削除する履歴（id）か、すべて（all）のどちらかを指定してください"));
     }
-    state.store.remove_runs(&s.user.sid, b.id).map_err(internal)?;
+    state.store.remove_runs(&s.scope(), b.id).map_err(internal)?;
     let target = b.id.map_or("all".to_string(), |id| id.to_string());
     audit(&state, &s, "run history delete", &target, "success");
     Ok(Json(json!({ "ok": true })).into_response())
@@ -510,7 +519,7 @@ pub async fn images_list(State(state): St, Authed(s): Authed) -> R {
     query(&state, &s, c::image_list(), |t| {
         let v: Vec<ImageSummary> = parse_list(t)?;
         Ok(v.into_iter()
-            .map(|x| json!({ "summary": x, "reference": x.reference(), "dangling": x.is_dangling(), "in_use": x.container_count() > 0 }))
+            .map(|x| json!({ "summary": x, "reference": x.reference(), "dangling": x.is_dangling(), "in_use": x.container_count().map(|n| n > 0) }))
             .collect::<Vec<_>>())
     })
     .await
@@ -677,8 +686,9 @@ pub struct ExportsQuery {
 pub async fn exports_list(State(state): St, Authed(s): Authed, Query(q): Query<ExportsQuery>) -> R {
     let kind = q.kind.as_str();
     let mut list = Vec::new();
-    for r in state.store.exports(&s.user.sid, kind) {
-        if is_gone(r.path.clone()).await {
+    for r in state.store.exports(&s.scope(), kind) {
+        // 接続先のファイルは、この PC からは調べられない
+        if s.remote.is_none() && is_gone(r.path.clone()).await {
             forget_export(&state, &s, kind, &r);
         } else {
             list.push(r);
@@ -688,15 +698,18 @@ pub async fn exports_list(State(state): St, Authed(s): Authed, Query(q): Query<E
 }
 
 fn forget_export(state: &AppState, s: &Session, kind: &str, record: &ExportRecord) {
-    if let Err(e) = state.store.remove_export(&s.user.sid, kind, record) {
+    if let Err(e) = state.store.remove_export(&s.scope(), kind, record) {
         tracing::warn!("エクスポート履歴の削除に失敗: {e}");
     }
 }
 
 /// 覚えているファイルが無ければ、履歴から消してエラーにする（覚えていないパスは調べず wslc に任せる）。
 async fn require_present(state: &AppState, s: &Session, kind: ExportKind, path: &str) -> R<()> {
+    if s.remote.is_some() {
+        return Ok(());
+    }
     let kind = kind.as_str();
-    if let Some(r) = state.store.exports(&s.user.sid, kind).into_iter().find(|r| r.path == path) {
+    if let Some(r) = state.store.exports(&s.scope(), kind).into_iter().find(|r| r.path == path) {
         if is_gone(r.path.clone()).await {
             forget_export(state, s, kind, &r);
             return Err(ApiError::new(StatusCode::NOT_FOUND, "ファイルがありません。履歴から削除しました。別のファイルを選んでください"));
@@ -709,7 +722,7 @@ async fn require_present(state: &AppState, s: &Session, kind: ExportKind, path: 
 fn export_job(state: &Arc<AppState>, s: &Arc<Session>, kind: ExportKind, target: &str, path: &str, cmd: WslcCommand) -> Response {
     let action = format!("{} export", kind.as_str());
     audit(state, s, &action, target, "accepted");
-    let (st, sid) = (state.clone(), s.user.sid.clone());
+    let (st, sid) = (state.clone(), s.scope());
     let mut record = ExportRecord { path: path.into(), target: target.into(), created_at: 0 };
     job_response(jobs::start_then(state, s, &action, target, cmd, move || {
         record.created_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
@@ -802,10 +815,10 @@ pub async fn registry_logout(State(state): St, Authed(s): Authed, Json(b): Json<
 // ---------- ジョブ・設定・管理 ----------
 
 pub async fn jobs_list(State(state): St, Authed(s): Authed) -> Json<Value> {
-    Json(json!({ "running": state.jobs.list(&s.user.sid), "history": state.store.jobs(&s.user.sid, 100) }))
+    Json(json!({ "running": state.jobs.list(&s.scope()), "history": state.store.jobs(&s.scope(), 100) }))
 }
 pub async fn job_cancel(State(state): St, Authed(s): Authed, axum::extract::Path(id): axum::extract::Path<String>) -> R {
-    if state.jobs.cancel(&id, &s.user.sid) {
+    if state.jobs.cancel(&id, &s.scope()) {
         audit(&state, &s, "job cancel", &id, "success");
         Ok(Json(json!({ "ok": true })).into_response())
     } else {
@@ -862,7 +875,12 @@ pub async fn console_clear(State(state): St, Authed(s): Authed) -> Json<Value> {
 
 /// 管理者モード（昇格トークン・別の wslc セッション）は自動起動の対象外。昇格を伴う処理を無人で行わないため。
 fn require_normal(s: &Session) -> R<()> {
-    if s.user.elevated {
+    if s.remote.is_some() {
+        Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "自動起動はこの PC のコンテナだけが対象です。接続先では、コンテナの再起動ポリシー（always・unless-stopped）を使ってください",
+        ))
+    } else if s.user.elevated {
         Err(ApiError::new(StatusCode::CONFLICT, "自動起動は通常モードのコンテナだけが対象です。通常モードでログインし直してください"))
     } else {
         Ok(())
@@ -874,7 +892,7 @@ pub async fn autostart_get(State(state): St, Authed(s): Authed) -> Json<Value> {
         "containers": state.store.autostart(&s.user.sid),
         "delays": state.store.autostart_delays(&s.user.sid),
         "when": state.cfg.autostart_when,
-        "available": !s.user.elevated,
+        "available": !s.user.elevated && s.remote.is_none(),
         "running": state.autostart.is_running(&s.user.sid),
         "last": state.autostart.last(&s.user.sid),
     }))

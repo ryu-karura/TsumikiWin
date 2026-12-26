@@ -83,7 +83,15 @@ pub fn current_user() -> UserContext {
     let (elevated, sid) = windows::current_process_info();
     #[cfg(not(windows))]
     let (elevated, sid) = (false, String::new());
-    UserContext::new(sid, account, &user, elevated, elevated, Identity { account: user.clone(), token: 0, profile_dir: None }, Box::new(()))
+    UserContext::new(
+        sid,
+        account,
+        &user,
+        elevated,
+        elevated,
+        Identity { account: user.clone(), token: 0, profile_dir: None, remote: None },
+        Box::new(()),
+    )
 }
 
 /// `DOMAIN\user` / `user@domain` / `.\user` / `user` を (user, domain) に分解。
@@ -128,7 +136,7 @@ impl Authenticator for DevAuthenticator {
             &user,
             req.admin_mode,
             is_admin,
-            Identity { account: user.clone(), token: 0, profile_dir: None },
+            Identity { account: user.clone(), token: 0, profile_dir: None, remote: None },
             Box::new(()),
         ))
     }

@@ -6,6 +6,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::{json, Value};
 use std::time::Duration;
+use tsumikiwin_shared::remote as remote_state;
 use tsumikiwin_shared::schedule::*;
 
 /// 編集中の手順 1 つ。入力の途中の値を、種類を切り替えても失わないように文字列で持つ。
@@ -107,7 +108,7 @@ pub fn Schedule() -> impl IntoView {
         <NoticeBar n=notice />
         <Show when=move || !error.get().is_empty()><div class="msg ng">{move || error.get()}</div></Show>
         <Show when=move || loaded() && !available()>
-            <div class="msg">"管理者モードのコンテナ（別の wslc セッション）は対象外です。昇格を伴う処理を無人で行わないためです。通常モードでログインすると設定できます。"</div>
+            <div class="msg">{if remote_state::is_remote() { remote_state::NO_SCHEDULE } else { "管理者モードのコンテナ（別の wslc セッション）は対象外です。昇格を伴う処理を無人で行わないためです。通常モードでログインすると設定できます。" }}</div>
         </Show>
         <Show when=loaded>
             <div class="when" id="schedule-when"><span class="whenicon">"◴"</span><div>

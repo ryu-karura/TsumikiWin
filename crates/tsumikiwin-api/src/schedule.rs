@@ -708,7 +708,9 @@ type R = Result<Json<Value>, ApiError>;
 
 /// 管理者モード（昇格トークン・別の wslc セッション）は対象外。昇格を伴う処理を無人で行わないため。
 fn require_normal(s: &Session) -> Result<(), ApiError> {
-    if s.user.elevated {
+    if s.remote.is_some() {
+        Err(ApiError::new(StatusCode::CONFLICT, "スケジュールはこの PC のコンテナだけが対象です。「接続先」画面でこの PC に戻してください"))
+    } else if s.user.elevated {
         Err(ApiError::new(StatusCode::CONFLICT, "スケジュールは通常モードのコンテナだけが対象です。通常モードでログインし直してください"))
     } else {
         Ok(())
@@ -738,7 +740,7 @@ pub async fn list(State(state): St, Authed(s): Authed) -> Json<Value> {
             })
         })
         .collect();
-    Json(json!({ "items": items, "when": state.cfg.schedule_when, "available": !s.user.elevated }))
+    Json(json!({ "items": items, "when": state.cfg.schedule_when, "available": !s.user.elevated && s.remote.is_none() }))
 }
 
 pub async fn create(State(state): St, Authed(s): Authed, Json(b): Json<Spec>) -> R {

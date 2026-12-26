@@ -9,6 +9,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::json;
 use tsumikiwin_shared::ports::{open_url, parse_exclude, PublishedPort, DEFAULT_EXCLUDE};
+use tsumikiwin_shared::remote as remote_state;
 
 const KEY: &str = "browser_exclude";
 
@@ -27,7 +28,7 @@ impl BrowserPorts {
     }
 
     pub fn url(&self, p: &PublishedPort) -> Option<String> {
-        self.0.with(|t| open_url(p, &parse_exclude(t.as_ref()?).ok()?))
+        self.0.with(|t| open_url(p, &parse_exclude(t.as_ref()?).ok()?, remote_state::current().as_ref().map(|r| r.open_host.as_str())))
     }
 }
 

@@ -6,6 +6,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::{json, Value};
 use tsumikiwin_shared::build::*;
+use tsumikiwin_shared::remote as remote_state;
 
 /// シークレット 1 件の入力欄。
 #[derive(Clone, Copy)]
@@ -79,8 +80,8 @@ pub(crate) fn BuildDialog(on_close: impl Fn() + 'static + Copy + Send + Sync, no
     view! {
         <div class="dialog-bg"><div class="dialog" id="build-dialog">
             <h2>"イメージをビルド"</h2>
-            <label>"フォルダ（必須。このPCの絶対パス）"
-                <input id="build-context" placeholder="C:\\work\\app" prop:value=move || context.get() on:input=move |e| context.set(event_target_value(&e)) /></label>
+            <label>{format!("フォルダ（必須。{}の絶対パス）", remote_state::place())}
+                <input id="build-context" placeholder=remote_state::sample("C:\\work\\app", "/home/you/app") prop:value=move || context.get() on:input=move |e| context.set(event_target_value(&e)) /></label>
             <label>"Dockerfile（フォルダからの相対パスか絶対パス。空なら既定）"
                 <input id="build-file" placeholder="Dockerfile" prop:value=move || dockerfile.get() on:input=move |e| dockerfile.set(event_target_value(&e)) /></label>
             <label>"タグ（1 行 1 件。空なら名前の無いイメージになる）"
@@ -104,12 +105,12 @@ pub(crate) fn BuildDialog(on_close: impl Fn() + 'static + Copy + Send + Sync, no
                     }>
                         <option value="file">"ファイル"</option>
                         <option value="value">"値を入力"</option>
-                        <option value="env">"PC の環境変数"</option>
+                        <option value="env">{if remote_state::is_remote() { "SSH 接続先の環境変数" } else { "PC の環境変数" }}</option>
                     </select>
                     <input class="secret-text" autocomplete="new-password"
                         type=move || if r.kind.get() == "value" { "password" } else { "text" }
                         aria-label=move || match r.kind.get().as_str() { "value" => "値", "env" => "環境変数の名前", _ => "ファイルのパス" }
-                        placeholder=move || match r.kind.get().as_str() { "value" => "値", "env" => "名前（例: API_KEY）", _ => "C:\\keys\\token.txt" }
+                        placeholder=move || match r.kind.get().as_str() { "value" => "値", "env" => "名前（例: API_KEY）", _ => remote_state::sample("C:\\keys\\token.txt", "/home/you/token.txt") }
                         prop:value=move || r.text.get() on:input=move |e| r.text.set(event_target_value(&e)) />
                     <button aria-label="シークレットを外す" on:click=move |_| secrets.update(|v| v.retain(|x| x.key != r.key))>"×"</button>
                 </div>

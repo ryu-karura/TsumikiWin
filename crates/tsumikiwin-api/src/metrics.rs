@@ -117,9 +117,9 @@ impl MetricsStore {
     }
 }
 
-/// 履歴のキー（ユーザーと権限ごとに別の wslc セッションなので分ける）。
+/// 履歴のキー（ユーザー・権限・接続先と使うコマンドごとに、コンテナの一覧が別なので分ける）。
 pub fn key_of(s: &Session) -> String {
-    format!("{}|{}", s.user.account.to_lowercase(), s.user.elevated)
+    format!("{}|{}", s.scope(), s.user.elevated)
 }
 
 fn now() -> u64 {
@@ -143,7 +143,7 @@ pub fn ensure_collector(state: &Arc<AppState>, session: &Session) {
             let Some(s) = state.sessions.peek(&sid) else { break };
             let Ok(_permit) = s.limiter.clone().try_acquire_owned() else { continue };
             let Ok(cmd) = c::container_stats(&[]) else { continue };
-            let r = state.exec.run(&s.user.identity, cmd, CancelToken::new()).await;
+            let r = state.exec.run(&s.identity, cmd, CancelToken::new()).await;
             if !r.outcome.is_ok() {
                 continue;
             }

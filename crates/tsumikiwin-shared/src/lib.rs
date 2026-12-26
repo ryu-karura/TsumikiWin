@@ -5,8 +5,10 @@
 
 pub mod build;
 pub mod console;
+pub mod images;
 pub mod map;
 pub mod ports;
+pub mod remote;
 pub mod reply;
 pub mod runs;
 pub mod schedule;

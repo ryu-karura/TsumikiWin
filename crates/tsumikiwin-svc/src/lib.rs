@@ -277,7 +277,7 @@ fn spawn_autostart(state: &Arc<AppState>, cfg: &Config, o: &Options, logons: Opt
         let state = state.clone();
         let me = standalone_user();
         tokio::spawn(async move {
-            let id = wslc_runner::Identity { account: me.clone(), token: 0, profile_dir: None };
+            let id = wslc_runner::Identity { account: me.clone(), token: 0, profile_dir: None, remote: None };
             run_for(&state, &format!("noauth-{me}"), &me, &id, Trigger::AppStart).await;
         });
         return;
@@ -360,7 +360,7 @@ impl tsumikiwin_api::LocalUser for LocalOnlyAuth {
 
 fn no_auth_user() -> winauth::UserContext {
     let me = standalone_user();
-    let identity = wslc_runner::Identity { account: me.clone(), token: 0, profile_dir: None };
+    let identity = wslc_runner::Identity { account: me.clone(), token: 0, profile_dir: None, remote: None };
     winauth::UserContext::new(format!("noauth-{me}"), me.clone(), &me, false, false, identity, Box::new(()))
 }
 

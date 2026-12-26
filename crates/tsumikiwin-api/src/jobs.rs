@@ -23,6 +23,7 @@ pub enum JobState {
 
 pub struct Job {
     pub id: String,
+    /// 所有者と接続先（`Session::scope`）
     pub owner_sid: String,
     pub kind: String,
     pub title: String,
@@ -116,6 +117,7 @@ pub fn start_then(
     cmd: WslcCommand,
     on_success: impl FnOnce() + Send + 'static,
 ) -> String {
+    let cmd = s.adapt(cmd);
     let id = random_token()[..16].to_string();
     let (tx, _) = broadcast::channel(512);
     let (ctx, mut crx) = tokio::sync::watch::channel(false);
@@ -124,7 +126,7 @@ pub fn start_then(
         id.clone(),
         Job {
             id: id.clone(),
-            owner_sid: s.user.sid.clone(),
+            owner_sid: s.scope(),
             kind: kind.into(),
             title: title.into(),
             started_at: started,
@@ -144,7 +146,7 @@ pub fn start_then(
         let timeout = cmd.timeout;
         // 並行数制限：枠が空くまでキュー待ち
         let _permit = s2.limiter.clone().acquire_owned().await.ok();
-        let mut stream = state2.exec.stream(&s2.user.identity, cmd);
+        let mut stream = state2.exec.stream(&s2.identity, cmd);
         let deadline = async {
             match timeout {
                 Some(t) => tokio::time::sleep(t).await,
@@ -200,7 +202,7 @@ pub fn start_then(
             outcome: format!("{final_state:?}").to_lowercase(),
             log,
         };
-        if let Err(e) = state2.store.add_job(&s2.user.sid, &rec) {
+        if let Err(e) = state2.store.add_job(&s2.scope(), &rec) {
             tracing::warn!("ジョブ履歴の保存に失敗: {e}");
         }
     });

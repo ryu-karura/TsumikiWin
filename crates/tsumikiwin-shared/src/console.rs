@@ -11,6 +11,7 @@ pub fn screen_label(s: &str) -> &'static str {
         "secrets" => "シークレット",
         "networks" => "ネットワーク",
         "jobs" => "ジョブ",
+        "remote" => "接続先",
         "service" => "サービス",
         "settings" => "設定",
         "autostart" => "自動起動",

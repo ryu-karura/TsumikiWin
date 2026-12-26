@@ -49,14 +49,14 @@ pub async fn container_logs(
     Path(id): Path<String>,
     ws: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
-    let cmd = c::container_logs(&id, true, 1000, true)?;
+    let cmd = s.adapt(c::container_logs(&id, true, 1000, true)?);
     state.console.begin(&crate::console::key_of(&s), "stream", &cmd);
-    let stream = state.exec.stream(&s.user.identity, cmd);
+    let stream = state.exec.stream(&s.identity, cmd);
     Ok(ws.on_upgrade(move |sock| pump(sock, stream)))
 }
 
 pub async fn events(State(state): St, Authed(s): Authed, ws: WebSocketUpgrade) -> Response {
-    let stream = state.exec.stream(&s.user.identity, c::system_events());
+    let stream = state.exec.stream(&s.identity, c::system_events());
     ws.on_upgrade(move |sock| pump(sock, stream))
 }
 
@@ -144,12 +144,13 @@ async fn terminal(state: Arc<AppState>, s: Arc<Session>, id: String, mut socket:
             return;
         }
     };
+    let cmd = s.adapt(cmd);
     let key = crate::console::key_of(&s);
     // 記録するのは開いたことだけ。打った内容と出力は残さない（秘密を含み得るため）
     let seq = state.console.begin(&key, "terminal", &cmd);
     let start = Instant::now();
     audit(&state, &s, "container exec", &id, "open");
-    let mut term = state.exec.terminal(&s.user.identity, cmd, size);
+    let mut term = state.exec.terminal(&s.identity, cmd, size);
     let mut check = tokio::time::interval(SESSION_CHECK);
     let (mut outcome, mut exit) = ("success", None);
     let mut alive = send_json(&mut socket, json!({ "ready": true })).await;
@@ -192,7 +193,7 @@ async fn terminal(state: Arc<AppState>, s: Arc<Session>, id: String, mut socket:
             // ログアウト・期限切れの後に端末だけが残らないようにする
             _ = check.tick() => {
                 if state.sessions.peek(&s.id).is_none() {
-                    send_json(&mut socket, json!({ "error": "ログアウトしたため、ターミナルを閉じました" })).await;
+                    send_json(&mut socket, json!({ "error": "ログアウトしたか、接続先を切り替えたため、ターミナルを閉じました" })).await;
                     break;
                 }
                 // 入力を受け取っていない間に画面が消えても気づけるようにする
@@ -208,7 +209,7 @@ async fn terminal(state: Arc<AppState>, s: Arc<Session>, id: String, mut socket:
 
 pub async fn job_stream(State(state): St, Authed(s): Authed, Path(id): Path<String>, ws: WebSocketUpgrade) -> Result<Response, ApiError> {
     let (backlog, mut rx, st) =
-        state.jobs.subscribe(&id, &s.user.sid).ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "ジョブが見つかりません"))?;
+        state.jobs.subscribe(&id, &s.scope()).ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "ジョブが見つかりません"))?;
     Ok(ws.on_upgrade(move |mut socket| async move {
         for l in backlog {
             if socket.send(Message::Text(l.into())).await.is_err() {

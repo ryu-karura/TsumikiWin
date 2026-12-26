@@ -18,7 +18,7 @@
 
 ## 対話端末の補助プロセス
 
-- `main` の最初で `run_host_if_requested()` を呼ぶ（画面アプリも同じ）。引数が `pty-host` なら、ユーザー本人の権限で ConPTY を作って `wslc` を中継し、戻らない。これより前にログの初期化や引数の解釈を置かない
+- `main` の最初で `run_host_if_requested()` を呼ぶ（画面アプリも同じ）。引数が `pty-host` なら、ユーザー本人の権限で ConPTY を作って `wslc` を中継し、戻らない。`ssh-client` なら、SSH で接続先のコマンドを実行する補助プロセスになる（`wslc-runner` の `ssh/`、仕様は `docs/REMOTE.md` 2 章）。これより前にログの初期化や引数の解釈を置かない
 - ConPTY をサービス（LocalSystem）の中で作らない。理由は `wslc-runner` の `pty.rs`
 
 ## 認証（`lib.rs`）

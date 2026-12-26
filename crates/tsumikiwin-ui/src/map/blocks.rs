@@ -419,7 +419,7 @@ fn block_tag(cx: Ctx, shown: Memo<Data>, d: &Data, v: &View, b: &Block, c: &Ct) 
     let lines = if guest {
         view! { <span>"も参加中"</span> }.into_any()
     } else {
-        let url = |p: &Port| if p.host.contains(':') { p.host.clone() } else { format!("localhost:{}", p.host) };
+        let url = |p: &Port| tsumikiwin_shared::remote::port_label(&p.host);
         let bad = c.links.iter().filter(|l| !l.port.is_empty()).filter_map(|l| {
             d.reach(c, l).err().map(|e| view! { <span class="mbad">{format!("⚠ {}:{} に届かない（{e}）", l.to, l.port)}</span> })
         });

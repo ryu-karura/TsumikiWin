@@ -10,7 +10,9 @@ mod conpty;
 mod decode;
 mod outcome;
 mod pty;
+mod remote;
 mod spawn;
+mod ssh;
 #[cfg(windows)]
 pub mod win;
 
@@ -18,7 +20,9 @@ pub use cmdlog::TARGET as LOG_TARGET;
 pub use decode::decode_output;
 pub use outcome::{classify_error, extract_error_code, judge, CommandResult, ErrorClass, Outcome, TargetResult};
 pub use pty::{run_host_if_requested, Terminal, TerminalEvent, TerminalInput, TerminalSize};
+pub use remote::Remote;
 pub use spawn::{ChildProc, Identity, Spawner, StdSpawner};
+pub use ssh::{HostKey, SshFailKind, SshFailure, SshReport};
 pub use wslc_commands::{CommandKind, WslcCommand};
 
 use std::io::{BufRead, BufReader, Read, Write};
@@ -76,7 +80,7 @@ pub struct Runner<S: Spawner> {
     wslc_path: PathBuf,
     /// ユーザーあたり同時実行数の上限（7.3 節：4）
     max_parallel: usize,
-    /// 対話端末の補助プロセスにする EXE（`run_host_if_requested` を呼ぶもの）
+    /// 対話端末と SSH の補助プロセスにする EXE（`run_host_if_requested` を呼ぶもの）
     pty_host: Option<PathBuf>,
 }
 
@@ -89,10 +93,13 @@ impl<S: Spawner> Runner<S> {
             pty_host: std::env::current_exe().ok(),
         }
     }
-    /// 対話端末の補助プロセスを、自分の EXE 以外にする（テスト用）。
+    /// 補助プロセスを、自分の EXE 以外にする（テスト用）。
     pub fn with_pty_host(mut self, exe: impl Into<PathBuf>) -> Self {
         self.pty_host = Some(exe.into());
         self
+    }
+    fn prepare(&self, id: &Identity, cmd: &WslcCommand, terminal: Option<TerminalSize>) -> Result<remote::Prepared, String> {
+        remote::prepare(id, &self.wslc_path, self.pty_host.as_deref(), cmd, terminal)
     }
     pub fn wslc_path(&self) -> &std::path::Path {
         &self.wslc_path
@@ -107,12 +114,22 @@ impl<S: Spawner> Runner<S> {
 
     /// コマンドを実行して完了まで待つ。終了コードで判定（一次判定）。
     pub async fn run(&self, id: &Identity, cmd: WslcCommand, cancel: CancelToken) -> CommandResult {
-        let spawner = self.spawner.clone();
-        let (id2, path, cmd2) = (id.clone(), self.wslc_path.clone(), cmd.clone());
-        let r = tokio::task::spawn_blocking(move || run_blocking(&*spawner, &id2, &path, &cmd2, &cancel))
+        let remote::Prepared { path, exec, log } = match self.prepare(id, &cmd, None) {
+            Ok(p) => p,
+            Err(e) => {
+                let r = launch_failure(0, e);
+                cmdlog::finished(id, &cmd, &r);
+                return r;
+            }
+        };
+        let (spawner, id2) = (self.spawner.clone(), id.clone());
+        let mut r = tokio::task::spawn_blocking(move || run_blocking(&*spawner, &id2, &path, &exec, &cancel))
             .await
             .unwrap_or_else(|e| launch_failure(1, format!("内部エラー: {e}")));
-        cmdlog::finished(id, &cmd, &r);
+        if let Some(remote) = &id.remote {
+            remote.judge(&log, &mut r);
+        }
+        cmdlog::finished(id, &log, &r);
         r
     }
 
@@ -120,14 +137,14 @@ impl<S: Spawner> Runner<S> {
     pub fn stream(&self, id: &Identity, cmd: WslcCommand) -> Stream {
         let (tx, rx) = tmpsc::channel(256);
         let cancel = CancelToken::new();
-        let (spawner, id, path, c2) = (self.spawner.clone(), id.clone(), self.wslc_path.clone(), cancel.clone());
-        std::thread::spawn(move || stream_blocking(&*spawner, &id, &path, &cmd, &c2, tx));
+        let (spawner, id, prepared, c2) = (self.spawner.clone(), id.clone(), self.prepare(id, &cmd, None), cancel.clone());
+        std::thread::spawn(move || stream_blocking(&*spawner, &id, prepared, &cmd, &c2, tx));
         Stream { rx, cancel }
     }
 
     /// 対話端末を開く（`container exec --interactive --tty`）。
     pub fn terminal(&self, id: &Identity, cmd: WslcCommand, size: TerminalSize) -> Terminal {
-        pty::open(self.spawner.clone(), id.clone(), self.pty_host.clone(), self.wslc_path.clone(), cmd, size)
+        pty::open(self.spawner.clone(), id.clone(), self.pty_host.clone(), self.prepare(id, &cmd, Some(size)), cmd, size)
     }
 }
 
@@ -139,6 +156,7 @@ fn launch_failure(code: u32, stderr: String) -> CommandResult {
         stderr,
         per_target: vec![],
         elapsed: Duration::ZERO,
+        ssh: None,
     }
 }
 
@@ -147,21 +165,12 @@ fn run_blocking<S: Spawner>(sp: &S, id: &Identity, path: &std::path::Path, cmd: 
     let mut child = match sp.spawn(id, path, cmd) {
         Ok(c) => c,
         Err(e) => {
-            let mut r = launch_failure(e.raw_os_error().unwrap_or(0) as u32, format!("wslc を起動できません: {e}"));
+            let mut r = launch_failure(e.raw_os_error().unwrap_or(0) as u32, format!("{} を起動できません: {e}", program(path)));
             r.elapsed = start.elapsed();
             return r;
         }
     };
-    if let Some(data) = cmd.stdin.clone() {
-        // 相手が読まないと書き込みが止まるため、時間切れと取消が効くように別スレッドで書く
-        if let Some(mut w) = child.stdin.take() {
-            std::thread::spawn(move || {
-                let _ = w.write_all(&data);
-            }); // drop で閉じる
-        }
-    } else {
-        drop(child.stdin.take());
-    }
+    feed_stdin(&mut child, cmd);
     let overflow = Arc::new(AtomicBool::new(false));
     let out_h = reader_thread(child.stdout.take(), Some((MAX_OUTPUT, overflow.clone(), child.killer.clone())));
     let err_h = reader_thread(child.stderr.take(), None);
@@ -204,6 +213,7 @@ fn run_blocking<S: Spawner>(sp: &S, id: &Identity, path: &std::path::Path, cmd: 
             stderr,
             per_target: vec![],
             elapsed,
+            ssh: None,
         };
     }
     if overflow.load(Ordering::SeqCst) {
@@ -214,11 +224,28 @@ fn run_blocking<S: Spawner>(sp: &S, id: &Identity, path: &std::path::Path, cmd: 
             stderr: format!("{stderr}\n出力が上限（{} MiB）を超えたため中断しました", MAX_OUTPUT >> 20),
             per_target: vec![],
             elapsed,
+            ssh: None,
         };
     }
     let code = exit.unwrap_or(1);
     let (outcome, per_target) = judge(code, &cmd.targets, &stdout, &stderr);
-    CommandResult { outcome, exit_code: exit, stdout, stderr, per_target, elapsed }
+    CommandResult { outcome, exit_code: exit, stdout, stderr, per_target, elapsed, ssh: None }
+}
+
+/// 標準入力を渡して閉じる。
+fn feed_stdin(child: &mut ChildProc, cmd: &WslcCommand) {
+    let Some(mut w) = child.stdin.take() else { return };
+    if let Some(data) = cmd.stdin.clone() {
+        // 相手が読まないと書き込みが止まるため、時間切れと取消が効くように別スレッドで書く
+        std::thread::spawn(move || {
+            let _ = w.write_all(&data);
+        });
+    }
+}
+
+/// メッセージに出すプログラム名。
+fn program(path: &std::path::Path) -> String {
+    path.file_stem().unwrap_or(path.as_os_str()).to_string_lossy().into_owned()
 }
 
 type Killer = Arc<dyn Fn() + Send + Sync>;
@@ -251,34 +278,46 @@ fn reader_thread(src: Option<Box<dyn Read + Send>>, limit: Option<(usize, Arc<At
 fn stream_blocking<S: Spawner>(
     sp: &S,
     id: &Identity,
-    path: &std::path::Path,
+    prepared: Result<remote::Prepared, String>,
     cmd: &WslcCommand,
     cancel: &CancelToken,
     tx: tmpsc::Sender<StreamEvent>,
 ) {
     let start = Instant::now();
-    let mut child = match sp.spawn(id, path, cmd) {
+    let spawned = prepared.and_then(|p| match sp.spawn(id, &p.path, &p.exec) {
+        Ok(c) => Ok((c, p)),
+        Err(e) => Err(format!("{} を起動できません: {e}", program(&p.path))),
+    });
+    let (mut child, remote::Prepared { exec, log, .. }) = match spawned {
         Ok(c) => c,
-        Err(e) => {
-            let msg = format!("wslc を起動できません: {e}");
+        Err(msg) => {
             cmdlog::stream_ended(id, cmd, None, 0, Some(&msg));
             let _ = tx.blocking_send(StreamEvent::Stderr(msg));
             let _ = tx.blocking_send(StreamEvent::Exit(None));
             return;
         }
     };
+    let cmd = &log;
     cmdlog::stream_started(id, cmd);
-    drop(child.stdin.take());
+    feed_stdin(&mut child, &exec);
     let spawn_lines = |src: Option<Box<dyn Read + Send>>, err: bool| {
-        let tx = tx.clone();
+        let (tx, remote) = (tx.clone(), id.remote.clone());
         std::thread::spawn(move || {
             let Some(r) = src else { return };
+            let mut first = true;
             for line in BufReader::new(r).split(b'\n') {
                 let Ok(mut l) = line else { break };
                 if l.last() == Some(&b'\r') {
                     l.pop();
                 }
-                let s = String::from_utf8_lossy(l.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&l)).into_owned();
+                let mut s = String::from_utf8_lossy(l.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&l)).into_owned();
+                if let (true, true, Some(remote)) = (err, std::mem::take(&mut first), &remote) {
+                    if let Some(report) = SshReport::parse(&s) {
+                        remote.note(&report);
+                        let SshReport::Failed(f) = report else { continue };
+                        s = f.message;
+                    }
+                }
                 let ev = if err { StreamEvent::Stderr(s) } else { StreamEvent::Stdout(s) };
                 if tx.blocking_send(ev).is_err() {
                     break; // 受信側が閉じた

@@ -58,6 +58,37 @@ fn mounts(v: &Value) -> Vec<String> {
         .collect()
 }
 
+/// マウントのオプションから、podman が足すものを外す（`rbind` があるのは podman の `inspect` だけ）。
+fn plain_bind(b: &str) -> String {
+    match b.rsplit_once(':') {
+        Some((head, opts)) if opts.split(',').any(|o| o == "rbind") => {
+            let kept: Vec<&str> = opts.split(',').filter(|o| !matches!(*o, "rw" | "rprivate" | "nosuid" | "nodev" | "rbind")).collect();
+            if kept.is_empty() {
+                head.to_string()
+            } else {
+                format!("{head}:{}", kept.join(","))
+            }
+        }
+        _ => b.to_string(),
+    }
+}
+
+/// podman が足した環境変数か。利用者が `podman run` で指定したもの（`CreateCommand` にある）は違う。
+fn added_by_podman(config: &Value, env: &str) -> bool {
+    let Some(command) = config["CreateCommand"].as_array() else { return false };
+    let name = env.split('=').next().unwrap_or("");
+    let args: Vec<&str> = command.iter().filter_map(Value::as_str).collect();
+    let given = args.iter().enumerate().any(|(i, a)| {
+        let value = match a.strip_prefix("--env=") {
+            Some(v) => v,
+            None if i > 0 && matches!(args[i - 1], "--env" | "-e") => a,
+            None => return false,
+        };
+        value.split('=').next() == Some(name)
+    });
+    matches!(name, "container" | "HOME" | "HOSTNAME" | "TERM") && !given
+}
+
 /// `(実行設定, 画面に出す注意)`。
 pub fn from_inspect(v: &Value) -> (RunSpec, Vec<String>) {
     let config = &v["Config"];
@@ -68,11 +99,11 @@ pub fn from_inspect(v: &Value) -> (RunSpec, Vec<String>) {
     if published.is_empty() {
         published = ports(&v["NetworkSettings"]["Ports"]);
     }
-    let mut volumes = strings(&host["Binds"]);
+    let mut volumes: Vec<String> = strings(&host["Binds"]).iter().map(|b| plain_bind(b)).collect();
     for m in mounts(&v["Mounts"]) {
         // Binds に同じマウント先があれば、指定した形のままの Binds を使う
-        let dest = m.trim_end_matches(":ro").rsplit(':').next().unwrap_or("").to_string();
-        if !volumes.iter().any(|b| b.trim_end_matches(":ro").ends_with(&format!(":{dest}"))) {
+        let dest = |s: &str| crate::map::split_volume(s).1;
+        if !volumes.iter().any(|b| dest(b) == dest(&m)) {
             volumes.push(m);
         }
     }
@@ -85,7 +116,7 @@ pub fn from_inspect(v: &Value) -> (RunSpec, Vec<String>) {
         name: v["Name"].as_str().map(|n| n.trim_start_matches('/').to_string()).filter(|n| !n.is_empty()),
         ports: published,
         volumes,
-        env: strings(&config["Env"]),
+        env: strings(&config["Env"]).into_iter().filter(|e| !added_by_podman(config, e)).collect(),
         restart: restart.filter(|r| r != "no"),
         pull: None,
         rm: host["AutoRemove"] == true,
@@ -100,12 +131,20 @@ pub fn from_inspect(v: &Value) -> (RunSpec, Vec<String>) {
     if has_unsupported_publish(v) {
         notes.push("特定の IPv6 アドレスで待ち受けるポートは指定できないため、公開しません".into());
     }
-    let networks: Vec<&str> =
-        v["NetworkSettings"]["Networks"].as_object().into_iter().flatten().map(|(k, _)| k.as_str()).filter(|k| *k != "bridge").collect();
+    // 新しいコンテナがつながる既定のネットワーク
+    let default_network = if config["CreateCommand"].is_array() { "podman" } else { "bridge" };
+    let networks: Vec<&str> = v["NetworkSettings"]["Networks"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(k, _)| k.as_str())
+        .filter(|k| *k != default_network)
+        .collect();
     if !networks.is_empty() {
         notes.push(format!("接続中のネットワーク（{}）は、作成後に接続し直してください", networks.join(", ")));
     }
-    if !strings(&config["Entrypoint"]).is_empty() {
+    // podman 4 系は、配列ではなく空白でつないだ文字列
+    if !strings(&config["Entrypoint"]).is_empty() || text(&config["Entrypoint"]).is_some() {
         notes.push("ENTRYPOINT はイメージの設定が使われます".into());
     }
     if spec.env.iter().chain(&spec.command).any(|x| x.contains('\n')) {
@@ -142,6 +181,32 @@ mod tests {
         assert_eq!(s.command.len(), 3);
         assert!(notes.iter().any(|n| n.contains("back")));
         assert!(wslc_commands::container_run(&s, false).is_ok());
+    }
+
+    /// Podman 4.9.3 の `inspect`
+    #[test]
+    fn podman_additions_are_not_carried_over() {
+        let v = json!({
+            "Name": "web", "Image": "8464",
+            "Config": {
+                "Image": "docker.io/library/nginx:latest", "Entrypoint": "",
+                "Env": ["container=podman", "HOME=/data", "HOSTNAME=x", "TERM=xterm", "A=b"],
+                "CreateCommand": ["podman", "container", "run", "--env", "A=b", "--env", "HOME=/data", "nginx"]
+            },
+            "HostConfig": { "NetworkMode": "bridge", "Binds": [
+                "v1:/data:ro,rprivate,nosuid,nodev,rbind", "v2:/x:rw,rprivate,nosuid,nodev,rbind", "/srv:/y:z,rw,rprivate,rbind"
+            ] },
+            "Mounts": [
+                { "Type": "volume", "Name": "v1", "Destination": "/data", "RW": false },
+                { "Type": "volume", "Name": "v2", "Destination": "/x", "RW": true },
+                { "Type": "bind", "Source": "/srv", "Destination": "/y", "RW": true }
+            ],
+            "NetworkSettings": { "Networks": { "podman": {} } }
+        });
+        let (s, notes) = from_inspect(&v);
+        assert_eq!(s.volumes, ["v1:/data:ro", "v2:/x", "/srv:/y:z"]);
+        assert_eq!(s.env, ["HOME=/data", "A=b"]);
+        assert_eq!(notes.len(), 1, "{notes:?}");
     }
 
     #[test]

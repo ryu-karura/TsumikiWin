@@ -11,6 +11,7 @@ mod form;
 mod home;
 mod map;
 mod pages;
+mod remotes;
 mod settings;
 mod terminal;
 
@@ -26,6 +27,7 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
+use tsumikiwin_shared::remote;
 
 pub const NAV: u32 = 0x172235;
 pub const NAV2: u32 = 0x2b4161;
@@ -55,12 +57,13 @@ pub enum Page {
     Networks,
     Schedule,
     Jobs,
+    Remote,
     Service,
     Settings,
 }
 
 impl Page {
-    const ALL: [Page; 11] = [
+    const ALL: [Page; 12] = [
         Page::Home,
         Page::Map,
         Page::Containers,
@@ -70,6 +73,7 @@ impl Page {
         Page::Networks,
         Page::Schedule,
         Page::Jobs,
+        Page::Remote,
         Page::Service,
         Page::Settings,
     ];
@@ -86,6 +90,7 @@ impl Page {
             Page::Networks => ("networks", "⇄", "ネットワーク"),
             Page::Schedule => ("schedule", "◷", "スケジュール"),
             Page::Jobs => ("jobs", "≡", "ジョブ・操作ログ"),
+            Page::Remote => ("remote", "↔", "接続先"),
             Page::Service => ("service", "⚙", "サービス"),
             Page::Settings => ("settings", "✦", "設定"),
         }
@@ -103,6 +108,7 @@ impl Page {
             Page::Networks => &["/networks"],
             Page::Schedule => &["/schedules", "/containers?all=true"],
             Page::Jobs => &["/jobs"],
+            Page::Remote => &["/remotes"],
             Page::Service => &["/service/status"],
             Page::Settings => &["/containers?all=true", "/autostart", "/service/status", "/settings/user", "/update"],
         }
@@ -251,6 +257,8 @@ impl App {
 
     fn reset(&mut self) {
         self.user = None;
+        remote::set_current(None);
+        self.version.clear();
         self.page = Page::Home;
         self.data.clear();
         self.errors.clear();
@@ -261,6 +269,19 @@ impl App {
         self.login.options = Value::Null;
         self.login.busy = false;
         self.login.error.clear();
+    }
+
+    /// ログインか接続先の切り替えの後。前の対象の表示を捨てて、ホームから始める。
+    fn entered(&mut self, body: &Value, cx: &mut Context<Self>) {
+        let options = std::mem::take(&mut self.login.options);
+        self.reset();
+        self.login.options = options;
+        self.client.set_csrf(body["csrf_token"].as_str().unwrap_or(""));
+        let u = &body["user"];
+        remote::set_current(remote::Target::from_user(u));
+        self.user = Some(User { account: text(u, "account"), session: text(u, "session"), elevated: u["elevated"] == true });
+        self.go(Page::Home, cx);
+        self.check(cx);
     }
 
     fn submit_login(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -281,11 +302,7 @@ impl App {
             let _ = this.update(cx, |app, cx| {
                 app.login.busy = false;
                 if r.status == 200 {
-                    app.client.set_csrf(r.body["csrf_token"].as_str().unwrap_or(""));
-                    let u = &r.body["user"];
-                    app.user = Some(User { account: text(u, "account"), session: text(u, "session"), elevated: u["elevated"] == true });
-                    app.go(Page::Home, cx);
-                    app.check(cx);
+                    app.entered(&r.body, cx);
                 } else {
                     app.login.error = r.message();
                 }
@@ -315,10 +332,14 @@ impl App {
     /// 状態ランプと wslc の版。
     fn check(&mut self, cx: &mut Context<Self>) {
         let client = self.client.clone();
+        let token = client.csrf();
         cx.spawn(async move |this, cx| {
             let info = client.call("GET", "/system/info", None).await;
             let ver = client.call("GET", "/system/version", None).await;
             let _ = this.update(cx, |app, cx| {
+                if app.client.csrf() != token {
+                    return;
+                }
                 app.healthy = Some(info.ok());
                 if ver.ok() {
                     app.version = text(&ver.body[0]["Client"], "Version");
@@ -342,11 +363,15 @@ impl App {
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         for &path in self.page.paths() {
             let client = self.client.clone();
+            let token = client.csrf();
             cx.spawn(async move |this, cx| {
                 let r = client.call("GET", path, None).await;
                 let _ = this.update(cx, |app, cx| {
-                    app.loaded(path, r);
-                    cx.notify();
+                    // 接続先を切り替える前の要求の応答は使わない（元のセッションは無くなり、401 も返る）
+                    if app.client.csrf() == token {
+                        app.loaded(path, r);
+                        cx.notify();
+                    }
                 });
             })
             .detach();
@@ -502,9 +527,9 @@ impl App {
 
     fn topbar(&mut self, cx: &mut Context<Self>) -> Div {
         let (lamp, state) = match self.healthy {
-            Some(true) => (OK, "wslc 正常"),
-            Some(false) => (NG, "wslc が応答しません"),
-            None => (MUTED, "確認中"),
+            Some(true) => (OK, format!("{} 正常", remote::engine())),
+            Some(false) => (NG, format!("{} が応答しません", remote::engine())),
+            None => (MUTED, "確認中".to_string()),
         };
         let update = self.value("/update")["releases"][0].is_object();
         div()
@@ -517,6 +542,7 @@ impl App {
             .border_b_1()
             .border_color(rgb(LINE))
             .child(div().font_weight(FontWeight::BOLD).child(self.page.info().2))
+            .children(self.remote_mark(cx))
             .child(div().flex_1())
             .child(div().size(px(8.)).rounded_full().bg(rgb(lamp)))
             .child(muted(state))
@@ -542,6 +568,7 @@ impl App {
             Page::Secrets => self.secrets(cx),
             Page::Schedule => self.schedules(cx),
             Page::Jobs => self.jobs(cx),
+            Page::Remote => self.remotes(cx),
             Page::Service => self.service(cx),
             Page::Settings => self.settings(cx),
         };
@@ -567,7 +594,7 @@ impl App {
                 body = body.child(div().text_color(rgb(NG)).child(e.clone()));
             }
         }
-        let footer = format!("wslc {} / セッション {}", self.version, self.user.as_ref().map_or("", |u| &u.session));
+        let footer = format!("{} {} / セッション {}", remote::engine(), self.version, self.user.as_ref().map_or("", |u| &u.session));
         body = body.child(page).child(muted(footer));
         let mut col = div().flex_1().min_w_0().h_full().flex().flex_col().child(self.topbar(cx)).child(body);
         if self.console.open {

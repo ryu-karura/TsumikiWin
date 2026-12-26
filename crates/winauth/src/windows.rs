@@ -256,7 +256,7 @@ impl WindowsAuthenticator {
             Some(d) if !d.is_empty() => format!("{d}\\{user}"),
             _ => user.clone(),
         };
-        let identity = Identity { account: account.clone(), token: primary.0 .0 as isize, profile_dir: dir };
+        let identity = Identity { account: account.clone(), token: primary.0 .0 as isize, profile_dir: dir, remote: None };
         let guard = Guard { token: primary, profile: pi.hProfile };
         Ok(UserContext::new(sid, account, &user, elevated, is_admin, identity, Box::new(guard)))
     }
@@ -410,7 +410,7 @@ pub fn session_user(session_id: u32, allowed_group: &str) -> Result<UserContext,
     let sid = sid_string(primary.0).map_err(|e| AuthError::Other(e.to_string()))?;
     let (user, domain) = token_account(primary.0).map_err(|e| AuthError::Other(format!("LookupAccountSidW: {e}")))?;
     let account = if domain.is_empty() { user.clone() } else { format!("{domain}\\{user}") };
-    let identity = Identity { account: account.clone(), token: primary.0 .0 as isize, profile_dir: profile_dir(primary.0) };
+    let identity = Identity { account: account.clone(), token: primary.0 .0 as isize, profile_dir: profile_dir(primary.0), remote: None };
     let guard = Guard { token: primary, profile: HANDLE::default() };
     Ok(UserContext::new(sid, account, &user, false, false, identity, Box::new(guard)))
 }

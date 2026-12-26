@@ -322,7 +322,7 @@ impl App {
                     } else {
                         lines.push((short(&c.image), MUTED));
                         for p in &c.ports {
-                            let host = if p.host.contains(':') { p.host.clone() } else { format!("localhost:{}", p.host) };
+                            let host = tsumikiwin_shared::remote::port_label(&p.host);
                             lines.push((format!("{host} → {}", p.to), MUTED));
                         }
                         for l in c.links.iter().filter(|l| l.port != "null") {

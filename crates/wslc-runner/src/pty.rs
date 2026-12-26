@@ -15,7 +15,9 @@
 //! Windows 以外（開発・テスト）には ConPTY が無いため、パイプのまま中継する。
 
 use crate::cmdlog;
+use crate::remote::Prepared;
 use crate::spawn::{Identity, Spawner};
+use crate::ssh::{self, SshReport};
 use crate::{decode_output, reader_thread, CancelToken};
 use std::ffi::OsString;
 use std::io::{self, Read, Write};
@@ -88,7 +90,7 @@ fn write_frame(w: &mut dyn Write, input: &TerminalInput) -> io::Result<()> {
 }
 
 /// 次の枠。入力が閉じられたら `None`。
-fn read_frame(r: &mut dyn Read) -> io::Result<Option<TerminalInput>> {
+pub(crate) fn read_frame(r: &mut dyn Read) -> io::Result<Option<TerminalInput>> {
     let mut head = [0u8; 5];
     match r.read_exact(&mut head) {
         Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
@@ -112,7 +114,7 @@ pub(crate) fn open<S: Spawner>(
     sp: std::sync::Arc<S>,
     id: Identity,
     host: Option<PathBuf>,
-    wslc: PathBuf,
+    prepared: Result<Prepared, String>,
     cmd: WslcCommand,
     size: TerminalSize,
 ) -> Terminal {
@@ -120,7 +122,7 @@ pub(crate) fn open<S: Spawner>(
     let (input, input_rx) = tmpsc::channel(64);
     let cancel = CancelToken::new();
     let c2 = cancel.clone();
-    std::thread::spawn(move || terminal_blocking(&*sp, &id, host, &wslc, &cmd, size, &c2, tx, input_rx));
+    std::thread::spawn(move || terminal_blocking(&*sp, &id, host, prepared, &cmd, size, &c2, tx, input_rx));
     Terminal { rx, input, cancel }
 }
 
@@ -129,7 +131,7 @@ fn terminal_blocking<S: Spawner>(
     sp: &S,
     id: &Identity,
     host: Option<PathBuf>,
-    wslc: &Path,
+    prepared: Result<Prepared, String>,
     cmd: &WslcCommand,
     size: TerminalSize,
     cancel: &CancelToken,
@@ -137,11 +139,18 @@ fn terminal_blocking<S: Spawner>(
     mut input: tmpsc::Receiver<TerminalInput>,
 ) {
     let start = Instant::now();
-    let mut args: Vec<OsString> = vec![HOST_ARG.into(), size.cols.to_string().into(), size.rows.to_string().into(), wslc.into()];
-    args.extend(cmd.args.iter().cloned());
-    let host_cmd = WslcCommand { args, ..cmd.clone() };
-    let spawned = host.ok_or_else(|| io::Error::from(io::ErrorKind::NotFound)).and_then(|h| sp.spawn(id, &h, &host_cmd));
-    let mut child = match spawned {
+    let spawned = prepared.and_then(|Prepared { path, exec, log }| {
+        // 接続先の端末は SSH が割り当てるため、この PC の擬似コンソールは要らない
+        if id.remote.is_some() {
+            return sp.spawn(id, &path, &exec).map(|c| (c, log, exec.stdin)).map_err(|e| e.to_string());
+        }
+        let mut args: Vec<OsString> = vec![HOST_ARG.into(), size.cols.to_string().into(), size.rows.to_string().into(), path.into()];
+        args.extend(exec.args.iter().cloned());
+        let host_cmd = WslcCommand { args, ..exec };
+        let child = host.ok_or_else(|| io::Error::from(io::ErrorKind::NotFound)).and_then(|h| sp.spawn(id, &h, &host_cmd));
+        child.map(|c| (c, log, None)).map_err(|e| e.to_string())
+    });
+    let (mut child, log, request) = match spawned {
         Ok(c) => c,
         Err(e) => {
             let msg = format!("端末を起動できません: {e}");
@@ -151,10 +160,14 @@ fn terminal_blocking<S: Spawner>(
             return;
         }
     };
+    let cmd = &log;
     cmdlog::stream_started(id, cmd);
     if let Some(mut w) = child.stdin.take() {
         // 画面が閉じる（`Terminal` の drop）と終わり、標準入力が閉じて補助プロセスに伝わる
         std::thread::spawn(move || {
+            if request.is_some_and(|r| w.write_all(&r).is_err()) {
+                return;
+            }
             while let Some(i) = input.blocking_recv() {
                 if write_frame(&mut *w, &i).is_err() {
                     break;
@@ -196,7 +209,10 @@ fn terminal_blocking<S: Spawner>(
     if let Some(h) = out {
         let _ = h.join();
     }
-    let err = decode_output(&err.join().unwrap_or_default());
+    let mut err = decode_output(&err.join().unwrap_or_default());
+    if let Some(remote) = &id.remote {
+        SshReport::take(&mut err).inspect(|r| remote.note(r));
+    }
     let err = err.trim();
     cmdlog::stream_ended(id, cmd, exit, start.elapsed().as_millis() as u64, (!err.is_empty()).then_some(err));
     if !err.is_empty() {
@@ -205,12 +221,14 @@ fn terminal_blocking<S: Spawner>(
     let _ = tx.blocking_send(TerminalEvent::Exit(exit));
 }
 
-/// 補助プロセスとして起動されていれば、端末を中継してプロセスを終える（戻らない）。
+/// 補助プロセス（端末の中継、SSH の通信）として起動されていれば、その仕事をしてプロセスを終える（戻らない）。
 /// 端末を使う EXE は、`main` の最初（引数の解釈やログの初期化より前）に呼ぶこと。
 pub fn run_host_if_requested() {
     let mut args = std::env::args_os().skip(1);
-    if args.next().is_none_or(|a| a != HOST_ARG) {
-        return;
+    match args.next() {
+        Some(a) if a == ssh::CLIENT_ARG => std::process::exit(ssh::run() as i32),
+        Some(a) if a == HOST_ARG => {}
+        _ => return,
     }
     let mut num = || args.next().and_then(|a| a.to_str()?.parse::<u16>().ok());
     let (cols, rows) = (num(), num());
@@ -220,7 +238,7 @@ pub fn run_host_if_requested() {
     };
     let rest: Vec<OsString> = args.collect();
     let code = host(TerminalSize::new(cols, rows), Path::new(&exe), &rest).unwrap_or_else(|e| {
-        eprintln!("端末で wslc を起動できません: {e}");
+        eprintln!("端末で {} を起動できません: {e}", crate::program(Path::new(&exe)));
         1
     });
     // Windows の終了コードは u32。ビット列をそのまま渡す

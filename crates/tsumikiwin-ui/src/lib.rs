@@ -7,6 +7,7 @@ mod image_build;
 mod map;
 mod pages;
 mod ports;
+mod remote;
 mod schedule;
 mod secrets;
 mod terminal;
@@ -16,6 +17,7 @@ use api::call;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::{json, Value};
+use tsumikiwin_shared::remote as remote_state;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Page {
@@ -28,6 +30,7 @@ pub enum Page {
     Networks,
     Schedule,
     Jobs,
+    Remote,
     Service,
     Settings,
 }
@@ -45,6 +48,7 @@ impl Page {
             Page::Networks => "networks",
             Page::Schedule => "schedule",
             Page::Jobs => "jobs",
+            Page::Remote => "remote",
             Page::Service => "service",
             Page::Settings => "settings",
         }
@@ -58,7 +62,10 @@ pub struct User {
     pub elevated: bool,
 }
 
-fn user_from(v: &Value) -> User {
+/// ログイン・接続先の切り替えの応答から、CSRF トークンと操作の対象を設定する。
+pub(crate) fn enter(v: &Value) -> User {
+    api::set_csrf(v["csrf_token"].as_str().unwrap_or(""));
+    remote_state::set_current(remote_state::Target::from_user(&v["user"]));
     User {
         account: v["user"]["account"].as_str().unwrap_or("").into(),
         session: v["user"]["session"].as_str().unwrap_or("").into(),
@@ -74,15 +81,14 @@ pub fn App() -> impl IntoView {
     spawn_local(async move {
         let r = call("GET", "/auth/me", None).await;
         if r.status == 200 {
-            api::set_csrf(r.body["csrf_token"].as_str().unwrap_or(""));
-            user.set(Some(user_from(&r.body)));
+            user.set(Some(enter(&r.body)));
         }
         checked.set(true);
     });
     view! {
         <Show when=move || checked.get() fallback=|| view! { <p class="muted">"読み込み中…"</p> }>
             {move || match user.get() {
-                Some(u) => view! { <Shell user=u on_logout=move || user.set(None) /> }.into_any(),
+                Some(u) => view! { <Shell user=u on_logout=move || user.set(None) on_switch=move |u| user.set(Some(u)) /> }.into_any(),
                 None => view! { <Login on_ok=move |u| user.set(Some(u)) /> }.into_any(),
             }}
         </Show>
@@ -125,8 +131,7 @@ fn Login(on_ok: impl Fn(User) + 'static + Copy + Send + Sync) -> impl IntoView {
             password.set(String::new());
             busy.set(false);
             if r.status == 200 {
-                api::set_csrf(r.body["csrf_token"].as_str().unwrap_or(""));
-                on_ok(user_from(&r.body));
+                on_ok(enter(&r.body));
             } else {
                 err.set(r.message());
             }
@@ -175,7 +180,11 @@ fn Login(on_ok: impl Fn(User) + 'static + Copy + Send + Sync) -> impl IntoView {
 }
 
 #[component]
-fn Shell(user: User, on_logout: impl Fn() + 'static + Copy + Send + Sync) -> impl IntoView {
+fn Shell(
+    user: User,
+    on_logout: impl Fn() + 'static + Copy + Send + Sync,
+    on_switch: impl Fn(User) + 'static + Copy + Send + Sync,
+) -> impl IntoView {
     let page = RwSignal::new(Page::Home);
     api::set_screen(Page::Home.screen());
     let console_open = console::open_signal();
@@ -185,13 +194,18 @@ fn Shell(user: User, on_logout: impl Fn() + 'static + Copy + Send + Sync) -> imp
     // 状態ランプ：`system info` の成否（6.2 節）
     let check = move || {
         spawn_local(async move {
+            let token = api::csrf();
             let r = call("GET", "/system/info", None).await;
+            // 待っている間に接続先を切り替えると、元のセッションは無くなる。その応答でログアウトさせない
+            if token != api::csrf() {
+                return;
+            }
             healthy.set(Some(r.ok()));
             if r.status == 401 {
                 on_logout();
             }
             let v = call("GET", "/system/version", None).await;
-            if v.ok() {
+            if v.ok() && token == api::csrf() {
                 version.set(v.body[0]["Client"]["Version"].as_str().unwrap_or("").to_string());
             }
         });
@@ -216,6 +230,7 @@ fn Shell(user: User, on_logout: impl Fn() + 'static + Copy + Send + Sync) -> imp
         Page::Networks => "ネットワーク",
         Page::Schedule => "スケジュール",
         Page::Jobs => "ジョブ・操作ログ",
+        Page::Remote => "接続先",
         Page::Service => "サービス",
         Page::Settings => "設定",
     };
@@ -245,6 +260,7 @@ fn Shell(user: User, on_logout: impl Fn() + 'static + Copy + Send + Sync) -> imp
                 <div class="navlabel">"OPERATIONS"</div>
                 {nav(Page::Schedule, "◴", "スケジュール")}
                 {nav(Page::Jobs, "◷", "ジョブ・操作ログ")}
+                {nav(Page::Remote, "⇄", "接続先")}
                 {nav(Page::Service, "⏻", "サービス")}
                 {nav(Page::Settings, "⚙", "設定")}
                 <div class="user">
@@ -255,12 +271,14 @@ fn Shell(user: User, on_logout: impl Fn() + 'static + Copy + Send + Sync) -> imp
             <div class="content">
                 <header class="top">
                     <span>{move || format!("Workspace / {}", title())}</span>
+                    {remote_state::current().map(|r| view! { <button class="ghost remote-mark" id="remote-mark" title="SSH 接続先を操作しています。クリックすると接続先の画面を開きます"
+                        on:click=move |_| go(Page::Remote)>{format!("⇄ SSH: {}", r.label)}</button> })}
                     <span class="spacer"></span>
                     <span class="lamp" class:ok=move || healthy.get() == Some(true) class:ng=move || healthy.get() == Some(false)></span>
-                    <span>{move || match healthy.get() { Some(true) => "wslc 稼働中", Some(false) => "wslc 異常", None => "確認中" }}</span>
+                    <span>{move || match healthy.get() { Some(true) => format!("{} 稼働中", remote_state::engine()), Some(false) => format!("{} 異常", remote_state::engine()), None => "確認中".into() }}</span>
                     <update::UpdateBadge update=update on_open=move || go(Page::Settings) />
                     <button class="ghost console-toggle" id="console-toggle" class:on=move || console_open.get()
-                        aria-pressed=move || console_open.get().to_string() title="実行した wslc コマンドを画面の下に表示します"
+                        aria-pressed=move || console_open.get().to_string() title=format!("実行した {} コマンドを画面の下に表示します", remote_state::engine())
                         on:click=move |_| console_open.update(|o| *o = !*o)>"⌨ コンソール"</button>
                     <button class="ghost" on:click=logout>"ログアウト"</button>
                 </header>
@@ -275,12 +293,13 @@ fn Shell(user: User, on_logout: impl Fn() + 'static + Copy + Send + Sync) -> imp
                         Page::Networks => view! { <pages::Resources kind="networks" title="ネットワーク" /> }.into_any(),
                         Page::Schedule => view! { <schedule::Schedule /> }.into_any(),
                         Page::Jobs => view! { <pages::Jobs /> }.into_any(),
+                        Page::Remote => view! { <remote::Remotes on_switch=on_switch /> }.into_any(),
                         Page::Service => view! { <pages::Service elevated=elevated /> }.into_any(),
                         Page::Settings => view! { <pages::Settings account=set_acct.clone() session=set_sess.clone() elevated=elevated update=update on_open_service=move || go(Page::Service) /> }.into_any(),
                     }}
                 </main>
                 <console::Console open=console_open />
-                <footer>{move || format!("wslc {} | セッション: {}", version.get(), sess)}</footer>
+                <footer>{move || format!("{} {} | セッション: {}", remote_state::engine(), version.get(), sess)}</footer>
             </div>
         </div>
     }
