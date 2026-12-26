@@ -888,6 +888,30 @@ pub struct AutostartBody {
     delays: Option<std::collections::HashMap<String, u32>>,
 }
 
+#[derive(Deserialize)]
+pub struct AutostartOneBody {
+    container: String,
+    enabled: bool,
+}
+
+/// 1 件だけを切り替える（一覧を丸ごと送ると、画面を開いている間のほかの変更を消してしまうため）。
+pub async fn autostart_set_one(State(state): St, Authed(s): Authed, Json(b): Json<AutostartOneBody>) -> R {
+    require_normal(&s)?;
+    let name = b.container.trim().to_string();
+    c::container_action(ContainerAction::Start, std::slice::from_ref(&name), false, false, 0)?;
+    let mut names = state.store.autostart(&s.user.sid);
+    names.retain(|n| *n != name);
+    if b.enabled {
+        names.push(name.clone());
+    }
+    if names.len() > 500 {
+        return Err(ApiError::bad("自動起動に指定できるコンテナは 500 件までです"));
+    }
+    state.store.set_autostart(&s.user.sid, &names).map_err(internal)?;
+    audit(&state, &s, "autostart set", &format!("{name} {}", b.enabled), "success");
+    Ok(Json(json!({ "ok": true, "containers": names })).into_response())
+}
+
 pub async fn autostart_put(State(state): St, Authed(s): Authed, Json(b): Json<AutostartBody>) -> R {
     require_normal(&s)?;
     if b.containers.len() > 500 {

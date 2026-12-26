@@ -8,7 +8,7 @@ use serde_json::Value;
 const COLORS: [u32; 6] = [0x386bb5, 0x23845d, 0xb7791f, 0xbd4b55, 0x7b61b8, 0x2b8c9b];
 
 fn bytes(v: f64) -> String {
-    let units = ["B", "KB", "MB", "GB", "TB"];
+    let units = ["B", "KiB", "MiB", "GiB", "TiB"];
     let mut v = v;
     let mut u = 0;
     while v >= 1024.0 && u + 1 < units.len() {

@@ -79,7 +79,7 @@ fn summary(a: &Ct, b: &Ct) -> String {
     out.join("\n")
 }
 
-fn build_requests(d: &Data, a: &Ct, autostart: &[String], v: &Values) -> Result<Vec<Request>, String> {
+fn build_requests(d: &Data, a: &Ct, v: &Values) -> Result<Vec<Request>, String> {
     let b = edited(a, v);
     let errors = problems(d, a, &b);
     if !errors.is_empty() {
@@ -95,11 +95,7 @@ fn build_requests(d: &Data, a: &Ct, autostart: &[String], v: &Values) -> Result<
         out.push(request("POST", format!("/containers/{}/configure", a.name), body, done)?);
     }
     if a.auto != b.auto {
-        let mut list: Vec<String> = autostart.iter().filter(|n| **n != a.name).cloned().collect();
-        if b.auto {
-            list.push(a.name.clone());
-        }
-        out.push(request("PUT", "/autostart", json!({ "containers": list }), done)?);
+        out.push(request("PUT", "/autostart/container", json!({ "container": a.name, "enabled": b.auto }), done)?);
     }
     if changed.iter().any(|c| c.name == "接続先の表示") {
         let links: Vec<Value> =
@@ -134,13 +130,13 @@ pub fn open(app: WeakEntity<App>, name: String, window: &mut Window, cx: &mut Co
                 let why = "host・none・共有のネットワークを使うか、詳細を取得できないコンテナは、ここから変更できません";
                 return fail(why.into(), window, cx);
             }
-            form::open(app, spec(data, a, list, auto.status == 200), window, cx);
+            form::open(app, spec(data, a, auto.body["available"] == true), window, cx);
         });
     })
     .detach();
 }
 
-fn spec(data: Data, a: Ct, autostart: Vec<String>, can_auto: bool) -> Spec {
+fn spec(data: Data, a: Ct, can_auto: bool) -> Spec {
     let mut nets: Vec<String> = data.networks.iter().map(|n| n.id.clone()).filter(|n| !matches!(n.as_str(), "host" | "none")).collect();
     nets.extend(a.nets.iter().filter(|n| !nets.contains(n)).cloned().collect::<Vec<_>>());
     let others: Vec<(String, String)> =
@@ -179,7 +175,7 @@ fn spec(data: Data, a: Ct, autostart: Vec<String>, can_auto: bool) -> Spec {
         message.push_str(&format!("\n推定した接続先: {}", inferred.join("、")));
     }
     let name = a.name.clone();
-    Spec::many(format!("{name} の設定を変更"), "反映", move |v| build_requests(&data, &a, &autostart, v))
+    Spec::many(format!("{name} の設定を変更"), "反映", move |v| build_requests(&data, &a, v))
         .message(message)
         .fields(fields)
         .group(Group::new("links", "接続先のコンテナとポート（図の表示だけ）", "接続先", link_fields, links))

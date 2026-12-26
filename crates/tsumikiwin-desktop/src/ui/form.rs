@@ -346,12 +346,14 @@ impl Form {
         cx.spawn_in(window, async move |this, cx| {
             let (mut done, mut errors) = (String::new(), vec![]);
             let mut stopped = false;
+            let mut removed_original = false;
             for req in requests {
                 let r = client.call(req.method, &req.path, req.body).await;
                 if r.ok() {
                     done = r.body["message"].as_str().unwrap_or(req.done).to_string();
                 } else {
                     errors.push(r.message());
+                    removed_original = r.body["data"]["removed_original"] == true;
                     // コンテナは変わっているのに後の処理が失敗した場合は、続きの要求も送る
                     if r.body["applied"] != true {
                         stopped = true;
@@ -361,6 +363,11 @@ impl Form {
             }
             let _ = this.update_in(cx, |form, window, cx| {
                 form.busy = false;
+                if removed_original {
+                    let name = form.values(cx).get("replace_name").to_string();
+                    form.set(&[("replace", String::new()), ("name", name)], window, cx);
+                    errors.insert(0, "元のコンテナは削除しましたが、作成に失敗しました。内容を直して、もう一度実行してください。".into());
+                }
                 if stopped {
                     form.error = errors.join("\n");
                 } else {

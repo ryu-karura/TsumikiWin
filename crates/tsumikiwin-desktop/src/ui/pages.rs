@@ -358,7 +358,9 @@ impl App {
             .collect();
         let top = bar()
             .child(btn("create", "登録").primary().on_click(cx.listener(|_, _, w, cx| dialogs::secret(cx.weak_entity(), None, w, cx))));
-        div().flex().flex_col().gap_3().child(top).child(table(
+        let note = (self.value("/secrets")["incomplete"] == true)
+            .then(|| muted("一部のコンテナの設定を読み取れないため、「使用中のコンテナ」に出ていないものがあります。"));
+        div().flex().flex_col().gap_3().children(note).child(top).child(table(
             &["名前", "コンテナ内のパス", "使用中のコンテナ", ""],
             &[200., 220., 220., 220.],
             rows,
@@ -385,7 +387,11 @@ impl App {
             let running = item["running"] == true;
             let (when, steps) = dialogs::schedule_summary(&spec);
             let last = &item["last"];
-            let last = if last.is_null() { "まだありません".into() } else { outcome_label(&text(last, "outcome")).to_string() };
+            let last = if last.is_null() {
+                "まだありません".into()
+            } else {
+                super::schedule_model::outcome_label(&text(last, "outcome")).to_string()
+            };
             let (edit, name) = (spec.clone(), text(&spec, "name"));
             let buttons = vec![
                 btn(format!("run-{id}"), "今すぐ実行").disabled(running || !available).on_click(

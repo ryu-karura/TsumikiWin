@@ -86,7 +86,7 @@ pub fn Home(healthy: RwSignal<Option<bool>>, version: RwSignal<String>, session:
     let metrics = use_metrics();
     let running = move || containers.get().iter().filter(|r| r["running"] == true).count();
     let total = move || containers.get().len();
-    let unused = move || images.get().iter().filter(|r| r["Containers"].as_str().map(|c| c == "0").unwrap_or(false)).count();
+    let unused = move || images.get().iter().filter(|r| r["in_use"] == false).count();
 
     let ts = move || metrics.get().iter().map(|s| s["t"].as_u64().unwrap_or(0)).collect::<Vec<_>>();
     // 名前ごとの系列を作る共通処理
@@ -1017,7 +1017,7 @@ pub fn Jobs() -> impl IntoView {
                 {
                     let log = j["log"].as_str().unwrap_or("").to_string();
                     view! { <tr><td>{j["kind"].as_str().unwrap_or("").to_string()}</td><td>{j["title"].as_str().unwrap_or("").to_string()}</td>
-                        <td>{j["outcome"].as_str().unwrap_or("").to_string()}</td><td>{j["exit_code"].to_string()}</td>
+                        <td>{crate::api::outcome_label(j["outcome"].as_str().unwrap_or(""))}</td><td>{j["exit_code"].to_string()}</td>
                         <td class="act"><button on:click=move |_| log_of.set(log.clone())>"ログ"</button></td></tr> }
                 }
             </For>

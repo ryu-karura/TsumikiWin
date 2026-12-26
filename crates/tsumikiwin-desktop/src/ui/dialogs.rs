@@ -178,6 +178,7 @@ fn create_request(v: &Values, create_only: bool, replace: &Replace) -> Result<Re
     body["create_only"] = json!(create_only);
     let replace = replace.as_ref().filter(|_| v.on("replace"));
     if let Some((id, _)) = replace {
+        body["name"] = opt(v.get("replace_name"));
         body["replace"] = json!(id);
     }
     let mut confirm: Vec<String> = blank_env(v).map(|_| "値が空の環境変数は指定せずに作成します。".to_string()).into_iter().collect();
@@ -327,7 +328,10 @@ pub fn recreate(client: Arc<Client>, app: WeakEntity<App>, id: String, name: Str
                     f.value = v.clone();
                 }
             }
+            // 置き換えるときは元の名前、別名で追加するときは別の名前を入れる
             fields[1].value = format!("{name}-2");
+            fields[1].show = Some(|v| !v.on("replace"));
+            fields.insert(2, field("replace_name", "コンテナ名", Kind::Text).with(name.clone()).when(|v| v.on("replace")));
             fields.push(field(
                 "replace",
                 format!("元のコンテナ {name} を削除して置き換える（コンテナ内だけのデータは失われます）"),
@@ -398,7 +402,7 @@ fn build_note(v: &Values) -> Option<String> {
 pub fn build(app: WeakEntity<App>, window: &mut Window, cx: &mut gpui_kit::App) {
     let spec = Spec::new("イメージのビルド", "ビルド", |v| {
         let body = json!({
-            "context": required(v, "context", "フォルダ")?, "dockerfile": opt(v.get("dockerfile")), "tags": v.lines("tags"),
+            "context": path_of(required(v, "context", "フォルダ")?), "dockerfile": opt(&path_of(v.get("dockerfile"))), "tags": v.lines("tags"),
             "build_args": v.lines("args"), "target": opt(v.get("target")), "no_cache": v.on("no_cache"), "pull": v.on("pull"),
             "secrets": v.rows("secrets").iter().map(build_secret).collect::<Vec<_>>(),
         });

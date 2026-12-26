@@ -285,13 +285,7 @@ async fn save(cx: Ctx, a: Ct, b: Ct) -> Result<(), String> {
         }
     }
     if a.auto != b.auto {
-        let now = call("GET", "/autostart", None).await;
-        let mut list: Vec<String> = serde_json::from_value(now.body["containers"].clone()).unwrap_or_default();
-        list.retain(|n| *n != b.name);
-        if b.auto {
-            list.push(b.name.clone());
-        }
-        let r = if now.status == 200 { call("PUT", "/autostart", Some(json!({ "containers": list }))).await } else { now };
+        let r = call("PUT", "/autostart/container", Some(json!({ "container": b.name, "enabled": b.auto }))).await;
         if !r.ok() {
             errors.push(format!("自動起動を保存できません: {}", r.message()));
         }

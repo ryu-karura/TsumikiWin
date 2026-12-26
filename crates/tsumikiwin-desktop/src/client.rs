@@ -197,15 +197,7 @@ impl Client {
                 tokio::select! {
                     _ = tx.closed() => break,
                     m = ws.next() => match m {
-                        Some(Ok(Message::Text(t))) => {
-                            let v: Value = serde_json::from_str(&t).unwrap_or(Value::Null);
-                            let line = match (v["stderr"].as_str(), v["exit"].is_number()) {
-                                (Some(s), _) => s.to_string(),
-                                (None, true) => format!("[終了] {}", v["exit"]),
-                                _ => t.to_string(),
-                            };
-                            if tx.send(line).is_err() { break }
-                        }
+                        Some(Ok(Message::Text(t))) => if tx.send(t.to_string()).is_err() { break },
                         Some(Ok(_)) => {}
                         _ => break,
                     }
