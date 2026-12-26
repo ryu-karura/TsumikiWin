@@ -116,6 +116,8 @@ fn run_fields() -> Vec<form::Field> {
         field("restart", "再起動ポリシー（no / always / on-failure[:回数] / unless-stopped）", Kind::Text),
         field("gpus", "GPU を使う", Kind::Check),
         field("rm", "終了したら削除", Kind::Check),
+        // 履歴に値を残していない環境変数の名前（1 行に 1 つ）
+        field("masked", "", Kind::Hidden),
     ]
 }
 
@@ -124,14 +126,42 @@ fn run_values(spec: &Value) -> Vec<(&'static str, String)> {
     let list = |k: &str| spec[k].as_array().map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("\n")).unwrap_or_default();
     let mut out: Vec<(&'static str, String)> = ["image", "name", "cpus", "memory", "restart"].iter().map(|&k| (k, text(spec, k))).collect();
     out.extend(["ports", "volumes", "env", "command"].iter().map(|&k| (k, list(k))));
+    out.push(("masked", String::new()));
     out.extend(["gpus", "rm"].iter().map(|&k| (k, if spec[k] == true { "1".to_string() } else { String::new() })));
     out
+}
+
+/// 環境変数の行を、送る行と、指定から外す変数名に分ける。履歴に値を残していない変数が空のままなら外す
+/// （空の値でイメージの既定値を上書きしないため）。
+fn split_env(env: Vec<String>, masked: &[String]) -> (Vec<String>, Vec<String>) {
+    let mut unfilled = vec![];
+    let kept = env
+        .into_iter()
+        .filter(|line| match line.strip_suffix('=') {
+            Some(name) if masked.iter().any(|m| m == name) => {
+                unfilled.push(name.to_string());
+                false
+            }
+            _ => true,
+        })
+        .collect();
+    (kept, unfilled)
+}
+
+fn blank_env(v: &Values) -> Option<String> {
+    let (_, names) = split_env(v.lines("env"), &v.lines("masked"));
+    (!names.is_empty()).then(|| {
+        format!(
+            "値が空の環境変数（{}）は指定せずに作成します（イメージに既定値があれば使われます）。指定するには値を入れてください。",
+            names.join(", ")
+        )
+    })
 }
 
 fn run_body(v: &Values) -> Result<Value, String> {
     Ok(json!({
         "image": required(v, "image", "イメージ")?, "name": opt(v.get("name")), "ports": v.lines("ports"),
-        "volumes": v.lines("volumes"), "env": v.lines("env"), "restart": opt(v.get("restart")),
+        "volumes": v.lines("volumes"), "env": split_env(v.lines("env"), &v.lines("masked")).0, "restart": opt(v.get("restart")),
         "command": v.lines("command"), "cpus": opt(v.get("cpus")), "memory": opt(v.get("memory")),
         "gpus": v.on("gpus"), "rm": v.on("rm"),
     }))
@@ -153,7 +183,10 @@ pub fn run(client: Arc<Client>, app: WeakEntity<App>, image: String, window: &mu
         let history = client.call("GET", "/run-history", None).await;
         let mut presets = vec![];
         for h in history.body.as_array().into_iter().flatten().take(6) {
-            presets.push((format!("履歴: {} {}", text(&h["spec"], "image"), text(&h["spec"], "name")), run_values(&h["spec"])));
+            let mut values = run_values(&h["spec"]);
+            let masked: Vec<&str> = h["masked"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            values.iter_mut().filter(|v| v.0 == "masked").for_each(|v| v.1 = masked.join("\n"));
+            presets.push((format!("履歴: {} {}", text(&h["spec"], "image"), text(&h["spec"], "name")), values));
         }
         for t in templates.body.as_array().into_iter().flatten() {
             presets.push((format!("テンプレート: {}", text(t, "name")), run_values(&t["spec"])));
@@ -183,6 +216,7 @@ pub fn run(client: Arc<Client>, app: WeakEntity<App>, image: String, window: &mu
                 request("DELETE", "/templates", json!({ "name": required(v, "template", "テンプレート名")? }), "テンプレートを削除しました")
             });
         spec.presets = presets;
+        spec.warn = Some(("/containers", blank_env));
         let _ = cx.update(|window, cx| form::open(app, spec, window, cx));
     })
     .detach();
@@ -566,7 +600,7 @@ pub fn close_all(window: &mut Window, cx: &mut gpui_kit::App) {
 #[cfg(test)]
 mod tests {
     // `super::*` だと GPUI の `test` マクロが入るため、要るものだけを取り込む
-    use super::{parse_ports, parse_ranges, parse_step, step_lines, DEFAULT_EXCLUDE};
+    use super::{parse_ports, parse_ranges, parse_step, split_env, step_lines, DEFAULT_EXCLUDE};
     use serde_json::{json, Value};
 
     #[test]
@@ -588,5 +622,13 @@ mod tests {
         assert_eq!(p[0].url(&parse_ranges(DEFAULT_EXCLUDE).unwrap()), Some("http://localhost:8080".into()));
         assert_eq!(p[0].url(&[(80, 80)]), None);
         assert!(parse_ranges("a").is_none());
+    }
+
+    #[test]
+    fn unfilled_masked_env_is_dropped() {
+        let lines = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let (kept, dropped) = split_env(lines(&["A=", "B=x", "C=", "D="]), &lines(&["A", "B", "D"]));
+        // 値を入れた B と、もともと空の C は残す
+        assert_eq!((kept, dropped), (lines(&["B=x", "C="]), lines(&["A", "D"])));
     }
 }

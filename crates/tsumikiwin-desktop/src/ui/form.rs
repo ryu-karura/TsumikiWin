@@ -1,6 +1,6 @@
 //! 入力のダイアログ。項目の定義と、送る要求の組み立て方を渡して使う。項目の無いものは確認の画面になる。
 
-use super::{btn, muted, App, NG};
+use super::{btn, muted, App, NG, WARN};
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::{Disableable, WindowExt};
@@ -14,6 +14,8 @@ pub enum Kind {
     Password,
     Multi,
     Check,
+    /// 画面に出さない値（プリセットで入れる）
+    Hidden,
     /// (値, 表示名)
     Choice(Vec<(String, String)>),
 }
@@ -68,6 +70,8 @@ pub fn request(method: &'static str, path: impl Into<String>, body: Value, done:
 }
 
 type Submit = Rc<dyn Fn(&Values) -> Result<Request, String>>;
+/// 送る前に知らせること。（対象の要求のパス、入力値から作る文）
+type Warn = (&'static str, fn(&Values) -> Option<String>);
 
 pub struct Spec {
     pub title: String,
@@ -78,6 +82,8 @@ pub struct Spec {
     pub actions: Vec<(&'static str, Submit)>,
     /// 選ぶと項目にまとめて値を入れる（履歴・テンプレート）
     pub presets: Vec<(String, Vec<(&'static str, String)>)>,
+    /// 文があるあいだは画面に出し、そのパスへの送信はもう一度押されるまで止める
+    pub warn: Option<Warn>,
 }
 
 impl Spec {
@@ -89,6 +95,7 @@ impl Spec {
             danger: false,
             actions: vec![(ok, Rc::new(submit))],
             presets: vec![],
+            warn: None,
         }
     }
     pub fn fields(mut self, fields: Vec<Field>) -> Self {
@@ -118,6 +125,8 @@ pub struct Form {
     app: WeakEntity<App>,
     error: String,
     busy: bool,
+    /// 確認済みの注意
+    accepted: Option<String>,
 }
 
 impl Form {
@@ -153,7 +162,8 @@ impl Form {
     }
 
     fn submit(&mut self, action: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let req = match (self.spec.actions[action].1)(&self.values(cx)) {
+        let values = self.values(cx);
+        let req = match (self.spec.actions[action].1)(&values) {
             Ok(r) => r,
             Err(e) => {
                 self.error = e;
@@ -161,6 +171,15 @@ impl Form {
                 return;
             }
         };
+        if let Some((_, warn)) = self.spec.warn.filter(|w| w.0 == req.path) {
+            let message = warn(&values);
+            if message.is_some() && message != self.accepted {
+                self.accepted = message;
+                self.error = "よろしければ、もう一度押してください。".into();
+                cx.notify();
+                return;
+            }
+        }
         let Ok(client) = self.app.read_with(cx, |a, _| a.client.clone()) else { return };
         self.busy = true;
         self.error.clear();
@@ -190,7 +209,7 @@ impl Form {
 
 impl Render for Form {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let height = window.viewport_size().height - px(220.);
+        let height = window.viewport_size().height - px(260.);
         let mut body = div().id("form-body").max_h(height).overflow_y_scroll().flex().flex_col().gap_2();
         if !self.spec.message.is_empty() {
             body = body.child(div().child(self.spec.message.clone()));
@@ -232,6 +251,8 @@ impl Render for Form {
             };
             body = body.child(group);
         }
+        // 注意は、入力欄のスクロールの外に出して常に見せる
+        let note = self.spec.warn.and_then(|(_, warn)| warn(&self.values(cx)));
         let mut foot = div().flex().justify_end().gap_2().pt_2().child(btn("cancel", "キャンセル").on_click(|_, w, cx| w.close_dialog(cx)));
         let last = self.spec.actions.len() - 1;
         for (i, (label, _)) in self.spec.actions.iter().enumerate() {
@@ -243,7 +264,14 @@ impl Render for Form {
             };
             foot = foot.child(b.on_click(cx.listener(move |f, _, w, cx| f.submit(i, w, cx))));
         }
-        div().flex().flex_col().gap_2().child(body).child(div().text_color(rgb(NG)).child(self.error.clone())).child(foot)
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(body)
+            .children(note.map(|n| div().text_color(rgb(WARN)).child(n)))
+            .child(div().text_color(rgb(NG)).child(self.error.clone()))
+            .child(foot)
     }
 }
 
@@ -260,12 +288,12 @@ pub fn open(app: WeakEntity<App>, spec: Spec, window: &mut Window, cx: &mut gpui
                     State::Line(cx.new(|cx| InputState::new(window, cx).masked(masked).default_value(value)))
                 }
                 Kind::Multi => State::Area(cx.new(|cx| TextareaState::new(window, cx).rows(4).default_value(value))),
-                Kind::Check | Kind::Choice(_) => State::Value(value),
+                Kind::Check | Kind::Choice(_) | Kind::Hidden => State::Value(value),
             }
         })
         .collect();
     let title = spec.title.clone();
-    let form = cx.new(|_| Form { spec, states, app, error: String::new(), busy: false });
+    let form = cx.new(|_| Form { spec, states, app, error: String::new(), busy: false, accepted: None });
     window.open_dialog(cx, move |d, _, _| d.title(title.clone()).w(px(620.)).child(form.clone()));
 }
 
