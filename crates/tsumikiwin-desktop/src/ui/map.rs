@@ -1,8 +1,11 @@
-//! 接続図：左にイメージ、中央にコンテナ、右にネットワークと保存先を固定の行で並べ、線で結ぶ。
+//! 接続図：積み木（`blocks`、既定）と線の図を切り替え、選んだコンテナの詳細を下に出す。
+//!
+//! 線の図は、左にイメージ、中央にコンテナ、右にネットワークと保存先を固定の行で並べる。
 
 use super::{btn, muted, panel, App, ACCENT, MUTED, OK, PANEL};
 use super::{dialogs, terminal};
 use crate::client::text;
+use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::Disableable;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -18,6 +21,11 @@ type Edge = ((f32, f32), (f32, f32), u32);
 
 fn names(v: &Value, key: &str) -> Vec<String> {
     v[key].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect()
+}
+
+/// 公開ポート（`ホスト側 → コンテナ側`）。
+fn ports(v: &Value) -> String {
+    v["ports"].as_array().into_iter().flatten().map(|p| format!("{} → {}", text(p, "host"), text(p, "to"))).collect::<Vec<_>>().join(", ")
 }
 
 impl App {
@@ -104,8 +112,7 @@ impl App {
         }
         for (i, c) in containers.iter().enumerate() {
             let name = text(c, "name");
-            let ports = names(c, "ports").join(", ");
-            let note = format!("{} {ports}", text(c, "state"));
+            let note = format!("{} {}", text(c, "state"), ports(c));
             let color = if c["running"] == true { OK } else { MUTED };
             let picked = pick.as_deref() == Some(&name);
             let id = SharedString::from(format!("node-{name}"));
@@ -122,8 +129,22 @@ impl App {
             board = board.child(node(2, i, name.clone(), String::new(), *color));
         }
 
-        let mut out = div().flex().flex_col().gap_3().child(muted("紫の線は通信（環境変数からの推定と登録したもの）"));
-        out = out.child(div().id("map-scroll").overflow_x_scroll().child(board));
+        let lines_view = self.map_lines;
+        let mut switch = div().flex().gap_2().items_center();
+        for (id, label, value) in [("map-blocks", "積み木", false), ("map-lines", "線の図", true)] {
+            let b = btn(id, label).on_click(cx.listener(move |app, _, _, cx| {
+                app.map_lines = value;
+                cx.notify();
+            }));
+            switch = switch.child(if value == lines_view { b.primary() } else { b });
+        }
+        switch = switch.child(muted("紫の線は通信（環境変数からの推定と登録したもの）"));
+        let figure = if lines_view {
+            div().child(div().id("map-scroll-lines").overflow_x_scroll().child(board))
+        } else {
+            self.blocks_view(&map, cx)
+        };
+        let mut out = div().flex().flex_col().gap_3().child(switch).child(figure);
         if let Some(c) = containers.iter().find(|c| Some(text(c, "name")) == pick) {
             let (id, name) = (text(c, "id"), text(c, "name"));
             let (logs, term, term_name, re_id, re_name) = (id.clone(), id.clone(), name.clone(), id.clone(), name.clone());
@@ -137,7 +158,7 @@ impl App {
                     .child(div().font_weight(FontWeight::BOLD).child(name))
                     .child(muted(format!("イメージ {}", text(c, "image"))))
                     .child(muted(format!("ネットワーク {}", names(c, "nets").join(", "))))
-                    .child(muted(format!("ポート {}", names(c, "ports").join(", "))))
+                    .child(muted(format!("ポート {}", ports(c))))
                     .child(muted(format!(
                         "環境変数（名前だけ） {}",
                         c["env"].as_array().into_iter().flatten().map(|e| text(e, "name")).collect::<Vec<_>>().join(", ")

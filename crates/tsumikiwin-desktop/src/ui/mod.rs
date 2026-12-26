@@ -3,6 +3,7 @@
 //! - 配色・配置は `docs/DESIGN_FRONTEND.md`
 //! - 入力のダイアログは `form`、コンテナなどの一覧は `pages`、各ダイアログの中身は `dialogs`
 
+mod blocks;
 mod dialogs;
 mod form;
 mod home;
@@ -135,6 +136,10 @@ pub struct App {
     search: Entity<InputState>,
     only_running: bool,
     map_pick: Option<String>,
+    /// 接続図を線の図で表示する（既定は積み木）。
+    map_lines: bool,
+    map_tab: usize,
+    map_zoom: f32,
     console_open: bool,
     console: Vec<Value>,
     console_seq: u64,
@@ -200,6 +205,9 @@ impl App {
             search,
             only_running: false,
             map_pick: None,
+            map_lines: false,
+            map_tab: 0,
+            map_zoom: 0.8,
             console_open: false,
             console: vec![],
             console_seq: 0,
