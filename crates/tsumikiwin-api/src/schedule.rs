@@ -595,7 +595,7 @@ async fn is_running(x: &Ctx<'_>, name: &str) -> Result<Option<bool>, String> {
         return Err(format!("コンテナの一覧を取得できません：{}", outcome_message(&r)));
     }
     let list = parse_list::<ContainerSummary>(&r.stdout).map_err(|e| format!("コンテナの一覧を読み取れません：{e}"))?;
-    Ok(list.iter().find(|x| x.names.split(',').any(|n| n.trim() == name)).map(|x| x.is_running()))
+    Ok(list.iter().find(|x| x.has_name(name)).map(|x| x.is_running()))
 }
 
 async fn run_step(x: &Ctx<'_>, step: &Step) -> Done {
@@ -831,6 +831,26 @@ mod tests {
     }
     fn next(w: &When, after: &str) -> Option<String> {
         w.next(&t(after), &t(after)).map(|x| x.strftime("%Y-%m-%dT%H:%M").to_string())
+    }
+
+    /// 画面が作る手順と日時（`tsumikiwin-shared`）を、ここの型で読めること。
+    #[test]
+    fn screen_input_matches_the_types() {
+        use tsumikiwin_shared::schedule::{when_json, StepInput, OPS};
+        for (op, _) in OPS {
+            let mut input = StepInput::from_json(&serde_json::json!({ "op": op }));
+            input.container = "web".into();
+            input.command = "true".into();
+            input.volume = "data".into();
+            input.dir = "C:\\backup".into();
+            let step: Step = serde_json::from_value(input.to_json()).unwrap_or_else(|e| panic!("{op}: {e}"));
+            assert_eq!(serde_json::to_value(&step).unwrap()["op"], op);
+        }
+        for kind in ["interval", "weekly", "monthly", "once"] {
+            let v = when_json(kind, "5", "1", &[1], "09:00", "2027-01-01T09:00");
+            let when: When = serde_json::from_value(v).unwrap_or_else(|e| panic!("{kind}: {e}"));
+            assert_eq!(serde_json::to_value(&when).unwrap()["kind"], kind);
+        }
     }
 
     #[test]

@@ -7,14 +7,7 @@ use leptos::task::spawn_local;
 use serde_json::{json, Value};
 use std::time::Duration;
 
-/// シークレットを入れるボリュームの名前の先頭と、コンテナ内の置き場所（`wslc-commands` と同じ値）。
-const PREFIX: &str = "tsw-secret-";
-pub(crate) const SECRET_DIR: &str = "/run/secrets";
-
-/// ボリューム名か `--volume` の値から、シークレットの名前を取り出す。シークレットでなければ `None`。
-pub(crate) fn secret_name(volume: &str) -> Option<&str> {
-    volume.trim().strip_prefix(PREFIX)?.split(':').next().filter(|n| !n.is_empty())
-}
+pub(crate) use tsumikiwin_shared::secrets::{secret_name, SECRET_DIR, SECRET_VOLUME_PREFIX as PREFIX};
 
 /// ボリューム欄（1 行 1 件）に、シークレットを付け外しする。
 fn toggle(volumes: &str, name: &str, on: bool) -> String {

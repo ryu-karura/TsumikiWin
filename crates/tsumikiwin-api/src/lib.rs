@@ -357,6 +357,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/events", get(ws::events))
         .route("/console", get(h::console_get).delete(h::console_clear))
         .route("/autostart", get(h::autostart_get).put(h::autostart_put))
+        .route("/autostart/container", axum::routing::put(h::autostart_set_one))
         .route("/autostart/run", post(h::autostart_run))
         .route("/schedules", get(schedule::list).post(schedule::create))
         .route("/schedules/{id}", axum::routing::put(schedule::update).delete(schedule::remove))

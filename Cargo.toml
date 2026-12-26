@@ -4,6 +4,7 @@ members = [
   "crates/wslc-model",
   "crates/wslc-commands",
   "crates/wslc-runner",
+  "crates/tsumikiwin-shared",
   "crates/winauth",
   "crates/tsumikiwin-api",
   "crates/tsumikiwin-svc",
@@ -15,6 +16,7 @@ default-members = [
   "crates/wslc-model",
   "crates/wslc-commands",
   "crates/wslc-runner",
+  "crates/tsumikiwin-shared",
   "crates/winauth",
   "crates/tsumikiwin-api",
   "crates/tsumikiwin-svc",
@@ -25,7 +27,7 @@ version = "0.8.0"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/ryu-karura/TsumikiWin"
-rust-version = "1.92"
+rust-version = "1.100"
 authors = ["ryu-karura"]
 
 [workspace.lints.rust]

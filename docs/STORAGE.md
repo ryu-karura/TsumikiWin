@@ -51,6 +51,8 @@ UAC で昇格して更新するときだけ、`data\update\` の代わりに `%P
 
 `uninstall` は `%ProgramFiles%\TsumikiWin` を消さない（設定・データ・ログが残る）。
 
+画面アプリは、Windows の通知の送り主として表示する名前を、現在のユーザーのレジストリ `HKCU\Software\Classes\AppUserModelId\TsumikiWin` に書く。
+
 ## 3. ログ
 
 ### 3.1 アプリログ（`logs\app\`）

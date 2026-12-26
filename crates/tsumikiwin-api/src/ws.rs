@@ -24,12 +24,10 @@ async fn pump(mut socket: WebSocket, mut stream: wslc_runner::Stream) {
         tokio::select! {
             ev = stream.rx.recv() => match ev {
                 Some(StreamEvent::Stdout(l)) => if socket.send(Message::Text(l.into())).await.is_err() { break },
-                Some(StreamEvent::Stderr(l)) => {
-                    let m = serde_json::json!({ "stderr": l }).to_string();
-                    if socket.send(Message::Text(m.into())).await.is_err() { break }
-                }
+                // 標準エラーもそのまま送る（画面は受け取った文字列を 1 行として出す。ジョブの出力と同じ形）
+                Some(StreamEvent::Stderr(l)) => if socket.send(Message::Text(l.into())).await.is_err() { break },
                 Some(StreamEvent::Exit(code)) => {
-                    let m = serde_json::json!({ "exit": code }).to_string();
+                    let m = code.map_or_else(|| "[終了] 不明".to_string(), |c| format!("[終了] {c}"));
                     let _ = socket.send(Message::Text(m.into())).await;
                     break;
                 }
@@ -117,7 +115,7 @@ async fn open_terminal(
     let cmd = c::container_exec(id, &open.shell)?;
     // 画面の一覧は最大 10 秒古いため、開く直前にも確かめる
     let list: Vec<ContainerSummary> = listed(&exec(state, s, c::container_list(true)).await?, parse_list)?;
-    match list.iter().find(|x| x.id == id || x.names == id) {
+    match list.iter().find(|x| x.id == id || x.has_name(id)) {
         None => Err(ApiError::new(StatusCode::NOT_FOUND, "コンテナが見つかりません。一覧を確認してください")),
         Some(x) if !x.is_running() => {
             Err(ApiError::new(StatusCode::CONFLICT, "コンテナが停止しています。起動してからターミナルを開いてください"))

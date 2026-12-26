@@ -415,6 +415,10 @@ pub fn container_run(spec: &RunSpec, create_only: bool) -> Result<WslcCommand, C
     a.many("--publish", &spec.ports);
     for v in &spec.volumes {
         check_free("ボリューム", v)?;
+        // 前後の空白があると、シークレットのボリュームかどうかの判定をすり抜ける
+        if v.trim() != v {
+            return Err(CommandError::Invalid { field: "ボリューム", value: v.clone() });
+        }
     }
     a.many("--volume", &spec.volumes);
     spec.env.iter().try_for_each(|e| check_env(e))?;
@@ -922,6 +926,13 @@ mod tests {
     }
     fn ids(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn volume_with_surrounding_space_is_rejected() {
+        let spec = |v: &str| RunSpec { image: "a".into(), volumes: vec![v.into()], ..Default::default() };
+        assert!(container_run(&spec("data:/data"), false).is_ok());
+        assert!(container_run(&spec(" tsw-secret-a:/x"), false).is_err());
     }
 
     #[test]

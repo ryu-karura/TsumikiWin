@@ -6,39 +6,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::{json, Value};
 use std::time::Duration;
-
-const WEEKDAYS: [&str; 7] = ["日", "月", "火", "水", "木", "金", "土"];
-/// 手順の種類（値、名前）。
-const OPS: [(&str, &str); 7] = [
-    ("start", "コンテナを起動"),
-    ("stop", "コンテナを停止"),
-    ("restart", "コンテナを再起動"),
-    ("confirm", "状態を確認（なるまで待つ）"),
-    ("exec", "コマンドを実行"),
-    ("check", "変化を確認"),
-    ("backup", "ボリュームをバックアップ"),
-];
-
-/// 手順の短い説明（一覧）。
-fn step_label(s: &Value) -> String {
-    let t = |k: &str| s[k].as_str().unwrap_or("").to_string();
-    let c = t("container");
-    let body = match s["op"].as_str().unwrap_or("") {
-        "start" => format!("{c} を起動"),
-        "stop" => format!("{c} を停止"),
-        "restart" => format!("{c} を再起動"),
-        "confirm" => format!("{c} の{}を確認", if s["running"] == true { "起動" } else { "停止" }),
-        "exec" => format!("{c} で {}", t("command")),
-        "check" => format!("{c} の変化を確認：{}", t("command")),
-        "backup" => format!("{} を {} へバックアップ", t("volume"), t("dir")),
-        _ => String::new(),
-    };
-    match s["run"].as_str().unwrap_or("ok") {
-        "changed" => format!("変化があれば、{body}"),
-        "always" => format!("必ず、{body}"),
-        _ => body,
-    }
-}
+use tsumikiwin_shared::schedule::*;
 
 /// 編集中の手順 1 つ。入力の途中の値を、種類を切り替えても失わないように文字列で持つ。
 #[derive(Clone, Copy)]
@@ -58,103 +26,37 @@ struct Row {
 
 impl Row {
     fn new(key: u32, s: &Value) -> Self {
-        let t = |k: &str, d: &str| RwSignal::new(s[k].as_str().unwrap_or(d).to_string());
-        let n = |k: &str, d: u64| RwSignal::new(s[k].as_u64().unwrap_or(d).to_string());
+        let i = StepInput::from_json(s);
+        let v = RwSignal::new;
         Row {
             key,
-            op: t("op", "start"),
-            container: t("container", ""),
-            command: t("command", ""),
-            state: RwSignal::new(if s["running"] == true { "running" } else { "stopped" }.into()),
-            volume: t("volume", ""),
-            dir: t("dir", ""),
-            keep: n("keep", 0),
-            image: t("image", ""),
-            run: t("run", "ok"),
-            timeout: n("timeout_min", 60),
+            op: v(i.op),
+            container: v(i.container),
+            command: v(i.command),
+            state: v(i.state),
+            volume: v(i.volume),
+            dir: v(i.dir),
+            keep: v(i.keep),
+            image: v(i.image),
+            run: v(i.run),
+            timeout: v(i.timeout),
         }
     }
     fn to_json(self) -> Value {
-        let t = |s: RwSignal<String>| s.get_untracked().trim().to_string();
-        let op = t(self.op);
-        let mut v = json!({ "op": op, "run": t(self.run), "timeout_min": num(self.timeout) });
-        match op.as_str() {
-            "backup" => {
-                v["volume"] = json!(t(self.volume));
-                v["dir"] = json!(t(self.dir));
-                v["keep"] = json!(num(self.keep));
-                v["image"] = json!(t(self.image));
-            }
-            _ => v["container"] = json!(t(self.container)),
+        let t = |s: RwSignal<String>| s.get_untracked();
+        StepInput {
+            op: t(self.op),
+            run: t(self.run),
+            container: t(self.container),
+            state: t(self.state),
+            command: t(self.command),
+            volume: t(self.volume),
+            dir: t(self.dir),
+            keep: t(self.keep),
+            image: t(self.image),
+            timeout: t(self.timeout),
         }
-        match op.as_str() {
-            "exec" | "check" => v["command"] = json!(t(self.command)),
-            "confirm" => v["running"] = json!(t(self.state) == "running"),
-            _ => {}
-        }
-        v
-    }
-}
-
-fn num(s: RwSignal<String>) -> u32 {
-    s.get_untracked().trim().parse().unwrap_or(0)
-}
-
-/// 見本の手順。コンテナ・ボリューム・フォルダは利用者が入れる。
-fn sample(kind: &str) -> (&'static str, Vec<Value>) {
-    match kind {
-        "backup" => (
-            "データベースのバックアップ",
-            vec![
-                json!({ "op": "stop" }),
-                json!({ "op": "confirm", "running": false, "timeout_min": 2 }),
-                json!({ "op": "backup", "keep": 7 }),
-                json!({ "op": "start", "run": "always" }),
-            ],
-        ),
-        _ => (
-            "証明書の更新を反映",
-            vec![
-                json!({ "op": "check", "command": "cat /etc/letsencrypt/live/*/fullchain.pem", "timeout_min": 1 }),
-                json!({ "op": "exec", "command": "nginx -t && nginx -s reload", "run": "changed", "timeout_min": 1 }),
-            ],
-        ),
-    }
-}
-
-fn outcome_label(o: &str) -> &'static str {
-    match o {
-        "running" => "実行中",
-        "success" => "成功",
-        "failure" => "失敗",
-        "cancelled" => "取消",
-        "skipped" => "見送り",
-        "interrupted" => "中断",
-        _ => "—",
-    }
-}
-
-/// 実行の間隔の説明。
-fn when_label(w: &Value) -> String {
-    let time = w["time"].as_str().unwrap_or("");
-    match w["kind"].as_str().unwrap_or("") {
-        "interval" => match w["minutes"].as_u64().unwrap_or(0) {
-            m if m > 0 && m % 60 == 0 => format!("{} 時間ごと", m / 60),
-            m => format!("{m} 分ごと"),
-        },
-        "weekly" => {
-            let days: Vec<usize> =
-                w["days"].as_array().map(|a| a.iter().filter_map(|d| d.as_u64().map(|d| d as usize)).collect()).unwrap_or_default();
-            if days.len() == 7 {
-                format!("毎日 {time}")
-            } else {
-                let names: Vec<_> = WEEKDAYS.iter().enumerate().filter(|(i, _)| days.contains(i)).map(|(_, n)| *n).collect();
-                format!("毎週 {} {time}", names.join("・"))
-            }
-        }
-        "monthly" => format!("毎月 {} 日 {time}", w["day"]),
-        "once" => format!("1 回だけ {}", w["at"].as_str().unwrap_or("").replace('T', " ")),
-        _ => String::new(),
+        .to_json()
     }
 }
 
@@ -330,12 +232,14 @@ fn EditDialog(id: Option<i64>, spec: Value, on_close: impl Fn(bool) + 'static + 
         rows.set(steps.iter().map(make).collect());
     };
     let save = move || {
-        let when = match kind.get_untracked().as_str() {
-            "interval" => json!({ "kind": "interval", "minutes": num(minutes) }),
-            "monthly" => json!({ "kind": "monthly", "day": num(day).min(99), "time": time.get_untracked() }),
-            "once" => json!({ "kind": "once", "at": at.get_untracked() }),
-            _ => json!({ "kind": "weekly", "days": days.get_untracked(), "time": time.get_untracked() }),
-        };
+        let when = when_json(
+            &kind.get_untracked(),
+            &minutes.get_untracked(),
+            &day.get_untracked(),
+            &days.get_untracked(),
+            &time.get_untracked(),
+            &at.get_untracked(),
+        );
         let steps: Vec<Value> = rows.get_untracked().into_iter().map(Row::to_json).collect();
         let body =
             json!({ "name": name.get_untracked(), "enabled": enabled, "steps": steps, "when": when, "catch_up": catch_up.get_untracked() });

@@ -56,7 +56,7 @@ GitHub Releases の `TsumikiWin-v<版>-windows-x64.zip` を展開し、`tsumikiw
 - **複数のコンテナで同じ秘密を使う**：「シークレット」画面でパスワードなどを登録し、コンテナの作成で選びます。コンテナの中では `/run/secrets/<名前>/value` から読めます（例：`POSTGRES_PASSWORD_FILE` にこのパスを指定）。値は wslc のボリュームに暗号化せずに置かれます
 - **テンプレートのファイルから作る**：「コンテナ実行」の「テンプレートのファイルを読み込む」で JSON を選ぶと、設定と手順が入ります。Apache・Mailpit・Redmine の見本が [templates/](templates/README.md) にあります（配布 ZIP には入っていません）
 - **更新する**：「設定」画面の「更新」で GitHub のリリースを確認し、変更履歴を見てから更新できます。1 日に 1 回自動で確認し、新しい版があると画面の上に「更新あり」と出ます（オフにできます。自動では更新しません）。サービスの稼働中は、停止してよいかを確認してから更新し、開始し直します（サービスの画面からは管理者モードのログインが必要）
-- 閉じる・最小化でタスクトレイに格納します。撤去はトレイの「サービスの登録を解除…」または管理者の `tsumikiwin-svc.exe uninstall`
+- 閉じるとタスクトレイに格納します。撤去はトレイの「サービスの登録を解除…」または管理者の `tsumikiwin-svc.exe uninstall`
 
 ## 設定・データ・ログの保存先
 
@@ -86,7 +86,7 @@ GitHub Releases の `TsumikiWin-v<版>-windows-x64.zip` を展開し、`tsumikiw
 
 ## 開発
 
-Rust 1.97 以降（`rust-toolchain.toml`）。
+Rust 1.100 以降（`rust-toolchain.toml`）。
 
 ```bash
 # 試験（Linux でも可。wslc は偽物 fake-wslc で代替）

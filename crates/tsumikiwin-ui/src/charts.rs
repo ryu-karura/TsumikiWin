@@ -1,7 +1,7 @@
 //! SVG の折れ線グラフ（外部ライブラリなし）。モックの見た目（design/mockup）に合わせる。
 
 use leptos::prelude::*;
-use serde_json::Value;
+pub use tsumikiwin_shared::stats::{fmt_bytes, fmt_percent};
 
 pub const COLORS: [&str; 6] = ["#4778c7", "#7eb9b0", "#d98f2b", "#8a6fd1", "#c4566b", "#5aa05a"];
 
@@ -10,29 +10,6 @@ pub struct Series {
     pub name: String,
     pub color: &'static str,
     pub values: Vec<f64>,
-}
-
-pub fn fmt_bytes(b: f64) -> String {
-    const U: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
-    let mut v = b.max(0.0);
-    let mut i = 0;
-    while v >= 1024.0 && i < U.len() - 1 {
-        v /= 1024.0;
-        i += 1;
-    }
-    if i == 0 || v >= 100.0 {
-        format!("{:.0} {}", v, U[i])
-    } else {
-        format!("{:.1} {}", v, U[i])
-    }
-}
-
-pub fn fmt_percent(v: f64) -> String {
-    if v >= 10.0 {
-        format!("{v:.0}%")
-    } else {
-        format!("{v:.1}%")
-    }
 }
 
 /// 目盛りが読みやすい上限（1・2・5 × 10^n）に切り上げる。
@@ -52,30 +29,6 @@ pub fn nice_max(v: f64) -> f64 {
         10.0
     };
     n * e
-}
-
-/// 出現順にコンテナ名を集める（最大 `limit` 件）。
-pub fn names_of(samples: &[Value], limit: usize) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for s in samples.iter().rev() {
-        for c in s["containers"].as_array().into_iter().flatten() {
-            let n = c["name"].as_str().unwrap_or("").to_string();
-            if !n.is_empty() && !out.contains(&n) && out.len() < limit {
-                out.push(n);
-            }
-        }
-    }
-    out
-}
-
-pub fn value_of(sample: &Value, name: &str, key: &str) -> f64 {
-    sample["containers"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|c| c["name"].as_str() == Some(name))
-        .and_then(|c| c[key].as_f64())
-        .unwrap_or(0.0)
 }
 
 #[component]

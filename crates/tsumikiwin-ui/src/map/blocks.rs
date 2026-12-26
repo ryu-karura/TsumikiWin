@@ -3,7 +3,6 @@
 //! 板＝ネットワーク、積み木＝コンテナ（色と形＝イメージ）、丸太・フォルダ＝保存先、紫の線＝通信、木の線＝保存。
 //! 図形は 1 つの SVG、文字の札（キーボードでも選べるボタン）はその上に重ねる。
 
-use super::layout::{groups, layout, Block, Group, Scene, Shelf, Tray, ROUND, SIDE, TALL};
 use super::*;
 
 /// 1 単位の画面上の長さ（px）と、斜め 30 度の横方向の縮み。

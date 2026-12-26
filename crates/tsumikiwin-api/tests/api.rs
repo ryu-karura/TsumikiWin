@@ -776,6 +776,21 @@ async fn run_history_keeps_successful_runs_without_env_values() {
 }
 
 #[tokio::test]
+async fn autostart_can_be_switched_one_by_one() {
+    let a = app_with(ApiConfig { secure_cookie: false, autostart_retry: vec![], ..Default::default() });
+    let (sid, csrf) = login(&a, "rt", false).await;
+    let one = |name: &str, on: bool| Some(json!({ "container": name, "enabled": on }));
+    call(&a, "PUT", "/api/autostart", Some(&sid), Some(&csrf), Some(json!({ "containers": ["db"] }))).await;
+    let r = call(&a, "PUT", "/api/autostart/container", Some(&sid), Some(&csrf), one("web", true)).await;
+    assert_eq!(r.body["containers"], json!(["db", "web"]));
+    let r = call(&a, "PUT", "/api/autostart/container", Some(&sid), Some(&csrf), one("db", false)).await;
+    assert_eq!(r.body["containers"], json!(["web"]));
+    assert_eq!(call(&a, "PUT", "/api/autostart/container", Some(&sid), None, one("db", true)).await.status, StatusCode::FORBIDDEN);
+    let bad = call(&a, "PUT", "/api/autostart/container", Some(&sid), Some(&csrf), one("--rm", true)).await;
+    assert_eq!(bad.status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
 async fn autostart_delays_are_saved_and_limited() {
     let a = app();
     let (sid, csrf) = login(&a, "rt", false).await;

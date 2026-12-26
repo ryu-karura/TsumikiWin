@@ -3,6 +3,8 @@
 use gloo_net::http::Request;
 use serde_json::Value;
 use std::cell::RefCell;
+use tsumikiwin_shared::reply;
+pub use tsumikiwin_shared::reply::outcome_label;
 
 thread_local! {
     static CSRF: RefCell<String> = const { RefCell::new(String::new()) };
@@ -33,42 +35,11 @@ pub struct Reply {
 }
 impl Reply {
     pub fn ok(&self) -> bool {
-        (200..300).contains(&self.status) && self.body.get("ok").and_then(Value::as_bool).unwrap_or(true)
+        reply::is_ok(self.status, &self.body)
     }
-    /// 画面に出すメッセージ。エラー本文と stderr を優先。
+    /// 画面に出すメッセージ。
     pub fn message(&self) -> String {
-        if let Some(e) = self.body.get("error").and_then(Value::as_str) {
-            return e.to_string();
-        }
-        let mut parts = vec![];
-        if let Some(o) = self.body.get("outcome").and_then(Value::as_str) {
-            parts.push(outcome_label(o).to_string());
-        }
-        if let Some(t) = self.body.get("targets").and_then(Value::as_array) {
-            for x in t.iter().filter(|x| x["ok"] == false) {
-                parts.push(format!("失敗: {} {}", x["id"].as_str().unwrap_or(""), x["message"].as_str().unwrap_or("")));
-            }
-        }
-        if let Some(s) = self.body.get("stderr").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
-            parts.push(s.trim().to_string());
-        }
-        if parts.is_empty() {
-            format!("HTTP {}", self.status)
-        } else {
-            parts.join("\n")
-        }
-    }
-}
-
-pub fn outcome_label(o: &str) -> &'static str {
-    match o {
-        "success" => "成功",
-        "failure" => "失敗",
-        "partial_failure" => "一部失敗",
-        "cancelled" => "取消",
-        "timeout" => "タイムアウト",
-        "launch_error" => "wslc を起動できません",
-        _ => "不明",
+        reply::message(self.status, &self.body)
     }
 }
 

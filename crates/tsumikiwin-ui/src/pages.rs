@@ -2,13 +2,16 @@
 
 use crate::api::{self, call};
 use crate::image_build::BuildDialog;
-use crate::ports::{parse_ports, port_link, BrowserPorts, ExcludePanel};
+use crate::ports::{port_link, BrowserPorts, ExcludePanel};
 use crate::secrets::SecretPicker;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::time::Duration;
+use tsumikiwin_shared::ports::PublishedPort;
+use tsumikiwin_shared::runs::{same_image_first, RunInput};
+use tsumikiwin_shared::template::parse_template;
 
 /// 一定間隔で `f` を呼ぶ。呼び出したコンポーネントが破棄されたら止める（破棄済みのシグナルに触れないため）。
 pub fn every(interval: Duration, f: impl Fn() + 'static) {
@@ -56,9 +59,6 @@ fn use_list(path: &'static str) -> (RwSignal<Vec<Value>>, RwSignal<String>, RwSi
     (rows, error, bump)
 }
 
-/// 系列の値を計算する関数（サンプル列、現在のサンプル、コンテナ名、添字）。
-type ValueFn<'a> = &'a dyn Fn(&[Value], &Value, &str, usize) -> f64;
-
 /// リソース使用量の履歴（サービスが定期収集したもの）を 10 秒ごとに取得する。
 fn use_metrics() -> RwSignal<Vec<Value>> {
     let samples = RwSignal::new(Vec::<Value>::new());
@@ -78,44 +78,29 @@ fn use_metrics() -> RwSignal<Vec<Value>> {
 
 #[component]
 pub fn Home(healthy: RwSignal<Option<bool>>, version: RwSignal<String>, session: String) -> impl IntoView {
-    use crate::charts::{fmt_bytes, fmt_percent, names_of, value_of, LineChart, Series, COLORS};
+    use crate::charts::{fmt_bytes, fmt_percent, LineChart, Series, COLORS};
+    use tsumikiwin_shared::stats;
     let (containers, _, _) = use_list("/containers?all=true");
     let (images, _, _) = use_list("/images");
     let (volumes, _, _) = use_list("/volumes");
     let metrics = use_metrics();
     let running = move || containers.get().iter().filter(|r| r["running"] == true).count();
     let total = move || containers.get().len();
-    let unused = move || images.get().iter().filter(|r| r["Containers"].as_str().map(|c| c == "0").unwrap_or(false)).count();
+    let unused = move || images.get().iter().filter(|r| r["in_use"] == false).count();
 
     let ts = move || metrics.get().iter().map(|s| s["t"].as_u64().unwrap_or(0)).collect::<Vec<_>>();
     // 名前ごとの系列を作る共通処理
-    let series_of = move |f: ValueFn, skip_first: bool| -> Vec<Series> {
+    let series_of = move |f: fn(&[Value], &str) -> Vec<f64>| -> Vec<Series> {
         let m = metrics.get();
-        let names = names_of(&m, COLORS.len());
-        names
-            .iter()
+        stats::names(&m, COLORS.len())
+            .into_iter()
             .enumerate()
-            .map(|(k, name)| Series {
-                name: name.clone(),
-                color: COLORS[k % COLORS.len()],
-                values: m.iter().enumerate().skip(usize::from(skip_first)).map(|(i, s)| f(&m, s, name, i)).collect(),
-            })
+            .map(|(k, name)| Series { values: f(&m, &name), color: COLORS[k % COLORS.len()], name })
             .collect()
     };
-    let cpu = move || series_of(&|_, s, n, _| value_of(s, n, "cpu"), false);
-    let mem = move || series_of(&|_, s, n, _| value_of(s, n, "mem"), false);
-    // ネットワークはカウンタの累計なので、前回との差を秒あたりに直す
-    let net = move || {
-        series_of(
-            &|m, s, n, i| {
-                let cur = value_of(s, n, "net_rx") + value_of(s, n, "net_tx");
-                let prev = value_of(&m[i - 1], n, "net_rx") + value_of(&m[i - 1], n, "net_tx");
-                let dt = (s["t"].as_u64().unwrap_or(0).saturating_sub(m[i - 1]["t"].as_u64().unwrap_or(0))).max(1) as f64;
-                ((cur - prev) / dt).max(0.0)
-            },
-            true,
-        )
-    };
+    let cpu = move || series_of(|m, n| stats::series(m, n, "cpu"));
+    let mem = move || series_of(|m, n| stats::series(m, n, "mem"));
+    let net = move || series_of(stats::net_rate);
     let net_ts = move || ts().into_iter().skip(1).collect::<Vec<_>>();
     let latest = move || metrics.get().last().and_then(|s| s["containers"].as_array().cloned()).unwrap_or_default();
     let fmt_rate: fn(f64) -> String = |v| format!("{}/s", fmt_bytes(v));
@@ -177,8 +162,8 @@ pub fn Home(healthy: RwSignal<Option<bool>>, version: RwSignal<String>, session:
 }
 
 /// 一覧の「ポート」列。公開ポートごとに PC 側の番号を出す。解釈できないものは元の文字列のまま出す。
-fn ports_cell(ports: &str, running: bool, browser: BrowserPorts) -> AnyView {
-    let list = parse_ports(ports);
+fn ports_cell(published: &Value, ports: &str, running: bool, browser: BrowserPorts) -> AnyView {
+    let list: Vec<PublishedPort> = serde_json::from_value(published.clone()).unwrap_or_default();
     if list.is_empty() {
         return view! { <span class="muted">{ports.to_string()}</span> }.into_any();
     }
@@ -196,18 +181,7 @@ pub fn Containers() -> impl IntoView {
     let (rows, error, bump) = use_list("/containers?all=true");
     let (stats, _, _) = use_list("/containers/stats");
     let browser = BrowserPorts::new();
-    let stat_of = move |id: &str, key: &str| -> String {
-        stats
-            .get()
-            .iter()
-            .find(|s| s["ID"].as_str() == Some(id))
-            .map(|s| match &s[key] {
-                Value::String(t) => t.clone(),
-                Value::Null => String::new(),
-                v => v.to_string(),
-            })
-            .unwrap_or_else(|| "—".into())
-    };
+    let stat_of = move |id: &str, col: usize| -> String { tsumikiwin_shared::stats::cells(&stats.get(), id)[col].clone() };
     let selected = RwSignal::new(HashSet::<String>::new());
     let only_running = RwSignal::new(false);
     let query = RwSignal::new(String::new());
@@ -295,10 +269,10 @@ pub fn Containers() -> impl IntoView {
                                 <td>{name}</td>
                                 <td>{r["summary"]["Image"].as_str().unwrap_or("").to_string()}</td>
                                 <td><span class="badge" class:run=running>{r["summary"]["State"].as_str().unwrap_or("").to_string()}</span></td>
-                                <td>{move || stat_of(&sid, "CPUPerc")}</td>
-                                <td>{move || { let u = stat_of(&sid2, "MemUsage"); let p = stat_of(&sid2, "MemPerc"); if p == "—" { u } else { format!("{u}（{p}）") } }}</td>
-                                <td>{move || stat_of(&sid3, "PIDs")}</td>
-                                <td class="ports">{ports_cell(&ports, running, browser)}</td>
+                                <td>{move || stat_of(&sid, 0)}</td>
+                                <td>{move || stat_of(&sid2, 1)}</td>
+                                <td>{move || stat_of(&sid3, 2)}</td>
+                                <td class="ports">{ports_cell(&r["published"], &ports, running, browser)}</td>
                                 <td><button class="pill" class:on=is_auto disabled=move || !auto.available() aria-pressed=move || is_auto.get().to_string()
                                     title=move || if is_auto.get() { "自動起動します。クリックで手動に戻します" } else { "手動起動です。クリックで自動起動にします" }
                                     on:click=move |_| auto.set(&cn2, !is_auto.get_untracked(), notice)>{move || if is_auto.get() { "⏻ 自動" } else { "手動" }}</button></td>
@@ -331,26 +305,6 @@ pub(crate) fn lines(s: &str) -> Vec<String> {
     s.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect()
 }
 
-/// タグ・ダイジェストと、Docker Hub の省略できる部分を除いたイメージ名。
-fn image_repo(image: &str) -> &str {
-    let s = image.trim().split('@').next().unwrap_or("");
-    // 最後の `/` より前の `:` はレジストリのポート
-    let s = match s.rfind(':') {
-        Some(i) if !s[i..].contains('/') => &s[..i],
-        _ => s,
-    };
-    let s = s.strip_prefix("docker.io/").unwrap_or(s);
-    s.strip_prefix("library/").unwrap_or(s)
-}
-
-/// 同じイメージ（タグ違いを含む）の設定を先頭に寄せる。それぞれの中の順番は変えない。
-fn same_image_first(mut list: Vec<Value>, image: &str) -> Vec<Value> {
-    if !image.is_empty() {
-        list.sort_by_key(|x| image_repo(x["spec"]["image"].as_str().unwrap_or("")) != image_repo(image));
-    }
-    list
-}
-
 /// 履歴の選択肢の表示（日時・イメージ・名前・ポート）。
 fn run_label(h: &Value) -> String {
     let s = &h["spec"];
@@ -358,59 +312,6 @@ fn run_label(h: &Value) -> String {
     v.extend([&s["image"], &s["name"]].into_iter().filter_map(Value::as_str).filter(|x| !x.is_empty()).map(String::from));
     v.extend(s["ports"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from));
     v.join(" ")
-}
-
-/// テンプレートのファイル（リポジトリの `templates/*.json`）を読む。
-/// 入力欄に入らない項目を黙って捨てないように、項目名と型を検査する。
-fn parse_template(text: &str) -> Result<Value, String> {
-    const TEXT: &str = "改行を含まない文字列";
-    const LIST: &str = "文字列の配列（1 件に改行を含めない）";
-    const FLAG: &str = "true か false";
-    let check = |v: &Value, prefix: &str, known: &[(&str, &'static str)]| -> Result<(), String> {
-        let o = v
-            .as_object()
-            .ok_or_else(|| format!("{}は {{ }} で囲んだ形にしてください", if prefix.is_empty() { "全体" } else { "spec " }))?;
-        for (k, v) in o {
-            let Some((_, want)) = known.iter().find(|(n, _)| n == k) else {
-                let names = known.iter().map(|(n, _)| *n).collect::<Vec<_>>().join("、");
-                return Err(format!("{prefix}{k} は使えない項目です。使える項目: {names}"));
-            };
-            // 複数行の入力欄では改行が件の区切りになる
-            let one_line = |x: &Value| x.as_str().is_some_and(|s| !s.contains(['\n', '\r']));
-            let ok = match *want {
-                TEXT => one_line(v),
-                LIST => v.as_array().is_some_and(|a| a.iter().all(one_line)),
-                FLAG => v.is_boolean(),
-                _ => true,
-            };
-            // null は省略と同じ
-            if !ok && !v.is_null() {
-                return Err(format!("{prefix}{k} は{want}で書いてください"));
-            }
-        }
-        Ok(())
-    };
-    let v: Value =
-        serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|e| format!("JSON として読めません（{} 行目）", e.line()))?;
-    check(&v, "", &[("name", TEXT), ("steps", LIST), ("spec", "")])?;
-    let spec = [
-        ("image", TEXT),
-        ("name", TEXT),
-        ("ports", LIST),
-        ("volumes", LIST),
-        ("env", LIST),
-        ("restart", TEXT),
-        ("command", LIST),
-        ("cpus", TEXT),
-        ("memory", TEXT),
-        ("gpus", FLAG),
-        ("rm", FLAG),
-    ];
-    check(&v["spec"], "spec.", &spec)?;
-    if v["spec"]["image"].as_str().is_none_or(|i| i.trim().is_empty()) {
-        return Err("spec.image にイメージを書いてください".into());
-    }
-    Ok(v)
 }
 
 /// 作り直すときの元コンテナと、引き継いだ設定。
@@ -458,21 +359,20 @@ pub(crate) fn RunDialog(
     let saved = RwSignal::new(String::new());
 
     let fill = move |s: &Value| {
-        let text = |k: &str| s[k].as_str().unwrap_or("").to_string();
-        let list = |k: &str| s[k].as_array().map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("\n")).unwrap_or_default();
+        let i = RunInput::from_spec(s);
         if fixed.with_value(String::is_empty) {
-            image.set(text("image"));
+            image.set(i.image);
         }
-        name.set(text("name"));
-        ports.set(list("ports"));
-        volumes.set(list("volumes"));
-        env.set(list("env"));
-        restart.set(text("restart"));
-        command.set(list("command"));
-        cpus.set(text("cpus"));
-        memory.set(text("memory"));
-        gpus.set(s["gpus"] == true);
-        rm.set(s["rm"] == true);
+        name.set(i.name);
+        ports.set(i.ports);
+        volumes.set(i.volumes);
+        env.set(i.env);
+        restart.set(i.restart);
+        command.set(i.command);
+        cpus.set(i.cpus);
+        memory.set(i.memory);
+        gpus.set(i.gpus);
+        rm.set(i.rm);
     };
     if let Some(r) = &recreate {
         fill(&r.spec);
@@ -498,22 +398,27 @@ pub(crate) fn RunDialog(
     load_history();
 
     // 履歴から入力した環境変数のうち、値が空のままの行。空の値で上書きしないように、指定から外す
-    let is_unfilled = move |line: &str| line.strip_suffix('=').is_some_and(|n| masked.with_untracked(|m| m.iter().any(|x| x == n)));
-    let env_lines = move || lines(&env.get_untracked()).into_iter().filter(|l| !is_unfilled(l)).collect::<Vec<_>>();
-    let body = move || {
-        let opt = |s: String| if s.is_empty() { Value::Null } else { Value::String(s) };
-        json!({ "image": image.get_untracked().trim(), "name": opt(name.get_untracked()), "ports": lines(&ports.get_untracked()),
-                "volumes": lines(&volumes.get_untracked()), "env": env_lines(), "restart": opt(restart.get_untracked()),
-                "command": lines(&command.get_untracked()), "cpus": opt(cpus.get_untracked()), "memory": opt(memory.get_untracked()),
-                "gpus": gpus.get_untracked(), "rm": rm.get_untracked() })
+    let input = move || RunInput {
+        image: image.get_untracked(),
+        name: name.get_untracked(),
+        ports: ports.get_untracked(),
+        volumes: volumes.get_untracked(),
+        env: env.get_untracked(),
+        command: command.get_untracked(),
+        restart: restart.get_untracked(),
+        cpus: cpus.get_untracked(),
+        memory: memory.get_untracked(),
+        gpus: gpus.get_untracked(),
+        rm: rm.get_untracked(),
     };
+    let to_spec = move || masked.with_untracked(|m| input().to_spec(m));
+    let body = move || json!(to_spec().0);
     let original = recreate.as_ref().map(|r| (r.id.clone(), r.name.clone()));
     let original_name = original.as_ref().map(|o| o.1.clone()).unwrap_or_default();
     let run = {
         let original = original.clone();
         move |create_only: bool| {
-            let blank: Vec<String> =
-                lines(&env.get_untracked()).iter().filter(|l| is_unfilled(l)).map(|l| l.trim_end_matches('=').to_string()).collect();
+            let blank = to_spec().1;
             if !blank.is_empty()
                 && !confirm(&format!(
                     "値が空の環境変数（{}）は指定せずに作成します（イメージに既定値があれば使われます）。よろしいですか？",
@@ -1058,7 +963,7 @@ pub fn Jobs() -> impl IntoView {
                     let id = j["id"].as_str().unwrap_or("").to_string();
                     let running = j["state"] == "running";
                     view! { <tr><td>{j["kind"].as_str().unwrap_or("").to_string()}</td><td>{j["title"].as_str().unwrap_or("").to_string()}</td>
-                        <td><span class="badge" class:run=running>{j["state"].as_str().unwrap_or("").to_string()}</span></td>
+                        <td><span class="badge" class:run=running>{crate::api::outcome_label(j["state"].as_str().unwrap_or(""))}</span></td>
                         <td class="act"><Show when=move || running><button on:click={let id = id.clone(); move |_| { let id = id.clone(); spawn_local(async move { let _ = call("DELETE", &format!("/jobs/{id}"), None).await; bump.update(|b| *b += 1); }) }}>"取消"</button></Show></td></tr> }
                 }
             </For>
@@ -1069,7 +974,7 @@ pub fn Jobs() -> impl IntoView {
                 {
                     let log = j["log"].as_str().unwrap_or("").to_string();
                     view! { <tr><td>{j["kind"].as_str().unwrap_or("").to_string()}</td><td>{j["title"].as_str().unwrap_or("").to_string()}</td>
-                        <td>{j["outcome"].as_str().unwrap_or("").to_string()}</td><td>{j["exit_code"].to_string()}</td>
+                        <td>{crate::api::outcome_label(j["outcome"].as_str().unwrap_or(""))}</td><td>{j["exit_code"].to_string()}</td>
                         <td class="act"><button on:click=move |_| log_of.set(log.clone())>"ログ"</button></td></tr> }
                 }
             </For>
@@ -1092,7 +997,7 @@ pub(crate) fn fmt_unix(secs: u64) -> String {
 
 /// コンテナ一覧の 1 行の名前（複数名なら先頭）。
 pub(crate) fn container_name(r: &Value) -> String {
-    r["summary"]["Names"].as_str().unwrap_or("").split(',').next().unwrap_or("").trim().to_string()
+    r["name"].as_str().unwrap_or("").to_string()
 }
 
 /// 自動起動の設定（`GET /autostart`）を取得・保存する。
@@ -1609,15 +1514,5 @@ mod tests {
             let e = parse_template(text).unwrap_err();
             assert!(e.contains(want), "{text}: {e}");
         }
-    }
-
-    #[test]
-    fn same_image_ignores_tag_and_keeps_order() {
-        assert_eq!(image_repo("localhost:5000/a/b:1"), "localhost:5000/a/b");
-        assert_eq!(image_repo("localhost:5000/a"), "localhost:5000/a");
-        assert_eq!(image_repo("docker.io/library/nginx@sha256:00"), "nginx");
-        let of = |i: &str| json!({ "spec": { "image": i } });
-        let list = same_image_first(vec![of("redis"), of("nginx:1"), of("db"), of("nginx")], "nginx:latest");
-        assert_eq!(list, [of("nginx:1"), of("nginx"), of("redis"), of("db")]);
     }
 }

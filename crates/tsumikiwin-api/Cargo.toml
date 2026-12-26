@@ -23,6 +23,7 @@ thiserror = "2.0.21"
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "sync", "time"] }
 tracing = "0.1.45"
 winauth = { version = "0.8.0", path = "../winauth" }
+tsumikiwin-shared = { path = "../tsumikiwin-shared" }
 wslc-commands = { version = "0.8.0", path = "../wslc-commands" }
 wslc-model = { version = "0.8.0", path = "../wslc-model" }
 wslc-runner = { version = "0.8.0", path = "../wslc-runner" }

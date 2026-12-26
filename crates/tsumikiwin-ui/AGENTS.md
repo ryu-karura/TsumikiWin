@@ -8,11 +8,12 @@ Web UI。Leptos 0.8 の CSR を wasm32 にビルドし（`trunk build`）、`tsu
 - `src/lib.rs`：ログイン、レイアウト（サイドバー・トップバー）、ページ切替
 - `src/pages.rs`：各画面（ホーム、コンテナ、イメージ、ボリューム、ネットワーク、ジョブ、サービス、設定）
 - `src/image_build.rs`：イメージのビルドのダイアログ（シークレットの入力）
-- `src/secrets.rs`：共通のシークレットの画面と、コンテナの作成での選択（接頭辞と置き場所は `wslc-commands` と同じ値にする）
-- `src/ports.rs`：公開ポートをブラウザーで開くリンクと、除外リスト（既定値、設定ページのパネル）
+- `src/secrets.rs`：共通のシークレットの画面と、コンテナの作成での選択（接頭辞と置き場所は `tsumikiwin-shared` から使う）
+- `src/ports.rs`：公開ポートをブラウザーで開くリンクと、除外リストの設定ページのパネル（URL と除外の判定は `tsumikiwin-shared`）
 - `src/update.rs`：更新（設定ページのパネル、トップバーの「更新あり」、変更履歴の表示）
 - `src/map.rs`：接続図（データ、設定の変更、線の図）。線の図の線は描画の後に要素の位置を測って SVG で描く。入力欄は行の増減のときだけ作り直す
-- `src/map/layout.rs`：積み木の図のタブの組分け・配置・線の通り道の計算（画面に触れない。テストあり）。`src/map/blocks.rs`：その描画
+- `src/map/blocks.rs`：積み木の図の描画（配置と線の通り道の計算は `tsumikiwin-shared` の `map`）
+- 画面に触れない型・計算・文言は、画面アプリと共有する `crates/tsumikiwin-shared` に置く（Web UI だけに書き足さない）
 - `src/schedule.rs`：スケジュール（一覧、編集、実行の記録）
 - `src/terminal.rs`：コンテナのターミナル（同梱の xterm.js を `wasm_bindgen` で呼ぶ。通信の形式は `tsumikiwin-api` の `ws::container_exec`）
 - `vendor/`：同梱している xterm.js。編集しない。更新の手順は `vendor/README.md`

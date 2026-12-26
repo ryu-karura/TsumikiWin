@@ -291,7 +291,9 @@ pub struct AllQ {
 pub async fn containers_list(State(state): St, Authed(s): Authed, Query(q): Query<AllQ>) -> R {
     query(&state, &s, c::container_list(q.all), |t| {
         let v: Vec<ContainerSummary> = parse_list(t)?;
-        Ok(v.into_iter().map(|x| json!({ "summary": x, "running": x.is_running() })).collect::<Vec<_>>())
+        Ok(v.into_iter()
+            .map(|x| json!({ "name": x.name(), "published": x.published(), "running": x.is_running(), "summary": x }))
+            .collect::<Vec<_>>())
     })
     .await
 }
@@ -306,7 +308,7 @@ pub async fn metrics(State(state): St, Authed(s): Authed) -> R {
 }
 
 pub async fn containers_stats(State(state): St, Authed(s): Authed) -> R {
-    query(&state, &s, c::container_stats(&[])?, parse_list::<Value>).await
+    query(&state, &s, c::container_stats(&[])?, parse_list::<wslc_model::ContainerStats>).await
 }
 
 pub async fn containers_run(State(state): St, Authed(s): Authed, Json(spec): Json<RunBody>) -> R {
@@ -886,6 +888,26 @@ pub struct AutostartBody {
     /// コンテナ名 → 起動前に待つ秒数。省略時は変更しない
     #[serde(default)]
     delays: Option<std::collections::HashMap<String, u32>>,
+}
+
+#[derive(Deserialize)]
+pub struct AutostartOneBody {
+    container: String,
+    enabled: bool,
+}
+
+/// 1 件だけを切り替える（一覧を丸ごと送ると、画面を開いている間のほかの変更を消してしまうため）。
+pub async fn autostart_set_one(State(state): St, Authed(s): Authed, Json(b): Json<AutostartOneBody>) -> R {
+    require_normal(&s)?;
+    let name = b.container.trim().to_string();
+    c::container_action(ContainerAction::Start, std::slice::from_ref(&name), false, false, 0)?;
+    let names = state
+        .store
+        .set_autostart_one(&s.user.sid, &name, b.enabled, 500)
+        .map_err(internal)?
+        .ok_or_else(|| ApiError::bad("自動起動に指定できるコンテナは 500 件までです"))?;
+    audit(&state, &s, "autostart set", &format!("{name} {}", b.enabled), "success");
+    Ok(Json(json!({ "ok": true, "containers": names })).into_response())
 }
 
 pub async fn autostart_put(State(state): St, Authed(s): Authed, Json(b): Json<AutostartBody>) -> R {
