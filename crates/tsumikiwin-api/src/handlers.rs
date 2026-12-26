@@ -291,7 +291,9 @@ pub struct AllQ {
 pub async fn containers_list(State(state): St, Authed(s): Authed, Query(q): Query<AllQ>) -> R {
     query(&state, &s, c::container_list(q.all), |t| {
         let v: Vec<ContainerSummary> = parse_list(t)?;
-        Ok(v.into_iter().map(|x| json!({ "summary": x, "running": x.is_running() })).collect::<Vec<_>>())
+        Ok(v.into_iter()
+            .map(|x| json!({ "name": x.name(), "published": x.published(), "running": x.is_running(), "summary": x }))
+            .collect::<Vec<_>>())
     })
     .await
 }

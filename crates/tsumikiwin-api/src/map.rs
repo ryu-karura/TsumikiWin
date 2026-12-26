@@ -182,7 +182,7 @@ fn container_json(
     names: &[String],
     saved: &[Link],
 ) -> Value {
-    let name = first_name(x);
+    let name = x.name();
     let mut out = json!({
         "id": x.id, "name": name, "running": x.is_running(), "state": x.state,
         "image": image_key(images, v.and_then(|v| v["Image"].as_str()).unwrap_or(""), &x.image),
@@ -220,10 +220,6 @@ fn container_json(
     out
 }
 
-pub(crate) fn first_name(x: &ContainerSummary) -> String {
-    x.names.split(',').next().unwrap_or("").trim().trim_start_matches('/').to_string()
-}
-
 fn parsed<T>(r: &CommandResult, parse: impl Fn(&str) -> Result<Vec<T>, ParseError>) -> R<Vec<T>> {
     parse(&r.stdout).map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, format!("wslc の出力を解析できません: {e}")))
 }
@@ -249,14 +245,14 @@ pub async fn get(State(state): State<Arc<AppState>>, Authed(s): Authed) -> R {
         .flatten()
         .collect();
 
-    let names: Vec<String> = containers.iter().map(first_name).collect();
+    let names: Vec<String> = containers.iter().map(ContainerSummary::name).collect();
     let mut saved = state.store.links(&crate::console::key_of(&s));
     let list: Vec<Value> = containers
         .iter()
         .zip(&details)
         .map(|(x, v)| {
             let image = v.as_ref().and_then(|v| configs.get(&image_of(v)));
-            container_json(x, v.as_ref(), image, &images, &names, &saved.remove(&first_name(x)).unwrap_or_default())
+            container_json(x, v.as_ref(), image, &images, &names, &saved.remove(&x.name()).unwrap_or_default())
         })
         .collect();
     let used = |r: &str| list.iter().any(|x| x["image"] == *r);

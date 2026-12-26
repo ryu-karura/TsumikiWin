@@ -124,7 +124,7 @@ pub async fn run_for(state: &Arc<AppState>, sid: &str, account: &str, identity: 
     let mut items = Vec::with_capacity(names.len());
     for name in names {
         if let Some(list) = &known {
-            match list.iter().find(|x| x.names.split(',').any(|n| n.trim() == name)) {
+            match list.iter().find(|x| x.has_name(&name)) {
                 None => {
                     items.push(Item {
                         name,

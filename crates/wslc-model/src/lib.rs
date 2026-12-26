@@ -81,6 +81,49 @@ impl ContainerSummary {
     pub fn is_running(&self) -> bool {
         self.state.eq_ignore_ascii_case("running")
     }
+
+    /// 表示名（`Names` の先頭。Docker 形式の先頭の `/` は除く）。
+    pub fn name(&self) -> String {
+        self.names.split(',').next().unwrap_or("").trim().trim_start_matches('/').to_string()
+    }
+
+    /// `Names` のどれかが `name` か。
+    pub fn has_name(&self, name: &str) -> bool {
+        self.names.split(',').any(|n| n.trim().trim_start_matches('/') == name)
+    }
+
+    /// `Ports`（`0.0.0.0:8080->80/tcp, [::]:8080->80/tcp`、JSON の配列の文字列も可）の公開ポート。公開していないポートは含めない。
+    pub fn published(&self) -> Vec<PublishedPort> {
+        let mut out = Vec::new();
+        for item in self.ports.trim().trim_start_matches("[\"").trim_end_matches("\"]").split(',') {
+            let Some((host, to)) = item.trim_matches(['"', ' ']).split_once("->") else { continue };
+            let p = PublishedPort::new(host, to);
+            if !out.contains(&p) {
+                out.push(p);
+            }
+        }
+        out
+    }
+}
+
+/// 公開ポート 1 件。`host` は PC 側の番号、`to` はコンテナ側（`80`、`53/udp`）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct PublishedPort {
+    /// 特定のアドレスで待ち受けるときだけ入る。空なら `localhost` で開ける
+    pub ip: String,
+    pub host: String,
+    pub to: String,
+}
+
+impl PublishedPort {
+    /// `8080` / `127.0.0.1:8080` / `[::]:8080` の形の PC 側と、コンテナ側のポートから。
+    pub fn new(host: &str, to: &str) -> Self {
+        let (ip, host) = host.rsplit_once(':').unwrap_or(("", host));
+        let ip = ip.trim_matches(['[', ']']);
+        // すべてのアドレスとループバックでの待ち受けは localhost で開ける
+        let ip = if matches!(ip, "0.0.0.0" | "::" | "127.0.0.1" | "::1") { "" } else { ip };
+        Self { ip: ip.into(), host: host.into(), to: to.trim_end_matches("/tcp").into() }
+    }
 }
 
 /// `image list --format json` の 1 行。値はすべて文字列、欠損は `"<none>"`。
@@ -181,6 +224,20 @@ pub fn parse_list<T: for<'de> Deserialize<'de>>(text: &str) -> Result<Vec<T>, Pa
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_and_published_ports() {
+        let c = ContainerSummary {
+            names: "/web,alias".into(),
+            ports: r#"["0.0.0.0:8080->80/tcp, [::]:8080->80/tcp, [fd00::1]:82->80/tcp, 9000/tcp, 53->53/udp"]"#.into(),
+            ..Default::default()
+        };
+        assert_eq!(c.name(), "web");
+        assert!(c.has_name("web") && c.has_name("alias") && !c.has_name("we"));
+        let got: Vec<_> = c.published().into_iter().map(|p| (p.ip, p.host, p.to)).collect();
+        let want = [("", "8080", "80"), ("fd00::1", "82", "80"), ("", "53", "53/udp")];
+        assert_eq!(got, want.map(|(a, b, c)| (a.to_string(), b.to_string(), c.to_string())));
+    }
 
     #[test]
     fn container_lines_ignore_unknown_and_missing() {

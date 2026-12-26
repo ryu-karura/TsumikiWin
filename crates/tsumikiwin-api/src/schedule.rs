@@ -595,7 +595,7 @@ async fn is_running(x: &Ctx<'_>, name: &str) -> Result<Option<bool>, String> {
         return Err(format!("コンテナの一覧を取得できません：{}", outcome_message(&r)));
     }
     let list = parse_list::<ContainerSummary>(&r.stdout).map_err(|e| format!("コンテナの一覧を読み取れません：{e}"))?;
-    Ok(list.iter().find(|x| x.names.split(',').any(|n| n.trim() == name)).map(|x| x.is_running()))
+    Ok(list.iter().find(|x| x.has_name(name)).map(|x| x.is_running()))
 }
 
 async fn run_step(x: &Ctx<'_>, step: &Step) -> Done {

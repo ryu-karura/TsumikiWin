@@ -5,7 +5,7 @@
 
 use crate::handlers::{audit, exec, op_response};
 use crate::http::{ApiError, Authed};
-use crate::map::{first_name, first_object, quiet};
+use crate::map::{first_object, quiet};
 use crate::recreate::from_inspect;
 use crate::session::Session;
 use crate::AppState;
@@ -90,7 +90,7 @@ pub async fn list(State(state): St, Authed(s): Authed, Query(q): Query<ListQuery
                 .iter()
                 .zip(&volumes)
                 .filter(|(_, v)| v.iter().any(|x| c::secret_name(x) == Some(n)))
-                .map(|(x, _)| json!({ "id": x.id, "name": first_name(x), "running": x.is_running() }))
+                .map(|(x, _)| json!({ "id": x.id, "name": x.name(), "running": x.is_running() }))
                 .collect();
             json!({ "name": n, "used_by": used })
         })
