@@ -65,6 +65,9 @@ pub struct CommandResult {
     pub stderr: String,
     pub per_target: Vec<TargetResult>,
     pub elapsed: Duration,
+    /// SSH 接続先で実行したときの、接続の結果
+    #[serde(skip)]
+    pub ssh: Option<crate::SshReport>,
 }
 
 /// podman が、対象が無いときに出すエラー（`docs/COMMANDS.md` 4.3 節）。

@@ -122,7 +122,8 @@ pub fn auth_label(auth: &str) -> &'static str {
 /// 初めてのホストの確認の文。`key` は応答の `host_key`。
 pub fn host_key_question(label: &str, key: &Value) -> String {
     format!(
-        "{label} に初めて接続します。\n鍵の種類: {}\n指紋: {}\n\n接続先の管理者から聞いた指紋か、接続先で ssh-keygen -lf <公開鍵> を実行した結果と同じか確かめてください。接続すると、この PC の known_hosts に登録します。",
+        "{label} に接続するために、初めてのホスト {} の鍵を確認します。\n鍵の種類: {}\n指紋: {}\n\nそのホストの管理者から聞いた指紋か、そのホストで ssh-keygen -lf <公開鍵> を実行した結果と同じか確かめてください。接続すると、この PC の known_hosts に登録します。",
+        key["host"].as_str().unwrap_or(label),
         key["kind"].as_str().unwrap_or(""),
         key["fingerprint"].as_str().unwrap_or("")
     )

@@ -178,6 +178,7 @@ mod tests {
 
     fn result(stdout: &str) -> CommandResult {
         CommandResult {
+            ssh: None,
             outcome: Outcome::Success,
             exit_code: Some(0),
             stdout: stdout.into(),

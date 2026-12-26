@@ -6,7 +6,7 @@
 //! - コンテナは実行中の `web` と停止中の `db`。状態は持たない（操作しても変わらない）
 //! - `container exec <ID> /bin/sh -c <行>` は行をそのまま出力する。行が `exit <n>` ならその終了コードで終わる。`now` なら毎回違う値を出す
 //! - `container exec --interactive --tty <ID> <シェル>` は対話端末。打った行を `exec: <行>` と返す。`err <文字>` は標準エラーにも出す。`exit <n>` で終わり、`size` は端末の大きさを出す（Windows のみ）
-//! - 最初の引数が `pty-host` なら、対話端末の補助プロセスとして動く（`wslc_runner::run_host_if_requested`）
+//! - 最初の引数が `pty-host`・`ssh-client` なら、対話端末・SSH の補助プロセスとして動く（`wslc_runner::run_host_if_requested`）
 //! - シークレットは `db_password` があり、`web` と `db` が使う。書き込みは標準入力の長さが合うときだけ成功する
 //! - `image build` は、受け取ったシークレットを `id=値`（ファイルは `id=パス`）の形で出力する（伏せ字のテスト用）。変数が無ければ失敗
 //! - `big` を含む引数があれば大量の出力を続ける
@@ -108,7 +108,7 @@ fn main() {
         }
     }
     match a.as_slice() {
-        // SSH 接続先の `docker`（`fake-ssh` が呼ぶ）
+        // SSH 接続先の `docker`（テスト用の SSH サーバーが呼ぶ）
         ["version", "--format", "{{json .}}"] => out(&args, "{\"Client\":{\"Version\":\"29.0.0\"},\"Server\":{\"Version\":\"29.0.0\"}}\n"),
         ["version", ..] => out(&args, "{\"Client\":{\"Version\":\"3.0.5.0\"}}\n"),
         // SSH 接続先の `podman`

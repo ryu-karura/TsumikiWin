@@ -18,7 +18,7 @@ wslc の実際の出力・終了コード・オプションは `docs/FACTS.md` �
 ## docker・podman と SSH
 
 - `engine.rs` の `to_engine` が、`wslc` の引数を `docker` の引数に、さらに `podman` だけの違いを直す。関数やオプションを足したら、`docs/COMMANDS.md` 3 章の表を先に直す（`tests/spec.rs` が照合する）
-- `ssh.rs` が、SSH で送る 1 本の文字列と `ssh` の引数を作る。文字列にしてよいのはここだけで、`quote` を通さずに値をつながない
+- `ssh.rs` が、SSH で送る 1 本の文字列を作る。文字列にしてよいのはここだけで、`quote` を通さずに値をつながない
 
 ## テスト
 

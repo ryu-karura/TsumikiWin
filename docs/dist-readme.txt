@@ -93,7 +93,7 @@ TsumikiWin（wslc 用 GUI 管理ツール）
 【SSH 接続先の docker / podman の操作】
   「接続先」画面で SSH のホストを登録して「接続」を押すと、接続先の docker か podman（4.0 以降）を同じ画面で操作できる。
   接続先に要るもの：SSH サーバーと、docker か podman。docker は、ログインするユーザーが sudo なしで実行できる権限
-  （docker グループなど）。TsumikiWin を入れる必要はない。Windows に付属の OpenSSH（ssh.exe）を使う。
+  （docker グループなど）。TsumikiWin を入れる必要はない。この PC に OpenSSH（ssh.exe）は要らない。
   認証は、鍵・パスフレーズ付きの鍵・パスワードから選ぶ。パスワードとパスフレーズは保存しない。
   初めてのホストは、表示された鍵の指紋が正しいかを確かめてから接続する。
   操作中は画面の上に「SSH: ユーザー@ホスト」と出る。「接続先」画面の「この PC に戻る」で元に戻る。

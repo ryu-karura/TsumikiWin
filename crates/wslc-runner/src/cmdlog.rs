@@ -19,9 +19,6 @@ fn host(id: &Identity) -> Option<tracing::field::DisplayValue<String>> {
 }
 
 fn excerpt(s: &str) -> String {
-    // `ssh -v`（接続の確認）の途中経過は残さない
-    let s: Vec<&str> = s.trim().split('\n').filter(|l| !l.starts_with("debug1:")).collect();
-    let s = s.join("\n");
     let t = s.trim();
     let mut out: String = t.chars().take(STDERR_EXCERPT).collect();
     if t.chars().count() > STDERR_EXCERPT {
@@ -66,7 +63,6 @@ mod tests {
     #[test]
     fn excerpt_truncates_and_flattens() {
         assert_eq!(excerpt(" a\r\nb "), "a  b");
-        assert_eq!(excerpt("debug1: Connecting\r\nboom\n"), "boom");
         let long = "x".repeat(STDERR_EXCERPT + 10);
         let e = excerpt(&long);
         assert_eq!(e.chars().count(), STDERR_EXCERPT + 1);

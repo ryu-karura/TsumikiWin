@@ -13,9 +13,9 @@ use axum::Json;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::sync::Arc;
-use wslc_commands::ssh::{SshAuth, SshHost, SshMode};
+use wslc_commands::ssh::{SshAuth, SshHost};
 use wslc_commands::{self as c, Engine, SecretText};
-use wslc_runner::{CancelToken, CommandResult, ErrorClass, Identity, Outcome, Remote};
+use wslc_runner::{CancelToken, CommandResult, ErrorClass, Identity, Outcome, Remote, SshFailKind, SshReport};
 
 type St = State<Arc<AppState>>;
 type R<T = Response> = Result<T, ApiError>;
@@ -136,38 +136,6 @@ pub async fn remove(State(state): St, Authed(s): Authed, Json(b): Json<NameBody>
 /// 使える podman の版（3 系は一覧の形とビルドの引数が違う）。
 const PODMAN_MAJOR: u32 = 4;
 
-/// `ssh -v` の標準エラーから読み取るホスト鍵。
-#[derive(Debug, Clone, PartialEq, Serialize)]
-struct HostKey {
-    kind: String,
-    fingerprint: String,
-}
-
-/// 踏み台を使うと踏み台の鍵も出るため、最後のものを接続先の鍵とする。
-fn host_key(stderr: &str) -> Option<HostKey> {
-    let line = stderr.lines().rev().find_map(|l| l.trim().strip_prefix("debug1: Server host key: "))?;
-    let (kind, fingerprint) = line.split_once(' ')?;
-    Some(HostKey { kind: kind.into(), fingerprint: fingerprint.trim().into() })
-}
-
-fn is_unknown_host(stderr: &str) -> bool {
-    stderr.contains("host key is known for")
-}
-
-/// 実際につないだホスト名（`~/.ssh/config` の `Host` 名を解決したもの）。踏み台を使うときは分からないため、登録したまま。
-fn open_host(stderr: &str, h: &SshHost) -> String {
-    let proxied = stderr.contains("Executing proxy command") || stderr.contains("ProxyJump");
-    let line = stderr.lines().find_map(|l| l.trim().strip_prefix("debug1: Connecting to "));
-    let host = line.filter(|_| !proxied).and_then(|l| l.split(' ').next()).unwrap_or(&h.host);
-    host.to_string()
-}
-
-/// `ssh` の途中経過を除いた標準エラー。
-fn detail(stderr: &str) -> String {
-    let progress = ["debug1:", "OpenSSH_", "Authenticated to ", "Warning: Permanently added "];
-    stderr.lines().map(str::trim).filter(|l| !l.is_empty() && !progress.iter().any(|p| l.starts_with(p))).collect::<Vec<_>>().join("\n")
-}
-
 /// `system info` の応答が、使える版の podman のものか。
 fn check_podman(v: &Value) -> Result<(), String> {
     let version = v["version"]["Version"].as_str().unwrap_or("");
@@ -180,12 +148,22 @@ fn check_podman(v: &Value) -> Result<(), String> {
 
 /// 接続の確認の結果を、利用者への説明にする。`Ok` は、接続先のコマンドが使える。
 fn diagnose(r: &CommandResult, h: &SshHost, engine: Engine) -> Result<(), String> {
-    let text = detail(&r.stderr);
+    let text = r.stderr.trim();
     let with = |m: &str| if text.is_empty() { m.to_string() } else { format!("{m}\n{text}") };
-    if text.contains("REMOTE HOST IDENTIFICATION HAS CHANGED") {
-        return Err(with(
-            "接続先のホスト鍵が、登録済みのものと違います。別のコンピューターにつながっているおそれがあるため、接続を中止しました。接続先の管理者に確かめ、正しければ、この PC で ssh-keygen -R <ホスト> を実行して古い鍵を消してください",
-        ));
+    if let Some(SshReport::Failed(f)) = &r.ssh {
+        return Err(with(match (f.kind, h.auth) {
+            (SshFailKind::HostKeyChanged, _) => {
+                "ホスト鍵が、登録済みのものと違います。別のコンピューターにつながっているおそれがあるため、接続を中止しました。接続先の管理者に確かめ、正しければ、この PC の known_hosts から古い鍵の行を消してください"
+            }
+            (SshFailKind::Auth, SshAuth::Password) => "SSH の認証に失敗しました。ユーザーとパスワードを確かめてください",
+            (SshFailKind::Auth, SshAuth::Passphrase) => "SSH の認証に失敗しました。ユーザー・秘密鍵・パスフレーズを確かめてください",
+            (SshFailKind::Auth, SshAuth::Key) => {
+                "SSH の認証に失敗しました。ユーザーと秘密鍵を確かめてください。鍵にパスフレーズがあるときは、認証を「パスフレーズ付きの鍵」にするか、ssh-agent に登録してください"
+            }
+            (SshFailKind::Connect | SshFailKind::UnknownHost, _) => {
+                "SSH で接続できません。ホスト・ポート・ユーザーと、~/.ssh/config の設定を確かめてください"
+            }
+        }));
     }
     match &r.outcome {
         Outcome::Success => {
@@ -199,16 +177,7 @@ fn diagnose(r: &CommandResult, h: &SshHost, engine: Engine) -> Result<(), String
             }
         }
         Outcome::Timeout => Err(with("接続先から応答がありません。ホストとポートを確かめてください")),
-        Outcome::Failure(ErrorClass::Connection) if text.contains("Permission denied (") => {
-            Err(with(match h.auth {
-                SshAuth::Password => "SSH の認証に失敗しました。ユーザーとパスワードを確かめてください",
-                SshAuth::Passphrase => "SSH の認証に失敗しました。ユーザー・秘密鍵・パスフレーズを確かめてください",
-                SshAuth::Key => {
-                    "SSH の認証に失敗しました。ユーザーと秘密鍵を確かめてください。鍵にパスフレーズがあるときは、認証を「パスフレーズ付きの鍵」にするか、ssh-agent に登録してください"
-                }
-            }))
-        }
-        Outcome::Failure(ErrorClass::Connection) => Err(with("SSH で接続できません。ホスト・ポート・ユーザーを確かめてください")),
+        Outcome::Failure(ErrorClass::Connection) => Err(with("SSH の接続が途中で切れました。もう一度接続してください")),
         Outcome::Failure(ErrorClass::AccessDenied) => Err(with(
             "接続先のユーザーに docker を実行する権限がありません。接続先で sudo usermod -aG docker <ユーザー> を実行してから、接続し直してください（docker グループのユーザーは、接続先の管理者と同じ力を持ちます）",
         )),
@@ -253,7 +222,6 @@ pub async fn connect(State(state): St, Authed(s): Authed, Json(b): Json<ConnectB
         let what = if host.auth == SshAuth::Password { "パスワード" } else { "パスフレーズ" };
         return Err(ApiError::bad(format!("{what}を入力してください")));
     }
-    // askpass は 1 行だけを渡す
     if secret.as_ref().is_some_and(|v| v.expose().contains(['\r', '\n', '\0'])) {
         return Err(ApiError::bad("パスワードとパスフレーズに改行は使えません"));
     }
@@ -263,40 +231,27 @@ pub async fn connect(State(state): St, Authed(s): Authed, Json(b): Json<ConnectB
         audit(&state, &s, "remote connect", &label, "failure");
         Err(ApiError::new(code, msg))
     };
-    let probe = |mode: SshMode, engine: Engine| {
+    let probe = |engine: Engine| {
         let cmd = if engine == Engine::Podman { c::system_info() } else { c::version() };
-        let remote = Remote::new(host.clone(), secret.clone(), mode, engine);
+        let mut remote = Remote::new(host.clone(), secret.clone(), engine);
+        remote.accept.clone_from(&b.fingerprint);
         let id = Identity { remote: Some(Arc::new(remote)), ..s.user.identity.clone() };
         let state = &state;
         async move { state.exec.run(&id, cmd, CancelToken::new()).await }
     };
     let mut engine = if entry.engine == EngineChoice::Podman { Engine::Podman } else { Engine::Docker };
-    let mut r = probe(SshMode::Probe, engine).await;
-    if is_unknown_host(&r.stderr) {
-        let Some(key) = host_key(&r.stderr) else {
-            return refuse(StatusCode::BAD_GATEWAY, format!("ホスト鍵を読み取れません\n{}", detail(&r.stderr)));
-        };
-        if b.fingerprint.as_ref() != Some(&key.fingerprint) {
-            let msg = "初めて接続するホストです。鍵の指紋を確認してください";
-            return Ok((StatusCode::CONFLICT, Json(json!({ "ok": false, "error": msg, "host_key": key }))).into_response());
-        }
-        let accepted = probe(SshMode::AcceptKey, engine).await;
-        if host_key(&accepted.stderr).as_ref() != Some(&key) {
-            return refuse(
-                StatusCode::CONFLICT,
-                "確認した後にホスト鍵が変わったため、接続を中止しました。この PC で ssh-keygen -R <ホスト> を実行して登録された鍵を消し、接続先の管理者に確かめてください".into(),
-            );
-        }
-        r = probe(SshMode::Probe, engine).await;
-        if is_unknown_host(&r.stderr) {
-            let msg =
-                "ホスト鍵を登録できません。踏み台を使うときは、この PC のターミナルから一度 ssh で接続して、踏み台の鍵を登録してください";
-            return refuse(StatusCode::BAD_GATEWAY, format!("{msg}\n{}", detail(&r.stderr)));
-        }
+    let mut r = probe(engine).await;
+    // 認めた指紋と違うとき、踏み台の次に接続先も初めてのときは、ここでもう一度確認する
+    if let Some(key) = r.ssh.as_ref().and_then(|x| match x {
+        SshReport::Failed(f) => f.host_key.as_ref(),
+        SshReport::Connected { .. } => None,
+    }) {
+        let msg = "初めて接続するホストです。鍵の指紋を確認してください";
+        return Ok((StatusCode::CONFLICT, Json(json!({ "ok": false, "error": msg, "host_key": key }))).into_response());
     }
     let mut result = diagnose(&r, &host, engine);
     if entry.engine == EngineChoice::Auto && result.is_err() && reached(&r) {
-        let p = probe(SshMode::Probe, Engine::Podman).await;
+        let p = probe(Engine::Podman).await;
         let podman = diagnose(&p, &host, Engine::Podman);
         let (no_docker, no_podman) = (r.exit_code == Some(NO_COMMAND), p.exit_code == Some(NO_COMMAND));
         // docker コマンドはあるが使えないときは、podman も使えなければ docker の理由を伝える
@@ -311,8 +266,12 @@ pub async fn connect(State(state): St, Authed(s): Authed, Json(b): Json<ConnectB
     if let Err(msg) = result {
         return refuse(StatusCode::BAD_GATEWAY, msg);
     }
-    let info = RemoteInfo { name: entry.name, label: label.clone(), open_host: open_host(&r.stderr, &host), engine };
-    Ok(switch(&state, &s, "remote connect", &label, Some((info, Arc::new(Remote::new(host, secret, SshMode::Run, engine))))))
+    let open_host = match r.ssh {
+        Some(SshReport::Connected { host }) => host,
+        _ => host.host.clone(),
+    };
+    let info = RemoteInfo { name: entry.name, label: label.clone(), open_host, engine };
+    Ok(switch(&state, &s, "remote connect", &label, Some((info, Arc::new(Remote::new(host, secret, engine))))))
 }
 
 pub async fn disconnect(State(state): St, Authed(s): Authed) -> R {
@@ -325,20 +284,4 @@ fn switch(state: &Arc<AppState>, old: &Session, action: &str, target: &str, remo
     crate::metrics::ensure_collector(state, &s);
     audit(state, &s, action, target, "success");
     session_response(state, &s)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn ssh_log_is_read() {
-        let log = "OpenSSH_9.6p1, OpenSSL 3\r\ndebug1: Connecting to srv.example [192.0.2.1] port 22.\r\ndebug1: Server host key: ssh-ed25519 SHA256:abc\r\nNo ED25519 host key is known for srv and you have requested strict checking.\r\n";
-        assert_eq!(host_key(log), Some(HostKey { kind: "ssh-ed25519".into(), fingerprint: "SHA256:abc".into() }));
-        assert!(is_unknown_host(log));
-        let h = SshHost { host: "alias".into(), ..Default::default() };
-        assert_eq!(open_host(log, &h), "srv.example");
-        assert_eq!(open_host(&format!("debug1: Executing proxy command: exec ssh -W\n{log}"), &h), "alias");
-        assert_eq!(detail(log), "No ED25519 host key is known for srv and you have requested strict checking.");
-    }
 }

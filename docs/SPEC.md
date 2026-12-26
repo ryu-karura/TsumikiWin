@@ -98,7 +98,7 @@ SSH でログインした先の `docker` と `podman` も、同じ画面で操�
 | `wslc-model` | wslc の JSON 出力（JSON Lines / inspect 配列）の型とパーサ。コンテナ名と公開ポートの解釈もここで行う |
 | `tsumikiwin-shared` | Web UI と画面アプリで共有する型・計算・文言（接続図の配置、テンプレート、スケジュールと結果の表示、ポートの URL など） |
 | `wslc-commands` | 画面操作 → wslc 引数と、SSH 接続先の `docker`・`podman` への変換（シェル文字列を作らない引数ビルダー、引数インジェクション検証、ログ用の伏せ字表示） |
-| `wslc-runner` | wslc と `ssh.exe` の子プロセス実行。終了コード判定、一部失敗の突合、タイムアウト、ストリーム、対話端末（ConPTY）、wslc コマンドログ。Windows は `CreateProcessAsUserW` + Job Object |
+| `wslc-runner` | wslc の子プロセス実行と、SSH の通信（`russh`。補助プロセス `ssh-client` の中で行う）。終了コード判定、一部失敗の突合、タイムアウト、ストリーム、対話端末（ConPTY）、wslc コマンドログ。Windows は `CreateProcessAsUserW` + Job Object |
 | `winauth` | `LogonUserW` 認証、許可グループ、UAC トークン選択、プロファイルのロード |
 | `tsumikiwin-api` | axum の REST / WebSocket。CSRF、Host/Origin 検査、ロックアウト、監査、ジョブ、自動起動、スケジュール、リソース収集 |
 | `tsumikiwin-svc` | サーバー本体（SCM、TLS = rustls + ring、設定、保存先、ログ、Web UI 埋め込み、イベントログ、`install` / `uninstall`、単体モード）。画面アプリからも lib として使う |
@@ -116,7 +116,7 @@ UI とバックエンドは HTTP(S) と WebSocket で分ける。サービス連
 - `wslc` は **ログインしている本人のトークン** でだけ実行する。別のアカウント・SYSTEM・NetworkService・ネットワークユーザーのトークンで `wslc` を実行しない（禁止）。
 - サービス本体（`TsumikiWinSvc`、LocalSystem）は接続の受付と認証だけを行い、`wslc` は実行しない。
 - 管理者モードは **同じユーザーの昇格トークン** に限って許す（別ユーザーの権限は使わない）。wslc の別セッション（`wslc-cli-admin-<user>`）で実行し、画面に表示する。
-- SSH 接続先を操作するときの `ssh.exe` も、同じ本人のトークンで実行する。接続先では、SSH でログインしたユーザーの権限で `docker` か `podman` が動く（`REMOTE.md` 6 章）。
+- SSH 接続先を操作するときの SSH の補助プロセス（自分の EXE）も、同じ本人のトークンで実行する。接続先では、SSH でログインしたユーザーの権限で `docker` か `podman` が動く（`REMOTE.md` 6 章）。
 - LocalSystem・NetworkService はパスワードでログインできないため、ログインの対象にならない。
 
 ### 5.2 認証の方式
@@ -196,6 +196,7 @@ GitHub Releases の `TsumikiWin-v<版>-windows-x64.zip`（`tsumikiwin.exe` と `
 | `tsumikiwin-svc.exe update-fetch <版>` | 内部用。管理者。画面アプリが UAC で呼び、ダウンロードから入れ替えまで行う（8 章） |
 | `tsumikiwin-svc.exe standalone` | 単体サーバを前面で起動し URL を表示（開発・診断・E2E） |
 | `tsumikiwin.exe pty-host …` / `tsumikiwin-svc.exe pty-host …` | 内部用。ターミナルの補助プロセスとして自分自身を起動するときに使う |
+| `tsumikiwin.exe ssh-client` / `tsumikiwin-svc.exe ssh-client` | 内部用。SSH の通信をする補助プロセスとして自分自身を起動するときに使う（`docs/REMOTE.md`） |
 | `tsumikiwin-svc.exe --console` | サービス本体を前面で起動（開発・診断）。`--no-auth` を付けると認証なし（5.2 節） |
 
 ## 8. 更新

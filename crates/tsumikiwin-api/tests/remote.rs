@@ -1,5 +1,8 @@
-//! SSH 接続先の登録・接続・操作・切断（偽の ssh・docker・podman）。
+//! SSH 接続先の登録・接続・操作・切断（偽の SSH サーバー・docker・podman）。
 #![cfg(unix)]
+
+#[path = "../../wslc-runner/tests/sshd/mod.rs"]
+mod sshd;
 
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
@@ -13,7 +16,9 @@ use wslc_runner::{Runner, StdSpawner};
 
 fn app(ssh_enabled: bool) -> axum::Router {
     let fake = env!("CARGO_BIN_EXE_fake-wslc");
-    let runner = Runner::new(StdSpawner, fake, 4).with_pty_host(fake).with_ssh(env!("CARGO_BIN_EXE_fake-ssh"));
+    // 補助プロセスが読む `.ssh` を、偽のサーバーのものにする
+    std::env::set_var("HOME", sshd::start(fake));
+    let runner = Runner::new(StdSpawner, fake, 4).with_pty_host(fake);
     let cfg = ApiConfig { secure_cookie: false, ssh_enabled, ..Default::default() };
     let store = Arc::new(Store::memory().unwrap());
     router(AppState::new(cfg, Arc::new(DevAuthenticator), Arc::new(runner), store, Arc::new(TracingAudit), None))
@@ -103,7 +108,7 @@ async fn screens_show_the_remote_docker_until_disconnected() {
     let before = c.clone();
     let (status, v) = c.connect("開発", json!({})).await;
     assert_eq!(status, StatusCode::OK, "{v}");
-    assert_eq!(v["user"]["remote"], json!({ "name": "開発", "label": "me@srv", "open_host": "srv.example", "engine": "docker" }));
+    assert_eq!(v["user"]["remote"], json!({ "name": "開発", "label": "me@srv", "open_host": "127.0.0.1", "engine": "docker" }));
     // 切り替え前の画面からは操作できない
     assert_eq!(before.call("GET", "/containers", Value::Null).await.0, StatusCode::UNAUTHORIZED);
 
@@ -139,7 +144,7 @@ async fn podman_is_used_when_chosen_or_when_docker_is_missing() {
         ("both", "podman", "podman"),
     ] {
         let name = format!("{host}-{engine}");
-        let r = c.call("PUT", "/remotes", json!({ "name": name, "host": host, "engine": engine })).await;
+        let r = c.call("PUT", "/remotes", json!({ "name": name, "host": host, "user": "me", "engine": engine })).await;
         assert_eq!(r.0, StatusCode::OK, "{:?}", r.1);
         let (status, v) = c.connect(&name, json!({})).await;
         if want.contains(' ') {
@@ -162,17 +167,16 @@ async fn podman_is_used_when_chosen_or_when_docker_is_missing() {
 
 #[tokio::test]
 async fn unknown_host_needs_the_confirmed_fingerprint() {
-    let host = format!("new{}", std::process::id());
-    let known = std::env::temp_dir().join(format!("tsw-fake-ssh-{host}"));
-    let _ = std::fs::remove_file(&known);
+    let known = || std::fs::read_to_string(sshd::start(env!("CARGO_BIN_EXE_fake-wslc")).join(".ssh/known_hosts")).unwrap();
+    let before = known();
     let mut c = Client::login(app(true)).await;
-    c.add("新", &host, "password").await;
+    c.add("新", "new", "password").await;
     let (status, v) = c.connect("新", json!({ "secret": "right" })).await;
-    assert_eq!((status, &v["host_key"]["fingerprint"]), (StatusCode::CONFLICT, &json!("SHA256:fakefingerprint")));
+    let fingerprint = v["host_key"]["fingerprint"].as_str().unwrap().to_string();
+    assert!(status == StatusCode::CONFLICT && fingerprint.starts_with("SHA256:"), "{v}");
     assert_eq!(c.connect("新", json!({ "secret": "right", "fingerprint": "SHA256:other" })).await.0, StatusCode::CONFLICT);
-    assert!(!known.exists());
-    let (status, v) = c.connect("新", json!({ "secret": "right", "fingerprint": "SHA256:fakefingerprint" })).await;
-    let _ = std::fs::remove_file(&known);
+    assert_eq!(known(), before);
+    let (status, v) = c.connect("新", json!({ "secret": "right", "fingerprint": fingerprint })).await;
     assert_eq!(status, StatusCode::OK, "{v}");
 }
 
@@ -194,7 +198,7 @@ async fn failures_are_explained_and_keep_this_pc() {
         let error = v["error"].as_str().unwrap_or_default();
         assert!(!status.is_success() && error.contains(want), "{name}: {status} {error}");
         assert!(secret.is_empty() || !error.contains(secret), "{error}");
-        assert!(!error.contains("debug1"), "{error}");
+        assert!(!error.contains("host_key"), "{error}");
         // 401 を返すと、画面がログアウトしたとみなす
         assert_ne!(status, StatusCode::UNAUTHORIZED);
     }

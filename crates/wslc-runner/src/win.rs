@@ -288,8 +288,8 @@ mod tests {
             text(&[("K".into(), SecretText::new("値 1".into())), ("L".into(), SecretText::new("2".into()))]),
             "A=1\0K=値 1\0L=2\0\0"
         );
-        let has = |e: &str| overridden(&e.encode_utf16().collect::<Vec<_>>(), &[("SSH_ASKPASS".into(), SecretText::new("x".into()))]);
-        assert!(has("ssh_askpass=old") && !has("PATH=SSH_ASKPASS") && !has("=C:=C:\\"));
+        let has = |e: &str| overridden(&e.encode_utf16().collect::<Vec<_>>(), &[("TSW_SECRET".into(), SecretText::new("x".into()))]);
+        assert!(has("tsw_secret=old") && !has("PATH=TSW_SECRET") && !has("=C:=C:\\"));
     }
 
     #[test]

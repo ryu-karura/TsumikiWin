@@ -16,14 +16,31 @@ SSH でログインした先で `docker` か `podman` を実行できれば、�
 ## 2. 方式
 
 ```text
-画面 ─ TsumikiWin のサーバー ─ ssh.exe（ログイン中の本人のトークン） ─ SSH ─ 接続先の sshd ─ docker / podman
+画面 ─ TsumikiWin のサーバー ─ SSH の補助プロセス（ログイン中の本人のトークン） ─ SSH ─ 接続先の sshd ─ docker / podman
 ```
 
-- Windows に付属の OpenSSH クライアント（`%SystemRoot%\System32\OpenSSH\ssh.exe`）を、`wslc` と同じ仕組み（`Spawner`）で起動する。独自の SSH の実装は持たない
-- 本人の `%USERPROFILE%\.ssh` の `config`・鍵・`known_hosts` と、`ssh-agent` をそのまま使う
-- 1 回の操作で SSH 接続を 1 本張り、終わったら閉じる（Windows の OpenSSH は接続の共有 `ControlMaster` に対応しない）
+- SSH の通信は、Rust のライブラリ `russh`（暗号は `ring`）で行う。`ssh.exe` などの外部のコマンドは使わない
+- 通信は、サーバー自身ではなく **SSH の補助プロセス** で行う。TsumikiWin の EXE 自身を、内部用の引数 `ssh-client` を付けて `wslc` と同じ仕組み（`Spawner`）で起動したもの。サービス（LocalSystem）の中で接続すると、本人が読めない秘密鍵や SYSTEM の `ssh-agent` を使えてしまうため
+- 補助プロセスへの依頼（接続先、秘密、実行する 1 行）は標準入力の最初の 1 行（JSON）で渡す。続きは接続先のコマンドの標準入力にする。対話端末では、入力と大きさの変更の枠にする
+- 補助プロセスは、接続の結果（成功、または失敗の種類・説明・ホスト鍵）を標準エラーの最初の 1 行（JSON）で返す。接続先の出力より必ず前に書くため、接続先の出力とは混ざらない
+- 1 回の操作で SSH 接続を 1 本張り、終わったら閉じる
 - 画面の操作を `wslc` の引数にする処理は共通。`WslcCommand::to_engine` で `docker` か `podman` の引数に直してから、SSH で送る。変換表は `COMMANDS.md` 3 章
 - SSH は、接続先に 1 本の文字列しか渡せず、接続先のログインシェルがそれを解釈する。文字列にするのは `wslc-commands` の `ssh.rs` だけで行い、すべての引数を引用する（`'` と `\` は引用の外で `\'` と `\\` にする。`fish` でも同じ意味になる）
+
+### 2.1 本人の `.ssh` の使い方
+
+ログイン中の本人の `%USERPROFILE%\.ssh` を、OpenSSH と同じ形式で読む。
+
+| もの | 使い方 |
+|---|---|
+| `config` | `Host`（`*`・`?`・`!`）、`Match all`、`Include`、`HostName`、`User`、`Port`、`IdentityFile`、`IdentitiesOnly`、`IdentityAgent`、`UserKnownHostsFile`、`ProxyJump`。先に書いたものを優先する。続けて `%ProgramData%\ssh\ssh_config` も読む |
+| `config` で使えないもの | `ProxyCommand` は、設定されていれば接続を断り、`ProxyJump` への書き換えを案内する。`all` 以外の `Match` の節は使わない。ほかの項目（転送、`HostKeyAlias`、`CertificateFile` など）は無視する |
+| `known_hosts` | `known_hosts`・`known_hosts2` と `%ProgramData%\ssh\ssh_known_hosts`。ハッシュ化した名前、ワイルドカード、`@revoked` を解釈する。`@cert-authority`（証明書）は使わない |
+| 秘密鍵 | OpenSSH・PEM・PuTTY（`.ppk`）の形式の Ed25519・ECDSA・RSA。指定が無ければ `id_ed25519`・`id_ecdsa`・`id_rsa`。FIDO（`sk-`）と DSA のファイルは使えない |
+| `ssh-agent` | Windows の OpenSSH の `ssh-agent`（`\\.\pipe\openssh-ssh-agent`）。`IdentityAgent` か `SSH_AUTH_SOCK` があれば、そちらを使う。Pageant には対応しない |
+
+- 秘密鍵を指定したとき（`IdentitiesOnly` も同じ）は、`ssh-agent` の鍵のうち、そのファイルと同じ鍵だけを使う
+- SHA-1 の署名（`ssh-rsa`）と、SHA-1 の鍵交換・CBC の暗号だけに対応する古い SSH サーバーには接続できない
 
 ## 3. 接続先の登録
 
@@ -46,7 +63,7 @@ SSH でログインした先で `docker` か `podman` を実行できれば、�
 | パスワード（`password`） | 接続先のアカウント | パスワード |
 
 - 登録は 50 件まで。パスワードとパスフレーズは **保存しない**。接続のたびに入力する
-- パスワードとパスフレーズを使う接続では、踏み台（`ProxyJump`・`ProxyCommand`）を使わない。入力した値が踏み台に渡るのを防ぐため。踏み台は「鍵」で使える
+- パスワードとパスフレーズを使う接続では、踏み台（`ProxyJump`・`ProxyCommand`）の設定を使わず、直接接続する。入力した値が踏み台に渡るのを防ぐため。踏み台は「鍵」で使える（踏み台の認証も `config` の鍵・既定の鍵・`ssh-agent`）
 
 ## 4. 接続と切断
 
@@ -54,8 +71,9 @@ SSH でログインした先で `docker` か `podman` を実行できれば、�
 2. 「接続先」画面で接続先を選ぶ
 3. 初めてのホストなら、ホスト鍵の種類と指紋（SHA256）を表示して確認する。認めたら `known_hosts` に加える
    - 確認するまで認証を行わない（パスワードを送らない）
-   - 加えるときも、認証をしない接続（`PreferredAuthentications=none`）で行い、表示した指紋と違えば中止する
-   - 登録済みの鍵と違うときは、認める選択肢を出さずに断る
+   - 認めた後の接続で、鍵の指紋が表示したものと同じときだけ `known_hosts` に加え、そのまま認証に進む。違えば、加えずに確認からやり直す
+   - 踏み台も同じように確認する。踏み台と接続先の両方が初めてなら、1 つずつ確認する
+   - 登録済みの鍵と違うとき（種類が違うときを含む）と、`@revoked` の鍵は、認める選択肢を出さずに断る。登録済みの種類の鍵を優先して求めるため、サーバーが鍵の種類を足しただけでは断らない
 4. 使うコマンドを確かめる
    - docker：`docker version` に Docker Engine（`Server`）の応答があること
    - podman：`podman system info` が成功し、4.0 以降であること
@@ -97,16 +115,16 @@ SSH でログインした先で `docker` か `podman` を実行できれば、�
   - 接続先のユーザーがログアウトすると、root 以外のコンテナは止まることがある。接続の画面で `loginctl enable-linger` を案内する
 - 操作の対象を取り違えないように、接続先を操作している間は、トップバーとサイドバーに `SSH: <ユーザー>@<ホスト>` を常に出す。使っているコマンド（docker か podman）は、状態ランプと「接続先」画面に出す
 - 接続先と使うコマンドの組ごとに分けるデータ：ジョブ、コンソール、実行設定の履歴、エクスポートの履歴、接続図に登録した通信、リソース使用量。共通のデータ：テンプレート、開かないポートなどの設定
-- ログとイベントは、端末を割り当てて（`ssh -tt`）実行する。画面を閉じると、接続先の `docker`・`podman` も終わる
+- ログとイベントは、接続先に端末（PTY）を割り当てて実行する。画面を閉じると、接続先の `docker`・`podman` も終わる
 - ジョブを取り消すと SSH を切断する。接続先のコマンドは、次に出力するときに終わる。`container exec` で始めたコンテナの中の処理は残ることがある
 
 ## 6. セキュリティ
 
-- `ssh.exe` は、ログイン中の本人のトークンで起動する。サービス（LocalSystem）のままでは起動しない（`SPEC.md` 5.1 節と同じ）
-- パスワードとパスフレーズは、`ssh.exe` の環境変数と、OpenSSH の askpass（`SSH_ASKPASS`。TsumikiWin の EXE 自身）で渡す。引数・ログ・データベース・画面の記録には残さない。サーバーのメモリに、接続している間だけ置く
+- SSH の補助プロセスは、ログイン中の本人のトークンで起動する。サービス（LocalSystem）のままでは起動しない（`SPEC.md` 5.1 節と同じ）
+- パスワードとパスフレーズは、補助プロセスの標準入力で渡す。引数・環境変数・ログ・データベース・画面の記録には残さない。サーバーのメモリに、接続している間だけ置く
 - 接続先に渡す秘密（レジストリのパスワード、シークレットの値）は、SSH の標準入力で渡す。接続先のプロセス一覧に出ない
-- エージェントの転送・X11 の転送・ポートの転送・ローカルコマンドは、`~/.ssh/config` に書いてあっても使わない
-- ホスト鍵は必ず検査する（`StrictHostKeyChecking=yes`）
+- エージェントの転送・X11 の転送・ポートの転送・ローカルコマンドは、`~/.ssh/config` に書いてあっても使わない。接続先からのチャネルの要求も断る
+- ホスト鍵は必ず検査する。`~/.ssh/config` の `StrictHostKeyChecking` では緩められない
 - `docker` を実行できるユーザーは、接続先の管理者と同じ力を持つ。接続の画面にその旨を出す。podman は、ログインしたユーザーの権限で動く
 - 接続・切断・登録・削除は監査（event_id 1100）に残す
 - `config.toml` の `[ssh] enabled = false` で、この機能を止められる
@@ -118,7 +136,7 @@ SSH でログインした先で `docker` か `podman` を実行できれば、�
 | `GET /api/remotes` | 登録した接続先、現在の接続先、使えるか |
 | `PUT /api/remotes` | 登録・変更（`replace` に元の名前を入れると変更） |
 | `DELETE /api/remotes` | 登録の削除（`name`） |
-| `POST /api/remotes/connect` | 接続（`name`、`secret`、`fingerprint`）。初めてのホストは 409 と `host_key`（種類と指紋）を返す。成功すると新しい Cookie と `csrf_token`、`user` を返す |
+| `POST /api/remotes/connect` | 接続（`name`、`secret`、`fingerprint`）。初めてのホストは 409 と `host_key`（鍵の持ち主のホスト・種類・指紋）を返す。成功すると新しい Cookie と `csrf_token`、`user` を返す |
 | `POST /api/remotes/disconnect` | この PC に戻る。応答は接続と同じ |
 
 `user`（`/api/auth/me` も同じ）の `remote` は、この PC なら `null`、接続先なら `{ name, label, open_host, engine }`（`engine` は `docker` か `podman`）。

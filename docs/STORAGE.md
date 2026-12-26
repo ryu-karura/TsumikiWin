@@ -51,7 +51,7 @@ UAC で昇格して更新するときだけ、`data\update\` の代わりに `%P
 
 `uninstall` は `%ProgramFiles%\TsumikiWin` を消さない（設定・データ・ログが残る）。
 
-初めての SSH 接続先のホスト鍵は、確認のうえ `ssh.exe` が本人の `%USERPROFILE%\.ssh\known_hosts` に加える（保存先のルートの外）。
+初めての SSH 接続先のホスト鍵は、確認のうえ SSH の補助プロセスが本人の `%USERPROFILE%\.ssh\known_hosts` に加える（保存先のルートの外）。
 
 画面アプリは、Windows の通知の送り主として表示する名前を、現在のユーザーのレジストリ `HKCU\Software\Classes\AppUserModelId\TsumikiWin` に書く。
 
@@ -91,7 +91,7 @@ TsumikiWin が実行した `wslc` のコマンドを、1 回の実行につき 1
 - `--env` / `-e` / `--build-arg` の値（`KEY=***` に伏せる）
 - ビルドのシークレットの値（子プロセスの環境変数で渡すため、引数には ID と変数名・ファイルのパスだけが現れる）
 - 共通のシークレットの値（標準入力で渡すため、引数にはボリューム名だけが現れる）。値は TsumikiWin のフォルダには保存せず、`wslc` のボリューム `tsw-secret-<名前>` に平文で置く
-- SSH のパスワードとパスフレーズ（`ssh.exe` の環境変数で渡すため、引数に現れない）
+- SSH のパスワードとパスフレーズ（標準入力で渡すため、引数に現れない）
 - パスワード（`registry login` は標準入力で渡すため、引数に現れない）
 
 レベル設定に関係なく、常に `info` 以上を記録する。
@@ -130,7 +130,6 @@ allow_admin_mode = true
 
 [ssh]                          # SSH 接続先の docker・podman の操作
 enabled = true                 # false で、「接続先」画面から接続できなくする
-path = 'C:\Windows\System32\OpenSSH\ssh.exe'   # 既定は %SystemRoot%\System32\OpenSSH\ssh.exe
 
 [log]
 level = "info"

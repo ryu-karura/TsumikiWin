@@ -64,12 +64,11 @@ ConPTY の動作（入力、大きさの変更、終了コード）は、GitHub 
 
 ### SSH 接続先
 
-Linux の OpenSSH と、Docker Engine 29・Podman 4.9 と 5.7 で、2 つの画面からの接続と操作を確かめている。Windows の `ssh.exe` では確かめていない。
+Linux の OpenSSH と、Docker Engine 29・Podman 4.9 と 5.7 で、2 つの画面からの接続と操作を確かめている。Windows では、ビルドの型だけを確かめている。
 
-- Windows 付属の OpenSSH での askpass（パスワード・パスフレーズ）。古い版（8.x）が `SSH_ASKPASS_REQUIRE` に対応しているか
-- `ssh.exe` での、初めてのホストの確認と `known_hosts` への登録、`ssh-agent`、`~/.ssh/config` の踏み台
-- ConPTY の中の `ssh.exe -tt`（ログの追従とターミナル。大きさの変更、閉じたときに接続先の `docker` が終わること）
-- サービスからの起動：ユーザーのトークンでの `ssh.exe` と、そのユーザーの `.ssh` の読み込み
+- Windows での接続と操作。とくに `ssh-agent`（名前付きパイプ）、`%USERPROFILE%\.ssh` の `config`・`known_hosts` の読み書き、ログの追従とターミナル
+- サービスからの起動：ユーザーのトークンで起動した補助プロセス（`ssh-client`）と、そのユーザーの `.ssh` の読み込み
+- PuTTY 形式の秘密鍵、古い SSH サーバー、OpenSSH 以外の SSH サーバー（Dropbear など）
 - 接続先が macOS のとき、ログインシェルが `fish`・`zsh` のとき、Docker Engine の古い版（20.10）、Podman の 4.0〜4.8
 - Podman の `podman-restart` による自動起動、`loginctl enable-linger` の有無での動作、GPU（CDI）、root でのログイン
 

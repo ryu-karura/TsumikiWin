@@ -1,10 +1,9 @@
-//! SSH 接続先で `docker`・`podman` を実行するための `ssh` の引数。仕様は `docs/REMOTE.md`。
+//! SSH の接続先と、そこで実行する `docker`・`podman` の 1 行。仕様は `docs/REMOTE.md`。
 //!
 //! SSH が接続先に渡せるのは 1 本の文字列だけで、接続先のログインシェルが解釈する。文字列にするのはこのファイルだけで行い、
 //! すべての引数を [`quote`] で引用する。
 
-use crate::{check_file_path, CommandError, CommandKind, Engine, SecretText, WslcCommand};
-use std::ffi::OsString;
+use crate::{check_file_path, CommandError, CommandKind, Engine, WslcCommand};
 use zeroize::Zeroizing;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -17,7 +16,7 @@ pub enum SshAuth {
     Password,
 }
 
-/// SSH の接続先。空の項目は `~/.ssh/config` と `ssh` の既定に任せる。
+/// SSH の接続先。空の項目は `~/.ssh/config` と既定の値で決める。
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct SshHost {
@@ -29,15 +28,13 @@ pub struct SshHost {
     pub auth: SshAuth,
 }
 
-/// 接続の目的。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum SshMode {
-    #[default]
-    Run,
-    /// 接続の確認。ホスト鍵の指紋を標準エラーに出す
-    Probe,
-    /// 初めてのホストの鍵を `known_hosts` に加える。認証はしない
-    AcceptKey,
+/// 接続先で実行するもの。
+pub struct SshExec {
+    /// 接続先のログインシェルに渡す 1 行
+    pub line: String,
+    pub stdin: Stdin,
+    /// 端末を割り当てる（ログ・イベントと対話端末）。切断すると、接続先のコマンドに SIGHUP が届いて終わる
+    pub tty: bool,
 }
 
 /// 標準入力に渡すもの（秘密を含み得る）。
@@ -56,7 +53,7 @@ impl SshHost {
             return Err(CommandError::Empty { field: "ホスト" });
         }
         check_word("ホスト", &self.host)?;
-        // `ssh` はホストの欄の `user@host` も受け付けるが、ユーザーの欄と食い違うと表示と実際がずれる
+        // ユーザーは別の欄に入れる
         if self.host.contains(['@', '\\']) {
             return Err(CommandError::Invalid {
                 field: "ホスト（ユーザーは別の欄に入れてください）", value: self.host.clone()
@@ -69,10 +66,6 @@ impl SshHost {
         if self.key_path.is_empty() {
             return Ok(());
         }
-        // `-i` の値の `%` は `ssh` が置き換える
-        if self.key_path.contains(['%', '"']) {
-            return Err(CommandError::Invalid { field: "秘密鍵", value: self.key_path.clone() });
-        }
         check_file_path("秘密鍵", &self.key_path)
     }
 
@@ -83,61 +76,11 @@ impl SshHost {
         format!("{user}{}{port}", self.host)
     }
 
-    /// `docker`・`podman` のコマンド（[`WslcCommand::to_engine`]）を、接続先で実行する `ssh` の引数と標準入力にする。
-    pub fn command(&self, cmd: &WslcCommand, mode: SshMode) -> Result<(Vec<OsString>, Stdin), CommandError> {
+    /// `docker`・`podman` のコマンド（[`WslcCommand::to_engine`]）を、接続先で実行する形にする。
+    pub fn exec(&self, cmd: &WslcCommand) -> Result<SshExec, CommandError> {
         self.check()?;
         let (line, stdin) = remote_line(cmd)?;
-        // ログ・イベントと対話端末は端末を割り当てる。切断すると接続先のコマンドに SIGHUP が届いて終わる
-        let tty = mode == SshMode::Run && matches!(cmd.kind, CommandKind::Stream | CommandKind::Interactive);
-        let mut a: Vec<OsString> = [if tty { "-tt" } else { "-T" }, "-a", "-x"].map(OsString::from).into();
-        let mut opt = |v: &str| a.extend(["-o".into(), OsString::from(v)]);
-        for o in [
-            "ConnectTimeout=10",
-            "ServerAliveInterval=15",
-            "ServerAliveCountMax=3",
-            // `~/.ssh/config` に書いてあっても使わない（操作のたびに動き、ポートの転送は 2 本目から失敗する）
-            "ClearAllForwardings=yes",
-            "PermitLocalCommand=no",
-            "RemoteCommand=none",
-        ] {
-            opt(o);
-        }
-        opt(if mode == SshMode::AcceptKey { "StrictHostKeyChecking=accept-new" } else { "StrictHostKeyChecking=yes" });
-        if mode == SshMode::AcceptKey {
-            opt("PreferredAuthentications=none");
-            opt("BatchMode=yes");
-        } else {
-            match self.auth {
-                SshAuth::Key => opt("BatchMode=yes"),
-                SshAuth::Passphrase => opt("PreferredAuthentications=publickey"),
-                SshAuth::Password => {
-                    opt("PreferredAuthentications=password,keyboard-interactive");
-                    opt("PubkeyAuthentication=no");
-                }
-            }
-        }
-        if self.auth != SshAuth::Key {
-            opt("NumberOfPasswordPrompts=1");
-            // 入力した値を踏み台に渡さない
-            opt("ProxyJump=none");
-            opt("ProxyCommand=none");
-        }
-        if !self.key_path.is_empty() && self.auth != SshAuth::Password {
-            opt("IdentitiesOnly=yes");
-            a.extend(["-i".into(), OsString::from(&self.key_path)]);
-        }
-        match mode {
-            SshMode::Run => a.extend(["-o".into(), "LogLevel=ERROR".into()]),
-            SshMode::Probe | SshMode::AcceptKey => a.push("-v".into()),
-        }
-        if !self.user.is_empty() {
-            a.extend(["-l".into(), OsString::from(&self.user)]);
-        }
-        if let Some(p) = self.port {
-            a.extend(["-p".into(), p.to_string().into()]);
-        }
-        a.extend(["--".into(), OsString::from(&self.host), line.into()]);
-        Ok((a, stdin))
+        Ok(SshExec { line, stdin, tty: matches!(cmd.kind, CommandKind::Stream | CommandKind::Interactive) })
     }
 }
 
@@ -188,18 +131,6 @@ fn remote_line(cmd: &WslcCommand) -> Result<(String, Stdin), CommandError> {
     Ok((format!("/bin/sh -c {} {name}{args}", quote(&script)), Some(text)))
 }
 
-/// パスワード・パスフレーズを渡す環境変数。askpass として起動された自分の EXE が読む。
-pub const ASKPASS_ENV: &str = "TSW_SSH_ANSWER";
-
-/// `ssh` に askpass を使わせる環境変数。`helper` は、[`ASKPASS_ENV`] の値を標準出力に出すプログラム。
-pub fn askpass_env(secret: &SecretText, helper: &str) -> Vec<(String, SecretText)> {
-    [("SSH_ASKPASS", helper), ("SSH_ASKPASS_REQUIRE", "force"), ("DISPLAY", "tsumikiwin")]
-        .map(|(k, v)| (k.to_string(), SecretText::new(v.to_string())))
-        .into_iter()
-        .chain([(ASKPASS_ENV.to_string(), secret.clone())])
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -208,18 +139,14 @@ mod tests {
     fn host() -> SshHost {
         SshHost { host: "srv".into(), user: "me".into(), port: Some(2222), ..Default::default() }
     }
-    fn args(h: &SshHost, cmd: &WslcCommand, mode: SshMode) -> Vec<String> {
-        h.command(&cmd.to_engine(Engine::Docker).unwrap(), mode).unwrap().0.into_iter().map(|a| a.into_string().unwrap()).collect()
-    }
 
     #[test]
-    fn destination_is_after_the_options() {
-        let a = args(&host(), &c::container_list(true), SshMode::Run);
-        assert_eq!(&a[a.len() - 7..a.len() - 1], ["-l", "me", "-p", "2222", "--", "srv"]);
-        assert_eq!(a.last().unwrap(), "docker 'container' 'list' '--format' '{{json .}}' '--no-trunc' '--all'");
-        assert!(a.contains(&"StrictHostKeyChecking=yes".to_string()) && a.contains(&"BatchMode=yes".to_string()));
-        assert_eq!(a[0], "-T");
-        assert_eq!(args(&host(), &c::container_logs("web", true, 5, true).unwrap(), SshMode::Run)[0], "-tt");
+    fn arguments_are_quoted_into_one_line() {
+        let run = |cmd: WslcCommand| host().exec(&cmd.to_engine(Engine::Docker).unwrap()).unwrap();
+        let e = run(c::container_list(true));
+        assert_eq!((e.line.as_str(), e.tty), ("docker 'container' 'list' '--format' '{{json .}}' '--no-trunc' '--all'", false));
+        assert!(run(c::container_logs("web", true, 5, true).unwrap()).tty);
+        assert!(host().exec(&c::version()).is_err());
     }
 
     #[test]
@@ -236,26 +163,15 @@ mod tests {
         bad(|h| h.user = "-l".into());
         bad(|h| h.user = "a;b".into());
         bad(|h| h.key_path = "id_rsa".into());
-        bad(|h| h.key_path = r"C:\%h\id".into());
         assert!(SshHost { key_path: r"C:\Users\me\.ssh\id_ed25519".into(), ..host() }.check().is_ok());
         assert_eq!(host().label(), "me@srv:2222");
-    }
-
-    #[test]
-    fn password_is_not_sent_before_the_key_is_accepted_nor_to_a_jump_host() {
-        let h = SshHost { auth: SshAuth::Password, ..host() };
-        let a = args(&h, &c::version(), SshMode::AcceptKey);
-        assert!(a.contains(&"PreferredAuthentications=none".to_string()) && !a.iter().any(|x| x.contains("password")));
-        let a = args(&h, &c::version(), SshMode::Probe);
-        assert!(a.contains(&"StrictHostKeyChecking=yes".to_string()) && a.contains(&"ProxyJump=none".to_string()));
     }
 
     #[test]
     fn secret_values_go_to_stdin_only() {
         let spec: c::BuildSpec =
             serde_json::from_str(r#"{"context":"/src","secrets":[{"id":"a","type":"value","value":"hi'mi\\tsu"}]}"#).unwrap();
-        let (a, stdin) = host().command(&c::image_build(&spec).unwrap().to_engine(Engine::Podman).unwrap(), SshMode::Run).unwrap();
-        let line = a.last().unwrap().to_str().unwrap();
+        let SshExec { line, stdin, .. } = host().exec(&c::image_build(&spec).unwrap().to_engine(Engine::Podman).unwrap()).unwrap();
         assert!(line.contains("exec podman ") && !line.contains("BUILDKIT") && !line.contains("tsu'"), "{line}");
         assert_eq!(std::str::from_utf8(&stdin.unwrap()).unwrap(), "export TSW_SECRET_0='hi'\\''mi'\\\\'tsu'\n");
     }

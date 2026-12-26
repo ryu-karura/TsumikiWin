@@ -12,6 +12,7 @@ mod outcome;
 mod pty;
 mod remote;
 mod spawn;
+mod ssh;
 #[cfg(windows)]
 pub mod win;
 
@@ -21,6 +22,7 @@ pub use outcome::{classify_error, extract_error_code, judge, CommandResult, Erro
 pub use pty::{run_host_if_requested, Terminal, TerminalEvent, TerminalInput, TerminalSize};
 pub use remote::Remote;
 pub use spawn::{ChildProc, Identity, Spawner, StdSpawner};
+pub use ssh::{HostKey, SshFailKind, SshFailure, SshReport};
 pub use wslc_commands::{CommandKind, WslcCommand};
 
 use std::io::{BufRead, BufReader, Read, Write};
@@ -76,11 +78,9 @@ impl Drop for Stream {
 pub struct Runner<S: Spawner> {
     spawner: Arc<S>,
     wslc_path: PathBuf,
-    /// SSH 接続先の操作に使う `ssh`
-    ssh_path: PathBuf,
     /// ユーザーあたり同時実行数の上限（7.3 節：4）
     max_parallel: usize,
-    /// 対話端末の補助プロセスにする EXE（`run_host_if_requested` を呼ぶもの）
+    /// 対話端末と SSH の補助プロセスにする EXE（`run_host_if_requested` を呼ぶもの）
     pty_host: Option<PathBuf>,
 }
 
@@ -89,23 +89,17 @@ impl<S: Spawner> Runner<S> {
         Self {
             spawner: Arc::new(spawner),
             wslc_path: wslc_path.into(),
-            ssh_path: "ssh".into(),
             max_parallel: max_parallel.max(1),
             pty_host: std::env::current_exe().ok(),
         }
     }
-    /// 対話端末の補助プロセスを、自分の EXE 以外にする（テスト用）。
+    /// 補助プロセスを、自分の EXE 以外にする（テスト用）。
     pub fn with_pty_host(mut self, exe: impl Into<PathBuf>) -> Self {
         self.pty_host = Some(exe.into());
         self
     }
-    /// SSH 接続先の操作に使う `ssh` を決める。
-    pub fn with_ssh(mut self, exe: impl Into<PathBuf>) -> Self {
-        self.ssh_path = exe.into();
-        self
-    }
-    fn prepare(&self, id: &Identity, cmd: &WslcCommand) -> Result<remote::Prepared, String> {
-        remote::prepare(id, &self.wslc_path, &self.ssh_path, self.pty_host.as_deref(), cmd)
+    fn prepare(&self, id: &Identity, cmd: &WslcCommand, terminal: Option<TerminalSize>) -> Result<remote::Prepared, String> {
+        remote::prepare(id, &self.wslc_path, self.pty_host.as_deref(), cmd, terminal)
     }
     pub fn wslc_path(&self) -> &std::path::Path {
         &self.wslc_path
@@ -120,7 +114,7 @@ impl<S: Spawner> Runner<S> {
 
     /// コマンドを実行して完了まで待つ。終了コードで判定（一次判定）。
     pub async fn run(&self, id: &Identity, cmd: WslcCommand, cancel: CancelToken) -> CommandResult {
-        let remote::Prepared { path, exec, log } = match self.prepare(id, &cmd) {
+        let remote::Prepared { path, exec, log } = match self.prepare(id, &cmd, None) {
             Ok(p) => p,
             Err(e) => {
                 let r = launch_failure(0, e);
@@ -143,14 +137,14 @@ impl<S: Spawner> Runner<S> {
     pub fn stream(&self, id: &Identity, cmd: WslcCommand) -> Stream {
         let (tx, rx) = tmpsc::channel(256);
         let cancel = CancelToken::new();
-        let (spawner, id, prepared, c2) = (self.spawner.clone(), id.clone(), self.prepare(id, &cmd), cancel.clone());
+        let (spawner, id, prepared, c2) = (self.spawner.clone(), id.clone(), self.prepare(id, &cmd, None), cancel.clone());
         std::thread::spawn(move || stream_blocking(&*spawner, &id, prepared, &cmd, &c2, tx));
         Stream { rx, cancel }
     }
 
     /// 対話端末を開く（`container exec --interactive --tty`）。
     pub fn terminal(&self, id: &Identity, cmd: WslcCommand, size: TerminalSize) -> Terminal {
-        pty::open(self.spawner.clone(), id.clone(), self.pty_host.clone(), self.prepare(id, &cmd), cmd, size)
+        pty::open(self.spawner.clone(), id.clone(), self.pty_host.clone(), self.prepare(id, &cmd, Some(size)), cmd, size)
     }
 }
 
@@ -162,6 +156,7 @@ fn launch_failure(code: u32, stderr: String) -> CommandResult {
         stderr,
         per_target: vec![],
         elapsed: Duration::ZERO,
+        ssh: None,
     }
 }
 
@@ -218,6 +213,7 @@ fn run_blocking<S: Spawner>(sp: &S, id: &Identity, path: &std::path::Path, cmd: 
             stderr,
             per_target: vec![],
             elapsed,
+            ssh: None,
         };
     }
     if overflow.load(Ordering::SeqCst) {
@@ -228,11 +224,12 @@ fn run_blocking<S: Spawner>(sp: &S, id: &Identity, path: &std::path::Path, cmd: 
             stderr: format!("{stderr}\n出力が上限（{} MiB）を超えたため中断しました", MAX_OUTPUT >> 20),
             per_target: vec![],
             elapsed,
+            ssh: None,
         };
     }
     let code = exit.unwrap_or(1);
     let (outcome, per_target) = judge(code, &cmd.targets, &stdout, &stderr);
-    CommandResult { outcome, exit_code: exit, stdout, stderr, per_target, elapsed }
+    CommandResult { outcome, exit_code: exit, stdout, stderr, per_target, elapsed, ssh: None }
 }
 
 /// 標準入力を渡して閉じる。
@@ -307,14 +304,19 @@ fn stream_blocking<S: Spawner>(
         let (tx, remote) = (tx.clone(), id.remote.clone());
         std::thread::spawn(move || {
             let Some(r) = src else { return };
+            let mut first = true;
             for line in BufReader::new(r).split(b'\n') {
                 let Ok(mut l) = line else { break };
                 if l.last() == Some(&b'\r') {
                     l.pop();
                 }
-                let s = String::from_utf8_lossy(l.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&l)).into_owned();
-                if let (true, Some(remote)) = (err, &remote) {
-                    remote.note(&s);
+                let mut s = String::from_utf8_lossy(l.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&l)).into_owned();
+                if let (true, true, Some(remote)) = (err, std::mem::take(&mut first), &remote) {
+                    if let Some(report) = SshReport::parse(&s) {
+                        remote.note(&report);
+                        let SshReport::Failed(f) = report else { continue };
+                        s = f.message;
+                    }
                 }
                 let ev = if err { StreamEvent::Stderr(s) } else { StreamEvent::Stdout(s) };
                 if tx.blocking_send(ev).is_err() {

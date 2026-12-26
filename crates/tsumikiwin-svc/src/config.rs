@@ -83,18 +83,10 @@ impl Default for Schedule {
 pub struct Ssh {
     /// false にすると、接続先の登録と接続を受け付けない
     pub enabled: bool,
-    /// OpenSSH のクライアント
-    pub path: String,
 }
 impl Default for Ssh {
     fn default() -> Self {
-        let path = if cfg!(windows) {
-            let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
-            format!(r"{root}\System32\OpenSSH\ssh.exe")
-        } else {
-            "ssh".into()
-        };
-        Self { enabled: true, path }
+        Self { enabled: true }
     }
 }
 
@@ -238,7 +230,7 @@ mod tests {
         let c: Config = toml::from_str("[autostart]\nenabled = false\n").unwrap();
         assert!(!c.autostart.enabled && c.schedule.enabled && c.ssh.enabled);
         let c: Config = toml::from_str("[ssh]\nenabled = false\n").unwrap();
-        assert!(!c.api_config().ssh_enabled && !c.ssh.path.is_empty());
+        assert!(!c.api_config().ssh_enabled);
         let c = Config::default();
         assert_eq!(c.api_config().autostart_retry.len(), 2);
         assert_eq!(c.server.bind, "127.0.0.1:47800");

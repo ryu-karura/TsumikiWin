@@ -11,7 +11,7 @@ AI エージェント（Claude Code・GitHub Copilot など）向けの作業指
 ```text
 crates/wslc-model        wslc の JSON 出力の型と解釈
 crates/wslc-commands     画面操作 → wslc 引数、SSH 接続先の docker・podman への変換（AGENTS.md あり）
-crates/wslc-runner       wslc と ssh の実行・判定・wslc コマンドログ
+crates/wslc-runner       wslc の実行と SSH の通信・判定・wslc コマンドログ
 crates/tsumikiwin-shared Web UI と画面アプリで共有する型・計算・文言（wasm32 でもビルドする）
 crates/winauth           Windows 認証・トークン
 crates/tsumikiwin-api    REST / WebSocket（axum）
@@ -37,7 +37,7 @@ cargo clippy -p tsumikiwin-ui --target wasm32-unknown-unknown
 
 - `tsumikiwin-desktop` は Linux でもビルド・テストできる（`libxkbcommon-x11-dev` などが要る）。`Xvfb` と `fake-wslc` で画面を確かめる。Windows 固有のコード（`#[cfg(windows)]`）は `cargo clippy -p tsumikiwin-desktop --target x86_64-pc-windows-gnu`（mingw-w64 が要る）で型を確かめ、動作は Windows で確認する
 - GitHub Actions の CI（`ci.yml`）・配布物ビルド（`build-binaries.yml`）・脆弱性検査（`advisories.yml`）は手動実行だけ。自動では動かない
-- `wslc` は Linux に無い。テストは偽物 `fake-wslc`（`crates/wslc-runner/src/bin/fake-wslc.rs`）を使う。SSH 接続先のテストは、同じ場所の `fake-ssh`
+- `wslc` は Linux に無い。テストは偽物 `fake-wslc`（`crates/wslc-runner/src/bin/fake-wslc.rs`）を使う。SSH 接続先のテストは、テストの中で動かす偽の SSH サーバー（`crates/wslc-runner/tests/sshd/mod.rs`）
 - `--dev-auth` は任意の `dev` パスワードを通す開発専用。Windows 本番ビルドでは使えない
 
 ## 規約
