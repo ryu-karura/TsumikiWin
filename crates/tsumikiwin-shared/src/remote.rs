@@ -8,9 +8,10 @@ pub const AUTHS: [(&str, &str); 3] =
     [("key", "鍵（ssh-agent・パスフレーズなし）"), ("passphrase", "パスフレーズ付きの鍵"), ("password", "パスワード")];
 
 /// 接続の画面に出す注意。
-pub const DOCKER_IS_ROOT: &str =
-    "docker を実行できるユーザーは、接続先の管理者と同じ力を持ちます。同じ接続先を使うほかの人のコンテナも表示・操作できます。";
-pub const NO_AUTOSTART: &str = "自動起動はこの PC のコンテナだけが対象です。SSH 接続先では、コンテナの再起動ポリシー（always・unless-stopped）を使ってください。この PC に戻ると設定できます。";
+pub const CONNECT_NOTE: &str = "docker を実行できるユーザーは、接続先の管理者と同じ力を持ちます。同じ接続先を使うほかの人のコンテナも表示・操作できます。podman では、ログインするユーザーのコンテナだけを操作します。root 以外のユーザーのコンテナは、そのユーザーが接続先からログアウトすると止まることがあります。防ぐには、接続先で loginctl enable-linger を実行してください。";
+/// 接続先で使うコマンドの選択肢（値、表示名）。
+pub const ENGINES: [(&str, &str); 3] = [("auto", "自動（docker。使えなければ podman）"), ("docker", "docker"), ("podman", "podman")];
+pub const NO_AUTOSTART: &str = "自動起動はこの PC のコンテナだけが対象です。SSH 接続先では、コンテナの再起動ポリシーを使ってください（docker は always か unless-stopped。podman は always にし、接続先の podman-restart サービスを有効にする）。この PC に戻ると設定できます。";
 pub const NO_SCHEDULE: &str = "スケジュールはこの PC のコンテナだけが対象です。この PC に戻ると設定できます。";
 
 /// 操作している SSH 接続先（`user.remote`）。
@@ -19,6 +20,8 @@ pub struct Target {
     pub name: String,
     pub label: String,
     pub open_host: String,
+    /// 接続先で使うコマンド（`docker` か `podman`）
+    pub engine: String,
 }
 
 impl Target {
@@ -26,7 +29,7 @@ impl Target {
     pub fn from_user(user: &Value) -> Option<Self> {
         let r = user["remote"].as_object()?;
         let text = |k: &str| r.get(k).and_then(Value::as_str).unwrap_or("").to_string();
-        Some(Self { name: text("name"), label: text("label"), open_host: text("open_host") })
+        Some(Self { name: text("name"), label: text("label"), open_host: text("open_host"), engine: text("engine") })
     }
 }
 
@@ -58,11 +61,16 @@ pub fn sample(windows: &'static str, unix: &'static str) -> &'static str {
 
 /// 操作しているコマンド。
 pub fn engine() -> &'static str {
-    if is_remote() {
-        "docker"
-    } else {
-        "wslc"
-    }
+    CURRENT.with(|c| match c.borrow().as_ref() {
+        None => "wslc",
+        Some(t) if t.engine == "podman" => "podman",
+        Some(_) => "docker",
+    })
+}
+
+/// 「接続先」の画面に出す、今の操作の対象。
+pub fn target_text() -> String {
+    current().map_or("この PC（wslc）".to_string(), |c| format!("{}（SSH: {}、{}）", c.name, c.label, engine()))
 }
 
 /// ファイル・フォルダ・ポートがある場所。
@@ -89,7 +97,9 @@ pub fn port_label(port: &str) -> String {
 
 /// 応答が無いときの案内。
 pub fn down_hint() -> &'static str {
-    if is_remote() {
+    if engine() == "podman" {
+        "接続先の podman が応答しません。「接続先」画面で接続し直すか、接続先で podman info を実行して確認してください。"
+    } else if is_remote() {
         "接続先の docker が応答しません。「接続先」画面で接続し直すか、接続先の Docker Engine と SSH サーバーを確認してください。"
     } else {
         "wslc が応答しません。WSL の更新（wsl --update）と、サービスの設定（wslc のパス）を確認してください。"
@@ -126,7 +136,9 @@ mod tests {
     #[test]
     fn target_comes_from_the_user() {
         assert_eq!(Target::from_user(&json!({ "account": "a", "remote": null })), None);
-        let t = Target::from_user(&json!({ "remote": { "name": "開発", "label": "me@srv", "open_host": "srv" } })).unwrap();
+        let t =
+            Target::from_user(&json!({ "remote": { "name": "開発", "label": "me@srv", "open_host": "srv", "engine": "podman" } })).unwrap();
+        assert_eq!(t.engine, "podman");
         assert_eq!((t.name.as_str(), t.label.as_str(), t.open_host.as_str()), ("開発", "me@srv", "srv"));
     }
 
@@ -138,6 +150,8 @@ mod tests {
         assert_eq!(port_label("127.0.0.1:80"), "127.0.0.1:80");
         set_current(Some(Target { open_host: "fd00::1".into(), ..Target::default() }));
         assert_eq!(port_label("80"), "[fd00::1]:80");
+        set_current(Some(Target { name: "a".into(), label: "b".into(), engine: "podman".into(), ..Target::default() }));
+        assert_eq!((engine(), target_text().as_str()), ("podman", "a（SSH: b、podman）"));
         set_current(None);
     }
 

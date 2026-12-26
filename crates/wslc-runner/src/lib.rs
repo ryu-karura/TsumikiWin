@@ -133,7 +133,7 @@ impl<S: Spawner> Runner<S> {
             .await
             .unwrap_or_else(|e| launch_failure(1, format!("内部エラー: {e}")));
         if let Some(remote) = &id.remote {
-            remote.judge(&mut r);
+            remote.judge(&log, &mut r);
         }
         cmdlog::finished(id, &log, &r);
         r

@@ -1,4 +1,4 @@
-//! SSH 接続先で `docker` を実行するための `ssh` の引数。仕様は `docs/REMOTE.md`。
+//! SSH 接続先で `docker`・`podman` を実行するための `ssh` の引数。仕様は `docs/REMOTE.md`。
 //!
 //! SSH が接続先に渡せるのは 1 本の文字列だけで、接続先のログインシェルが解釈する。文字列にするのはこのファイルだけで行い、
 //! すべての引数を [`quote`] で引用する。
@@ -83,12 +83,11 @@ impl SshHost {
         format!("{user}{}{port}", self.host)
     }
 
-    /// `docker` のコマンドを、接続先で実行する `ssh` の引数と標準入力にする。
+    /// `docker`・`podman` のコマンド（[`WslcCommand::to_engine`]）を、接続先で実行する `ssh` の引数と標準入力にする。
     pub fn command(&self, cmd: &WslcCommand, mode: SshMode) -> Result<(Vec<OsString>, Stdin), CommandError> {
         self.check()?;
-        let cmd = cmd.to_docker()?;
-        let (line, stdin) = remote_line(&cmd)?;
-        // ログ・イベントと対話端末は端末を割り当てる。切断すると接続先の docker に SIGHUP が届いて終わる
+        let (line, stdin) = remote_line(cmd)?;
+        // ログ・イベントと対話端末は端末を割り当てる。切断すると接続先のコマンドに SIGHUP が届いて終わる
         let tty = mode == SshMode::Run && matches!(cmd.kind, CommandKind::Stream | CommandKind::Interactive);
         let mut a: Vec<OsString> = [if tty { "-tt" } else { "-T" }, "-a", "-x"].map(OsString::from).into();
         let mut opt = |v: &str| a.extend(["-o".into(), OsString::from(v)]);
@@ -161,20 +160,24 @@ fn quote(s: &str) -> String {
 
 /// 接続先で実行する 1 行と、標準入力。
 fn remote_line(cmd: &WslcCommand) -> Result<(String, Stdin), CommandError> {
-    debug_assert_eq!(cmd.engine, Engine::Docker);
+    if cmd.engine == Engine::Wslc {
+        return Err(CommandError::Unsupported("wslc".into()));
+    }
+    let name = cmd.engine.name();
     let mut args = String::new();
     for a in &cmd.args {
         let a = a.to_str().ok_or_else(|| CommandError::Invalid { field: "引数", value: a.to_string_lossy().into_owned() })?;
         args.push(' ');
         args.push_str(&quote(a));
     }
-    let build = matches!(cmd.kind, CommandKind::Job { build: true });
+    // docker は 23.0 より前の版で BuildKit が既定ではない
+    let buildkit = cmd.engine == Engine::Docker && matches!(cmd.kind, CommandKind::Job { build: true });
     if cmd.secret_env.is_empty() {
-        let env = if build { "env DOCKER_BUILDKIT=1 " } else { "" };
-        return Ok((format!("{env}docker{args}"), cmd.stdin.clone()));
+        let env = if buildkit { "env DOCKER_BUILDKIT=1 " } else { "" };
+        return Ok((format!("{env}{name}{args}"), cmd.stdin.clone()));
     }
     // 秘密の値は引数にせず、標準入力で渡した代入文を `/bin/sh` に読ませる
-    let script = format!("eval \"$(cat)\"; {}exec docker \"$@\"", if build { "export DOCKER_BUILDKIT=1; " } else { "" });
+    let script = format!("eval \"$(cat)\"; {}exec {name} \"$@\"", if buildkit { "export DOCKER_BUILDKIT=1; " } else { "" });
     let mut text = Zeroizing::new(Vec::with_capacity(cmd.secret_env.iter().map(|(k, v)| k.len() + v.expose().len() * 4 + 16).sum()));
     for (k, v) in &cmd.secret_env {
         text.extend_from_slice(format!("export {k}=").as_bytes());
@@ -182,7 +185,7 @@ fn remote_line(cmd: &WslcCommand) -> Result<(String, Stdin), CommandError> {
         text.extend_from_slice(quoted.as_bytes());
         text.push(b'\n');
     }
-    Ok((format!("/bin/sh -c {} docker{args}", quote(&script)), Some(text)))
+    Ok((format!("/bin/sh -c {} {name}{args}", quote(&script)), Some(text)))
 }
 
 /// パスワード・パスフレーズを渡す環境変数。askpass として起動された自分の EXE が読む。
@@ -206,7 +209,7 @@ mod tests {
         SshHost { host: "srv".into(), user: "me".into(), port: Some(2222), ..Default::default() }
     }
     fn args(h: &SshHost, cmd: &WslcCommand, mode: SshMode) -> Vec<String> {
-        h.command(cmd, mode).unwrap().0.into_iter().map(|a| a.into_string().unwrap()).collect()
+        h.command(&cmd.to_engine(Engine::Docker).unwrap(), mode).unwrap().0.into_iter().map(|a| a.into_string().unwrap()).collect()
     }
 
     #[test]
@@ -251,8 +254,9 @@ mod tests {
     fn secret_values_go_to_stdin_only() {
         let spec: c::BuildSpec =
             serde_json::from_str(r#"{"context":"/src","secrets":[{"id":"a","type":"value","value":"hi'mi\\tsu"}]}"#).unwrap();
-        let (a, stdin) = host().command(&c::image_build(&spec).unwrap(), SshMode::Run).unwrap();
-        assert!(!format!("{a:?}").contains("tsu\""));
+        let (a, stdin) = host().command(&c::image_build(&spec).unwrap().to_engine(Engine::Podman).unwrap(), SshMode::Run).unwrap();
+        let line = a.last().unwrap().to_str().unwrap();
+        assert!(line.contains("exec podman ") && !line.contains("BUILDKIT") && !line.contains("tsu'"), "{line}");
         assert_eq!(std::str::from_utf8(&stdin.unwrap()).unwrap(), "export TSW_SECRET_0='hi'\\''mi'\\\\'tsu'\n");
     }
 

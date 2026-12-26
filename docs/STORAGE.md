@@ -79,7 +79,7 @@ TsumikiWin が実行した `wslc` のコマンドを、1 回の実行につき 1
 |---|---|
 | コマンド | 実行した引数（シェル引用つきの表示用文字列） |
 | `user` | 実行したアカウント |
-| `host` | SSH 接続先で実行したときだけ、`<ユーザー>@<ホスト>`。コマンドは `docker` で始まる |
+| `host` | SSH 接続先で実行したときだけ、`<ユーザー>@<ホスト>`。コマンドは `docker` か `podman` で始まる |
 | `outcome` | `success` / `failure` / `partial_failure` / `cancelled` / `timeout` / `launch_error`。ストリーム（logs・events）とターミナル（`container exec --interactive --tty`。打った内容と出力は残さない）は `stream_start` と `stream_end` |
 | `exit` | 終了コード（取れなければ `-1`） |
 | `ms` | 所要時間（ミリ秒） |
@@ -128,7 +128,7 @@ lockout_threshold = 5
 lockout_minutes = 15
 allow_admin_mode = true
 
-[ssh]                          # SSH 接続先の docker の操作
+[ssh]                          # SSH 接続先の docker・podman の操作
 enabled = true                 # false で、「接続先」画面から接続できなくする
 path = 'C:\Windows\System32\OpenSSH\ssh.exe'   # 既定は %SystemRoot%\System32\OpenSSH\ssh.exe
 

@@ -77,7 +77,7 @@ impl Default for Schedule {
     }
 }
 
-/// SSH で接続した先の docker の操作。
+/// SSH で接続した先の docker・podman の操作。
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct Ssh {

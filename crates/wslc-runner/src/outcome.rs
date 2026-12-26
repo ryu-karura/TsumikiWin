@@ -12,7 +12,7 @@ pub enum ErrorClass {
     ElevationRequired,
     /// `WSL_E_LOCAL_SYSTEM_NOT_SUPPORTED`（実装不具合）
     LocalSystem,
-    /// `WSLC_E_*_NOT_FOUND`（実機 3.0.5.0 で確認）、docker の `No such …`（対象が存在しない）
+    /// `WSLC_E_*_NOT_FOUND`（実機 3.0.5.0 で確認）、docker の `No such …`、podman の [`PODMAN_NOT_FOUND`]（対象が存在しない）
     NotFound,
     /// SSH で接続先につながらない（認証の失敗を含む）
     Connection,
@@ -67,6 +67,9 @@ pub struct CommandResult {
     pub elapsed: Duration,
 }
 
+/// podman が、対象が無いときに出すエラー（`docs/COMMANDS.md` 4.3 節）。
+const PODMAN_NOT_FOUND: [&str; 5] = ["no such container", "no such volume", "no such object", "image not known", "network not found"];
+
 /// stderr の HRESULT 文字列を分類（7.5 節）。
 pub fn classify_error(stderr: &str) -> ErrorClass {
     let s = stderr;
@@ -76,7 +79,7 @@ pub fn classify_error(stderr: &str) -> ErrorClass {
         ErrorClass::ElevationRequired
     } else if s.contains("E_ACCESSDENIED") || s.contains("permission denied while trying to connect to the") {
         ErrorClass::AccessDenied
-    } else if s.contains("WSLC_E_") && s.contains("NOT_FOUND") || s.contains("No such ") {
+    } else if s.contains("WSLC_E_") && s.contains("NOT_FOUND") || s.contains("No such ") || PODMAN_NOT_FOUND.iter().any(|m| s.contains(m)) {
         ErrorClass::NotFound
     } else {
         ErrorClass::Unknown
@@ -97,7 +100,7 @@ pub fn extract_error_code(stderr: &str) -> Option<String> {
 }
 
 /// 対象 ID が stdout の行と一致するか。wslc は ID を短縮して返す場合があるため、前方一致（4 文字以上）も許す。
-fn matches_target(target: &str, line: &str) -> bool {
+pub(crate) fn matches_target(target: &str, line: &str) -> bool {
     let line = line.trim();
     if line.is_empty() {
         return false;
@@ -172,6 +175,13 @@ mod tests {
         assert_eq!(classify_error("x ERROR_ELEVATION_REQUIRED"), ErrorClass::ElevationRequired);
         assert_eq!(classify_error("WSL_E_LOCAL_SYSTEM_NOT_SUPPORTED"), ErrorClass::LocalSystem);
         assert_eq!(classify_error("Error response from daemon: No such container: x"), ErrorClass::NotFound);
+        for m in [
+            "Error: no container with name or ID \"x\" found: no such container",
+            "Error: x: image not known",
+            "Error: unable to find network with name or ID x: network not found",
+        ] {
+            assert_eq!(classify_error(m), ErrorClass::NotFound);
+        }
         assert_eq!(classify_error("permission denied while trying to connect to the docker API at unix:///x"), ErrorClass::AccessDenied);
         assert_eq!(classify_error("E_UNEXPECTED"), ErrorClass::Unknown);
     }

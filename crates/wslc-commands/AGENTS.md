@@ -15,9 +15,9 @@ wslc の実際の出力・終了コード・オプションは `docs/FACTS.md` �
 - 種類（`CommandKind`）でタイムアウトが決まる。一覧は短く、pull / build は長く、ストリームは無し
 - 一括操作は `targets` に対象 ID を入れる（一部失敗の判定に使う）
 
-## docker と SSH
+## docker・podman と SSH
 
-- `docker.rs` の `to_docker` が、`wslc` の引数を `docker` の引数に直す。関数やオプションを足したら、`docs/COMMANDS.md` 3 章の表を先に直す（`tests/spec.rs` が照合する）
+- `engine.rs` の `to_engine` が、`wslc` の引数を `docker` の引数に、さらに `podman` だけの違いを直す。関数やオプションを足したら、`docs/COMMANDS.md` 3 章の表を先に直す（`tests/spec.rs` が照合する）
 - `ssh.rs` が、SSH で送る 1 本の文字列と `ssh` の引数を作る。文字列にしてよいのはここだけで、`quote` を通さずに値をつながない
 
 ## テスト

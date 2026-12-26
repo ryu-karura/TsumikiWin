@@ -47,6 +47,11 @@ fn fixed_network(v: &Value) -> bool {
     fixed(v["HostConfig"]["NetworkMode"].as_str().unwrap_or("")) || network_names(v).iter().any(|n| fixed(n))
 }
 
+/// podman の root 以外の既定のネットワークか。動いている間も止めている間も、ほかのネットワークに接続できない。
+fn user_network(v: &Value) -> bool {
+    v["HostConfig"]["NetworkMode"].as_str().is_some_and(|n| n.starts_with("pasta") || n.starts_with("slirp4netns"))
+}
+
 fn is_running(v: &Value) -> bool {
     v["State"]["Running"] == true || v["State"]["Status"].as_str().is_some_and(|s| s.eq_ignore_ascii_case("running"))
 }
@@ -74,7 +79,11 @@ fn lost_settings(v: &Value, image: Option<&Value>) -> Vec<&'static str> {
             .into_iter()
             .filter(|(k, _)| {
                 let (a, b) = (&v["Config"][k], &i["Config"][k]);
-                !empty(a) && a != b
+                // podman は、作業フォルダの既定の `/` を書き、4 系は ENTRYPOINT を空白でつないだ文字列にする
+                let same = a == b
+                    || (*k == "WorkingDir" && a == "/" && empty(b))
+                    || (*k == "Entrypoint" && a.as_str().is_some_and(|a| a == crate::recreate::strings(b).join(" ")));
+                !empty(a) && !same
             })
             .map(|(_, label)| label)
             .collect();
@@ -98,7 +107,7 @@ fn listen_ports(v: &Value, image: Option<&Value>, spec: &RunSpec) -> Vec<String>
 }
 
 /// `元:先[:オプション]` → (元, 先, 読取専用)。元は Windows のパス（`C:\data`）のことがある。
-fn split_volume(s: &str) -> (String, String, bool) {
+pub(crate) fn split_volume(s: &str) -> (String, String, bool) {
     let (body, opts) = match s.rsplit_once(':') {
         Some((b, o)) if !o.starts_with('/') => (b, o),
         _ => (s, ""),
@@ -171,7 +180,9 @@ fn image_of(v: &Value) -> String {
 /// 一覧のイメージのうち、コンテナの元になったものの参照。無ければ指定された名前のまま。
 fn image_key(images: &[ImageSummary], id: &str, text: &str) -> String {
     let named = |i: &ImageSummary| i.reference() == text || i.reference() == format!("{text}:latest");
-    let same = || images.iter().filter(|i| !id.is_empty() && i.id == id);
+    // podman の `inspect` の ID には `sha256:` が付かない
+    let bare = |s: &str| s.trim_start_matches("sha256:").to_string();
+    let same = || images.iter().filter(|i| !id.is_empty() && bare(&i.id) == bare(id));
     same()
         .find(|i| named(i))
         .or_else(|| same().next())
@@ -461,6 +472,12 @@ async fn run_configure(state: &AppState, s: &Session, id: &str, b: ConfigureBody
             "host・none・ほかのコンテナと共有のネットワークを使うコンテナは、接続図から変更できません。コンテナの画面の「作り直し」を使ってください",
         ));
     }
+    if b.patch.is_none() && user_network(&v) {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "このコンテナは podman の既定のネットワーク（pasta か slirp4netns）を使っているため、ほかのネットワークに接続できません。コンテナの画面の「作り直し」で作り直すと、接続できるようになります",
+        ));
+    }
     let before = v["NetworkSettings"]["Networks"].is_object().then(|| network_names(&v));
     let nets = b.networks.or_else(|| before.clone());
     for n in nets.iter().flatten() {
@@ -578,6 +595,8 @@ mod tests {
         assert!(apply(spec, p).unwrap_err().contains("NEW"));
         let v = json!({ "Config": { "Entrypoint": ["/other"], "User": "", "Labels": {} } });
         assert_eq!(lost_settings(&v, Some(&img)), ["ENTRYPOINT の上書き"]);
+        let podman = json!({ "Config": { "Entrypoint": "/e", "WorkingDir": "/", "Labels": null } });
+        assert!(lost_settings(&podman, Some(&img)).is_empty());
     }
 
     #[test]
@@ -595,6 +614,10 @@ mod tests {
     fn shared_networks_are_fixed() {
         assert!(fixed_network(&json!({ "HostConfig": { "NetworkMode": "container:x" } })));
         assert!(fixed_network(&json!({ "NetworkSettings": { "Networks": { "host": {} } } })));
+        assert!(
+            user_network(&json!({ "HostConfig": { "NetworkMode": "pasta" } }))
+                && !user_network(&json!({ "HostConfig": { "NetworkMode": "bridge" } }))
+        );
         assert!(!fixed_network(&json!({ "NetworkSettings": { "Networks": { "back": {} } } })));
     }
 
@@ -604,6 +627,7 @@ mod tests {
         let l = [i("sha256:1", "latest"), i("sha256:2", "old"), i("sha256:2", "v2")];
         assert_eq!(image_key(&l, "sha256:2", "app:v2"), "app:v2");
         assert_eq!(image_key(&l, "sha256:2", "app"), "app:old");
+        assert_eq!(image_key(&l, "2", "x"), "app:old");
         assert_eq!(image_key(&l, "", "app"), "app:latest");
         assert_eq!(image_key(&l, "sha256:9", "gone:1"), "gone:1");
     }

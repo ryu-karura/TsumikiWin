@@ -9,7 +9,11 @@ use gpui_kit::component::Disableable;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use serde_json::{json, Value};
-use tsumikiwin_shared::remote::{auth_label, current, secret_label, AUTHS, DOCKER_IS_ROOT};
+use tsumikiwin_shared::remote::{auth_label, current, secret_label, target_text, AUTHS, CONNECT_NOTE, ENGINES};
+
+fn choices(list: &[(&str, &str)]) -> Kind {
+    Kind::Choice(list.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect())
+}
 
 /// 追加（`host` が `null`）と変更。
 fn edit(app: WeakEntity<App>, host: &Value, window: &mut Window, cx: &mut gpui_kit::App) {
@@ -22,8 +26,8 @@ fn edit(app: WeakEntity<App>, host: &Value, window: &mut Window, cx: &mut gpui_k
         line("host", "ホスト（ホスト名・IP アドレス・~/.ssh/config の Host 名）"),
         line("user", "ユーザー（空なら ~/.ssh/config か、Windows のユーザー名）"),
         line("port", "ポート（空なら ~/.ssh/config か 22）"),
-        field("auth", "認証", Kind::Choice(AUTHS.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()))
-            .with(host["auth"].as_str().unwrap_or("key")),
+        field("engine", "接続先で使うコマンド", choices(&ENGINES)).with(host["engine"].as_str().unwrap_or("auto")),
+        field("auth", "認証", choices(&AUTHS)).with(host["auth"].as_str().unwrap_or("key")),
         line("key_path", "秘密鍵（この PC の絶対パス。空なら既定の鍵と ssh-agent）").when(with_key),
     ];
     let spec = Spec::new(title, "保存", move |v| {
@@ -33,7 +37,7 @@ fn edit(app: WeakEntity<App>, host: &Value, window: &mut Window, cx: &mut gpui_k
         };
         let body = json!({
             "name": v.get("name"), "host": v.get("host"), "user": v.get("user"), "port": port,
-            "key_path": v.get("key_path"), "auth": v.get("auth"), "replace": old,
+            "key_path": v.get("key_path"), "auth": v.get("auth"), "engine": v.get("engine"), "replace": old,
         });
         request("PUT", "/remotes", body, "接続先を保存しました")
     })
@@ -59,7 +63,7 @@ fn connect(app: WeakEntity<App>, host: &Value, window: &mut Window, cx: &mut gpu
         request("POST", "/remotes/connect", json!({ "name": name, "secret": v.raw("secret"), "fingerprint": fingerprint }), "接続しました")
     })
     .fields(fields)
-    .message(DOCKER_IS_ROOT);
+    .message(CONNECT_NOTE);
     form::open(app, spec, window, cx);
 }
 
@@ -84,12 +88,11 @@ impl App {
         let data = self.value("/remotes").clone();
         let enabled = data["enabled"] == true;
         let now = current();
-        let target = now.as_ref().map_or("この PC（wslc）".to_string(), |c| format!("{}（SSH: {}、docker）", c.name, c.label));
         let state = panel()
             .flex()
             .items_center()
             .gap_3()
-            .child(div().flex_1().child(muted("今の操作の対象")).child(div().font_weight(FontWeight::BOLD).child(target)))
+            .child(div().flex_1().child(muted("今の操作の対象")).child(div().font_weight(FontWeight::BOLD).child(target_text())))
             .when(now.is_some(), |d| {
                 d.child(btn("disconnect", "この PC に戻る").on_click(cx.listener(|app, _, _, cx| app.disconnect_remote(cx))))
             });
@@ -131,7 +134,7 @@ impl App {
             .flex()
             .flex_col()
             .gap_3()
-            .child(muted("SSH でログインした先の docker を、この PC の wslc と同じ画面で操作します。"))
+            .child(muted("SSH でログインした先の docker か podman を、この PC の wslc と同じ画面で操作します。"))
             .when(data["enabled"] == false, |d| {
                 d.child("SSH 接続は無効です。使うには config.toml の [ssh] enabled を true にしてください。")
             })

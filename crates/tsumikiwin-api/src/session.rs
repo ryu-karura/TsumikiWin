@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::Semaphore;
 use winauth::UserContext;
+use wslc_commands::Engine;
 use wslc_runner::{Identity, Remote, WslcCommand};
 
 /// 暗号論的乱数 256 bit の hex。
@@ -34,6 +35,8 @@ pub struct RemoteInfo {
     pub label: String,
     /// 公開ポートを開くときのホスト名
     pub open_host: String,
+    /// 接続先で使うコマンド（`docker` か `podman`）
+    pub engine: Engine,
 }
 
 pub struct Session {
@@ -55,14 +58,15 @@ impl Session {
     /// 接続先ごとに分けるデータ（ジョブ・コンソール・履歴など）のキー。この PC は SID のまま。
     pub fn scope(&self) -> String {
         match &self.remote {
+            Some(r) if r.engine == Engine::Podman => format!("{}|ssh:{}|podman", self.user.sid, r.label),
             Some(r) => format!("{}|ssh:{}", self.user.sid, r.label),
             None => self.user.sid.clone(),
         }
     }
     /// 記録や表示に使う、実際に実行する形のコマンド。接続先で使えないものは元のまま返す（実行のときに断られる）。
     pub fn adapt(&self, cmd: WslcCommand) -> WslcCommand {
-        match self.remote {
-            Some(_) => cmd.to_docker().unwrap_or(cmd),
+        match &self.remote {
+            Some(r) => cmd.to_engine(r.engine).unwrap_or(cmd),
             None => cmd,
         }
     }

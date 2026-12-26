@@ -6,8 +6,8 @@
 
 | 仕様書 | 読む・直すとき |
 |---|---|
-| `docs/COMMANDS.md` | 画面の機能、API のルート、`wslc` / `docker` の引数や出力の解釈を変える |
-| `docs/REMOTE.md` | SSH 接続先、`docker` での動作、接続先ごとの画面の違いを変える |
+| `docs/COMMANDS.md` | 画面の機能、API のルート、`wslc` / `docker` / `podman` の引数や出力の解釈を変える |
+| `docs/REMOTE.md` | SSH 接続先、`docker` / `podman` での動作、接続先ごとの画面の違いを変える |
 | `docs/SPEC.md` | 上の 2 つ以外の機能・モード・認証・配布を変える |
 
 ### 仕様との食い違いを防ぐ手順

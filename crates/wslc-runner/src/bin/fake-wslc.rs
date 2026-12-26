@@ -111,6 +111,11 @@ fn main() {
         // SSH 接続先の `docker`（`fake-ssh` が呼ぶ）
         ["version", "--format", "{{json .}}"] => out(&args, "{\"Client\":{\"Version\":\"29.0.0\"},\"Server\":{\"Version\":\"29.0.0\"}}\n"),
         ["version", ..] => out(&args, "{\"Client\":{\"Version\":\"3.0.5.0\"}}\n"),
+        // SSH 接続先の `podman`
+        ["system", "info", ..] if std::env::args().next().is_some_and(|n| n.ends_with("podman")) => {
+            let v = std::env::var("FAKE_PODMAN_VERSION").unwrap_or("4.9.3".into());
+            out(&args, &format!("{{\"host\":{{\"security\":{{\"rootless\":true}}}},\"version\":{{\"Version\":\"{v}\"}}}}\n"));
+        }
         ["system", "info", ..] => {
             // 環境変数 FAKE_WSLC_FAIL_INFO があるときだけ失敗（エラー分類のテスト用）。通常は実機 3.0.5.0 の形式を返す。
             if std::env::var_os("FAKE_WSLC_FAIL_INFO").is_some() {
@@ -138,7 +143,7 @@ fn main() {
             "{\"ID\":\"sha256:1\",\"Repository\":\"nginx\",\"Tag\":\"latest\",\"Containers\":\"1\"}\n{\"ID\":\"sha256:2\",\"Repository\":\"<none>\",\"Tag\":\"<none>\",\"Containers\":\"0\"}\n",
         ),
         ["volume", "list", ..] => out(&args, "{\"Name\":\"data\",\"Driver\":\"local\"}\n{\"Name\":\"tsw-secret-db_password\",\"Driver\":\"local\"}\n"),
-        ["network", "list", ..] => out(&args, "{\"Name\":\"bridge\",\"Driver\":\"bridge\"}\n{\"Name\":\"backend\",\"Driver\":\"bridge\"}\n"),
+        ["network", "list" | "ls", ..] => out(&args, "{\"Name\":\"bridge\",\"Driver\":\"bridge\"}\n{\"Name\":\"backend\",\"Driver\":\"bridge\"}\n"),
         ["container", "inspect", .., id] => out(&args, &inspect(id)),
         // 存在しないイメージ（missing で始まる）は、実物と同じく空の配列と終了コード 1
         ["image", "inspect", .., img] if img.starts_with("missing") => {

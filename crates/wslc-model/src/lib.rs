@@ -97,12 +97,34 @@ impl ContainerSummary {
         let mut out = Vec::new();
         for item in self.ports.trim().trim_start_matches("[\"").trim_end_matches("\"]").split(',') {
             let Some((host, to)) = item.trim_matches(['"', ' ']).split_once("->") else { continue };
-            let p = PublishedPort::new(host, to);
-            if !out.contains(&p) {
-                out.push(p);
+            for p in expand(host, to) {
+                if !out.contains(&p) {
+                    out.push(p);
+                }
             }
         }
         out
+    }
+}
+
+/// 1 つずつに分ける、続き番号の公開ポートの数の上限。
+const MAX_SPLIT: usize = 10;
+
+/// docker と podman は、続き番号のポートを `0.0.0.0:8080-8081->80-81/tcp` とまとめることがある。
+/// 多すぎるものは、一覧が読めなくなるため分けない。
+fn expand(host: &str, to: &str) -> Vec<PublishedPort> {
+    let range = |s: &str| {
+        let (a, b) = s.split_once('-')?;
+        let (a, b): (u16, u16) = (a.parse().ok()?, b.parse().ok()?);
+        (a <= b).then_some(a..=b)
+    };
+    let (ip, ports) = host.rsplit_once(':').map_or(("", host), |(ip, p)| (ip, p));
+    let (inner, proto) = to.split_once('/').unwrap_or((to, "tcp"));
+    match (range(ports), range(inner)) {
+        (Some(h), Some(c)) if h.len() == c.len() && h.len() <= MAX_SPLIT => {
+            h.zip(c).map(|(h, c)| PublishedPort::new(&format!("{ip}:{h}"), &format!("{c}/{proto}"))).collect()
+        }
+        _ => vec![PublishedPort::new(host, to)],
     }
 }
 
@@ -263,6 +285,24 @@ mod tests {
         let got: Vec<_> = c.published().into_iter().map(|p| (p.ip, p.host, p.to)).collect();
         let want = [("", "8080", "80"), ("fd00::1", "82", "80"), ("", "53", "53/udp")];
         assert_eq!(got, want.map(|(a, b, c)| (a.to_string(), b.to_string(), c.to_string())));
+    }
+
+    #[test]
+    fn port_ranges_are_split() {
+        let c = ContainerSummary { ports: "0.0.0.0:18080-18081->80-81/tcp, 127.0.0.1:53-54->53-54/udp".into(), ..Default::default() };
+        let got: Vec<_> = c.published().into_iter().map(|p| format!("{} {} {}", p.host, p.to, p.loopback)).collect();
+        assert_eq!(got, ["18080 80 false", "18081 81 false", "53 53/udp true", "54 54/udp true"]);
+    }
+
+    /// Podman 4.9.3 の出力（項目を並べたテンプレート）
+    #[test]
+    fn podman_lines() {
+        let l = r#"{"ID":"8b2a","Names":"t1","Image":"docker.io/library/alpine:latest","Command":"sleep 999","CreatedAt":"2026-12-26 19:35:03 +0000 UTC","RunningFor":"19 seconds ago","State":"running","Status":"Up 19 seconds","Ports":"0.0.0.0:8080->80/tcp, 127.0.0.1:8081->81/tcp","Networks":""}"#;
+        let v: Vec<ContainerSummary> = parse_list(l).unwrap();
+        assert!(v[0].is_running() && v[0].published().len() == 2);
+        let l = r#"{"ID":"sha256:8464","Repository":"docker.io/library/alpine","Tag":"latest","Digest":"sha256:deac","Size":"8.76 MB","CreatedAt":"x","CreatedSince":"10 days ago","Containers":2}"#;
+        let v: Vec<ImageSummary> = parse_list(l).unwrap();
+        assert_eq!((v[0].container_count(), v[0].reference().as_str()), (Some(2), "docker.io/library/alpine:latest"));
     }
 
     #[test]

@@ -664,12 +664,15 @@ await step("SSH 接続先を登録・変更・削除でき、今の対象が分�
   await page.waitForSelector("#remote-dialog .msg.ng");
   await page.fill("#remote-host", "server.example.com");
   await page.fill("#remote-user", "ubuntu");
+  assert.equal(await page.inputValue("#remote-engine"), "auto");
+  await page.selectOption("#remote-engine", "podman");
   await page.selectOption("#remote-auth", "password");
   assert.equal(await page.locator("#remote-key").count(), 0);
   await page.click("#remote-save");
   const row = page.locator("tr[data-remote='確認用']");
   await row.waitFor();
   await row.locator("button:has-text('編集')").click();
+  assert.equal(await page.inputValue("#remote-engine"), "podman");
   await page.fill("#remote-port", "2222");
   await page.click("#remote-save");
   await page.locator("tr[data-remote='確認用']", { hasText: "ubuntu@server.example.com:2222" }).waitFor();

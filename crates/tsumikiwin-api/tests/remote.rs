@@ -1,4 +1,4 @@
-//! SSH 接続先の登録・接続・操作・切断（偽の ssh と docker）。
+//! SSH 接続先の登録・接続・操作・切断（偽の ssh・docker・podman）。
 #![cfg(unix)]
 
 use axum::body::Body;
@@ -103,7 +103,7 @@ async fn screens_show_the_remote_docker_until_disconnected() {
     let before = c.clone();
     let (status, v) = c.connect("開発", json!({})).await;
     assert_eq!(status, StatusCode::OK, "{v}");
-    assert_eq!(v["user"]["remote"], json!({ "name": "開発", "label": "me@srv", "open_host": "srv.example" }));
+    assert_eq!(v["user"]["remote"], json!({ "name": "開発", "label": "me@srv", "open_host": "srv.example", "engine": "docker" }));
     // 切り替え前の画面からは操作できない
     assert_eq!(before.call("GET", "/containers", Value::Null).await.0, StatusCode::UNAUTHORIZED);
 
@@ -125,6 +125,39 @@ async fn screens_show_the_remote_docker_until_disconnected() {
     assert_eq!(c.call("GET", "/console", Value::Null).await.1["entries"], json!([]));
     assert_eq!(c.call("GET", "/jobs", Value::Null).await.1["running"], json!([]));
     assert_eq!(c.switch("/remotes/disconnect", Value::Null).await.0, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn podman_is_used_when_chosen_or_when_docker_is_missing() {
+    let mut c = Client::login(app(true)).await;
+    for (host, engine, want) in [
+        ("podman", "auto", "podman"),
+        ("podman", "docker", "docker コマンドがありません"),
+        ("podman", "podman", "podman"),
+        ("srv", "podman", "podman コマンドがありません"),
+        ("both", "auto", "docker"),
+        ("both", "podman", "podman"),
+    ] {
+        let name = format!("{host}-{engine}");
+        let r = c.call("PUT", "/remotes", json!({ "name": name, "host": host, "engine": engine })).await;
+        assert_eq!(r.0, StatusCode::OK, "{:?}", r.1);
+        let (status, v) = c.connect(&name, json!({})).await;
+        if want.contains(' ') {
+            assert!(!status.is_success() && v["error"].as_str().unwrap().contains(want), "{name}: {v}");
+            continue;
+        }
+        assert_eq!((status, &v["user"]["remote"]["engine"]), (StatusCode::OK, &json!(want)), "{name}: {v}");
+        assert_eq!(c.call("GET", "/map", Value::Null).await.0, StatusCode::OK);
+        let (_, log) = c.call("GET", "/console", Value::Null).await;
+        let commands: Vec<&str> = log["entries"].as_array().unwrap().iter().map(|e| e["command"].as_str().unwrap()).collect();
+        // 断ったコマンドは、元の wslc の形で残る
+        let commands: Vec<&str> = commands.into_iter().filter(|x| !x.contains(" prune ")).collect();
+        assert!(!commands.is_empty() && commands.iter().all(|x| x.starts_with(&format!("{want} "))), "{commands:?}");
+        // 名前付きのボリュームまで消す片付けは断る
+        let prune = c.call("POST", "/volumes/prune", json!({ "all": false })).await;
+        assert_eq!(prune.1["ok"].as_bool().unwrap_or(false), want == "docker", "{:?}", prune.1);
+    }
+    assert_eq!(c.call("PUT", "/remotes", json!({ "name": "x", "host": "y", "engine": "lxc" })).await.0, StatusCode::UNPROCESSABLE_ENTITY);
 }
 
 #[tokio::test]
@@ -150,7 +183,8 @@ async fn failures_are_explained_and_keep_this_pc() {
         ("noauth", "key", "", "認証に失敗"),
         ("srv", "password", "wrong", "認証に失敗"),
         ("srv", "password", "", "パスワードを入力"),
-        ("nodocker", "key", "", "docker コマンドがありません"),
+        ("nodocker", "key", "", "docker コマンドも podman コマンドもありません"),
+        ("oldpodman", "key", "", "3.4.4"),
         ("noperm", "key", "", "docker グループ"),
         ("changed", "key", "", "登録済みのものと違います"),
     ] {

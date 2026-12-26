@@ -7,7 +7,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::{json, Value};
 use tsumikiwin_shared::remote as remote_state;
-use tsumikiwin_shared::remote::{auth_label, host_key_question, secret_label, AUTHS, DOCKER_IS_ROOT};
+use tsumikiwin_shared::remote::{auth_label, host_key_question, secret_label, AUTHS, CONNECT_NOTE, ENGINES};
 
 fn text(v: &Value, k: &str) -> String {
     v[k].as_str().unwrap_or("").to_string()
@@ -21,6 +21,7 @@ fn HostDialog(host: Value, on_close: impl Fn(bool) + 'static + Copy + Send + Syn
     let (name, addr, user, key_path) = (field("name"), field("host"), field("user"), field("key_path"));
     let port = RwSignal::new(host["port"].as_u64().map(|p| p.to_string()).unwrap_or_default());
     let auth = RwSignal::new(host["auth"].as_str().unwrap_or("key").to_string());
+    let engine = RwSignal::new(host["engine"].as_str().unwrap_or("auto").to_string());
     let err = RwSignal::new(String::new());
     let title = if old.is_some() { "接続先を変更" } else { "接続先を追加" };
     let save = move |_| {
@@ -33,7 +34,7 @@ fn HostDialog(host: Value, on_close: impl Fn(bool) + 'static + Copy + Send + Syn
         };
         let body = json!({
             "name": name.get_untracked(), "host": addr.get_untracked(), "user": user.get_untracked(), "port": port,
-            "key_path": key_path.get_untracked(), "auth": auth.get_untracked(), "replace": old,
+            "key_path": key_path.get_untracked(), "auth": auth.get_untracked(), "engine": engine.get_untracked(), "replace": old,
         });
         spawn_local(async move {
             let r = call("PUT", "/remotes", Some(body)).await;
@@ -54,6 +55,9 @@ fn HostDialog(host: Value, on_close: impl Fn(bool) + 'static + Copy + Send + Syn
             {input("remote-host", "ホスト（ホスト名・IP アドレス・~/.ssh/config の Host 名）", "server.example.com", addr)}
             {input("remote-user", "ユーザー（空なら ~/.ssh/config か、Windows のユーザー名）", "ubuntu", user)}
             {input("remote-port", "ポート（空なら ~/.ssh/config か 22）", "22", port)}
+            <label>"接続先で使うコマンド"<select id="remote-engine" on:change=move |e| engine.set(event_target_value(&e))>
+                {ENGINES.map(|(k, l)| view! { <option value=k selected=move || engine.get() == k>{l}</option> }).collect_view()}
+            </select></label>
             <label>"認証"<select id="remote-auth" on:change=move |e| auth.set(event_target_value(&e))>
                 {AUTHS.map(|(k, l)| view! { <option value=k selected=move || auth.get() == k>{l}</option> }).collect_view()}
             </select></label>
@@ -113,7 +117,7 @@ fn ConnectDialog(
             <h2>{title}</h2>
             {ask.map(|l| view! { <label>{l}<input id="connect-secret" type="password" autocomplete="off" prop:value=move || secret.get()
                 disabled=move || busy.get() on:input=move |e| secret.set(event_target_value(&e)) /></label> })}
-            <div class="msg">{DOCKER_IS_ROOT}</div>
+            <div class="msg">{CONNECT_NOTE}</div>
             <Show when=move || key.get().is_object()><div class="msg" id="host-key">{host_key_question(&label, &key.get())}</div></Show>
             <Show when=move || !err.get().is_empty()><div class="msg ng" id="connect-error">{move || err.get()}</div></Show>
             <div class="bar"><span class="spacer"></span>
@@ -187,14 +191,14 @@ pub fn Remotes(on_switch: impl Fn(User) + 'static + Copy + Send + Sync) -> impl 
     let row = StoredValue::new(row);
     view! {
         <div class="heading"><div><h1>"接続先"</h1>
-            <p>"SSH でログインした先の docker を、この PC の wslc と同じ画面で操作します。"</p></div>
+            <p>"SSH でログインした先の docker か podman を、この PC の wslc と同じ画面で操作します。"</p></div>
             <button class="primary" id="remote-add" disabled=move || !enabled() on:click=move |_| editing.set(Some(Value::Null))>"+ 接続先を追加"</button></div>
         <NoticeBar n=notice />
         <Show when=move || data.with(|d| d["enabled"] == false)>
             <div class="msg">"SSH 接続は無効です。使うには config.toml の [ssh] enabled を true にしてください。"</div></Show>
         <div class="when" id="remote-current"><span class="whenicon">"⇄"</span><div>
             <b>"今の操作の対象"</b>
-            <span>{current.map_or("この PC（wslc）".to_string(), |c| format!("{}（SSH: {}、docker）", c.name, c.label))}</span></div>
+            <span>{remote_state::target_text()}</span></div>
             {(!here).then(|| view! { <span class="spacer"></span><button id="remote-disconnect" on:click=disconnect>"この PC に戻る"</button> })}
         </div>
         <Show when=move || data.with(Value::is_object) && hosts().is_empty()>

@@ -10,7 +10,7 @@ AI エージェント（Claude Code・GitHub Copilot など）向けの作業指
 
 ```text
 crates/wslc-model        wslc の JSON 出力の型と解釈
-crates/wslc-commands     画面操作 → wslc 引数、SSH 接続先の docker への変換（AGENTS.md あり）
+crates/wslc-commands     画面操作 → wslc 引数、SSH 接続先の docker・podman への変換（AGENTS.md あり）
 crates/wslc-runner       wslc と ssh の実行・判定・wslc コマンドログ
 crates/tsumikiwin-shared Web UI と画面アプリで共有する型・計算・文言（wasm32 でもビルドする）
 crates/winauth           Windows 認証・トークン
@@ -71,8 +71,8 @@ cargo clippy -p tsumikiwin-ui --target wasm32-unknown-unknown
 |---|---|
 | `README.md` | 概要、使い方、保存先の要約、開発の始め方、文書の索引。短く保つ |
 | `docs/SPEC.md` | 現在の仕様（モード、機能、構成、セキュリティ、配布） |
-| `docs/COMMANDS.md` | 画面・API ごとに使うコマンドと、`wslc` と `docker` の違い（テストがコードと照合する） |
-| `docs/REMOTE.md` | SSH 接続先の `docker` の操作の仕様 |
+| `docs/COMMANDS.md` | 画面・API ごとに使うコマンドと、`wslc`・`docker`・`podman` の違い（テストがコードと照合する） |
+| `docs/REMOTE.md` | SSH 接続先の `docker`・`podman` の操作の仕様 |
 | `docs/DESIGN_FRONTEND.md` | 現在の画面デザイン方針（配色、配置、部品、文言） |
 | `docs/STORAGE.md` | 保存先・ログ・`config.toml` |
 | `docs/FACTS.md` | 実機で確かめた事実だけ（推測は書かない） |
@@ -101,7 +101,7 @@ cargo clippy -p tsumikiwin-ui --target wasm32-unknown-unknown
 |---|---|
 | コード全般（`.md` だけの修正は除く） | `CHANGELOG.md` |
 | 機能・動作モード・API・コマンドライン引数 | `docs/SPEC.md`、`docs/PLAN.md`（実装・確認が済んだ項目を消す） |
-| API のルート、`wslc` / `docker` の引数 | `docs/COMMANDS.md`（コードより先に直す） |
+| API のルート、`wslc` / `docker` / `podman` の引数 | `docs/COMMANDS.md`（コードより先に直す） |
 | SSH 接続先の動作 | `docs/REMOTE.md`（コードより先に直す） |
 | 起動・ログイン・サービス登録など利用者の操作 | `README.md`、`docs/SPEC.md`、`docs/dist-readme.txt` の 3 つとも |
 | 認証・実行権限 | `docs/SPEC.md` 5 章と、2 章のモードの表 |

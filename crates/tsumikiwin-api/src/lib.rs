@@ -108,7 +108,7 @@ pub struct ApiConfig {
     pub schedule_when: Option<String>,
     /// ユーザー名とパスワードで別のユーザーとして接続できるか（単体モード・`--no-auth` は不可）
     pub other_user: bool,
-    /// SSH で接続した先の docker を操作できるか
+    /// SSH で接続した先の docker・podman を操作できるか
     pub ssh_enabled: bool,
 }
 impl Default for ApiConfig {

@@ -65,8 +65,9 @@ mod tests {
         );
         assert_eq!(urls("192.168.1.5:81->80/tcp, [fd00::1]:82->80", ""), [some("http://192.168.1.5:81"), some("http://[fd00::1]:82")]);
         assert!(urls("80/tcp", "").is_empty() && urls("", "").is_empty());
-        // UDP と範囲は開けない
-        assert_eq!(urls("0.0.0.0:53->53/udp, 0.0.0.0:7000-7002->7000-7002/tcp", ""), [None, None]);
+        // UDP と広い範囲は開けない
+        assert_eq!(urls("0.0.0.0:53->53/udp, 0.0.0.0:7000-7099->7000-7099/tcp", ""), [None, None]);
+        assert_eq!(urls("0.0.0.0:7000-7001->80-81/tcp", ""), [some("http://localhost:7000"), some("http://localhost:7001")]);
     }
 
     #[test]

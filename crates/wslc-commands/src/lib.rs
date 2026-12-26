@@ -4,7 +4,7 @@
 //! なるため、識別子・参照は検証で拒否する（引数インジェクション対策）。
 //! 正式な階層名（`container list` 等）だけを使い、短縮形や別名は使わない（4.2 節）。
 
-mod docker;
+mod engine;
 pub mod ssh;
 
 use std::ffi::OsString;
@@ -20,18 +20,21 @@ pub enum CommandError {
     /// 値は載せない（画面やログに出るため）
     #[error("シークレット {id}: {reason}")]
     Secret { id: String, reason: &'static str },
-    #[error("SSH 接続先の docker では使えません: {0}")]
+    #[error("SSH 接続先では使えません: {0}")]
     Unsupported(String),
 }
 
 /// 実行するコマンド。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Engine {
     /// この PC の `wslc`
     #[default]
     Wslc,
-    /// SSH 接続先の `docker`（[`WslcCommand::to_docker`] で作る）
+    /// SSH 接続先の `docker`（[`WslcCommand::to_engine`] で作る）
     Docker,
+    /// SSH 接続先の `podman`（同じ）
+    Podman,
 }
 
 impl Engine {
@@ -39,6 +42,7 @@ impl Engine {
         match self {
             Engine::Wslc => "wslc",
             Engine::Docker => "docker",
+            Engine::Podman => "podman",
         }
     }
 }
@@ -98,7 +102,7 @@ impl CommandKind {
 /// wslc 実行要求。
 #[derive(Debug, Clone)]
 pub struct WslcCommand {
-    /// `args` がどちらの引数か
+    /// `args` がどれの引数か
     pub engine: Engine,
     /// 例: `["container","stop","--time","10",id]`
     pub args: Vec<OsString>,

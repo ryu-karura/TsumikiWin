@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 use wslc_commands as c;
-use wslc_commands::{ContainerAction as A, WslcCommand};
+use wslc_commands::{ContainerAction as A, Engine, WslcCommand};
 use zeroize::Zeroizing;
 
 const DOC: &str = include_str!("../../../docs/COMMANDS.md");
@@ -87,7 +87,11 @@ fn samples() -> Vec<(&'static str, WslcCommand)> {
 }
 
 fn show(cmd: &WslcCommand) -> String {
-    let args = cmd.args.iter().map(|a| a.to_str().unwrap()).map(|a| if a.contains("; ") { "<スクリプト>" } else { a });
+    let args = cmd.args.iter().map(|a| a.to_str().unwrap()).map(|a| match a {
+        a if a.contains("; ") => "<スクリプト>",
+        a if a.starts_with("{\"") => "<項目>",
+        a => a,
+    });
     std::iter::once(cmd.engine.name()).chain(args).collect::<Vec<_>>().join(" ")
 }
 
@@ -96,8 +100,8 @@ fn command_table_matches_the_code() {
     let want: Vec<String> = samples()
         .iter()
         .map(|(name, cmd)| {
-            let docker = cmd.to_docker().map_or("—".to_string(), |d| format!("`{}`", show(&d)));
-            format!("| `{name}` | `{}` | {docker} |", show(cmd))
+            let to = |e| cmd.to_engine(e).map_or("—".to_string(), |d| format!("`{}`", show(&d)));
+            format!("| `{name}` | `{}` | {} | {} |", show(cmd), to(Engine::Docker), to(Engine::Podman))
         })
         .collect();
     let table = DOC.split("<!-- spec:commands -->").nth(1).and_then(|t| t.split("<!-- /spec:commands -->").next()).expect("表の目印");

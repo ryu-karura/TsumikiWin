@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use wslc_commands::ssh::{SshAuth, SshHost, SshMode};
-use wslc_commands::{self as c, SecretText};
+use wslc_commands::{self as c, Engine, SecretText};
 use wslc_runner::{CancelToken, CommandResult, ErrorClass, Identity, Outcome, Remote};
 
 type St = State<Arc<AppState>>;
@@ -24,9 +24,22 @@ type R<T = Response> = Result<T, ApiError>;
 const KEY: &str = "ssh_hosts";
 const MAX_HOSTS: usize = 50;
 
+/// 接続先で使うコマンド。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum EngineChoice {
+    /// docker を確かめ、使えなければ podman
+    #[default]
+    Auto,
+    Docker,
+    Podman,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Entry {
     name: String,
+    #[serde(default)]
+    engine: EngineChoice,
     #[serde(flatten)]
     host: SshHost,
 }
@@ -120,6 +133,9 @@ pub async fn remove(State(state): St, Authed(s): Authed, Json(b): Json<NameBody>
 
 // ---------- 接続 ----------
 
+/// 使える podman の版（3 系は一覧の形とビルドの引数が違う）。
+const PODMAN_MAJOR: u32 = 4;
+
 /// `ssh -v` の標準エラーから読み取るホスト鍵。
 #[derive(Debug, Clone, PartialEq, Serialize)]
 struct HostKey {
@@ -152,8 +168,18 @@ fn detail(stderr: &str) -> String {
     stderr.lines().map(str::trim).filter(|l| !l.is_empty() && !progress.iter().any(|p| l.starts_with(p))).collect::<Vec<_>>().join("\n")
 }
 
-/// 接続の確認の結果を、利用者への説明にする。`Ok` は Docker Engine が応答した。
-fn diagnose(r: &CommandResult, h: &SshHost) -> Result<(), String> {
+/// `system info` の応答が、使える版の podman のものか。
+fn check_podman(v: &Value) -> Result<(), String> {
+    let version = v["version"]["Version"].as_str().unwrap_or("");
+    match version.split('.').next().and_then(|n| n.parse::<u32>().ok()) {
+        Some(n) if n >= PODMAN_MAJOR => Ok(()),
+        Some(_) => Err(format!("接続先の podman（{version}）は古いため使えません。{PODMAN_MAJOR}.0 以降に更新してください")),
+        None => Err("接続先の podman の応答を読み取れません。接続先で podman info を実行して確かめてください".into()),
+    }
+}
+
+/// 接続の確認の結果を、利用者への説明にする。`Ok` は、接続先のコマンドが使える。
+fn diagnose(r: &CommandResult, h: &SshHost, engine: Engine) -> Result<(), String> {
     let text = detail(&r.stderr);
     let with = |m: &str| if text.is_empty() { m.to_string() } else { format!("{m}\n{text}") };
     if text.contains("REMOTE HOST IDENTIFICATION HAS CHANGED") {
@@ -164,7 +190,9 @@ fn diagnose(r: &CommandResult, h: &SshHost) -> Result<(), String> {
     match &r.outcome {
         Outcome::Success => {
             let v: Value = serde_json::from_str(r.stdout.trim()).unwrap_or_default();
-            if v["Server"].is_object() {
+            if engine == Engine::Podman {
+                check_podman(&v).map_err(|m| with(&m))
+            } else if v["Server"].is_object() {
                 Ok(())
             } else {
                 Err(with("接続先の Docker Engine から応答がありません。起動しているか確かめてください"))
@@ -184,12 +212,25 @@ fn diagnose(r: &CommandResult, h: &SshHost) -> Result<(), String> {
         Outcome::Failure(ErrorClass::AccessDenied) => Err(with(
             "接続先のユーザーに docker を実行する権限がありません。接続先で sudo usermod -aG docker <ユーザー> を実行してから、接続し直してください（docker グループのユーザーは、接続先の管理者と同じ力を持ちます）",
         )),
-        Outcome::Failure(_) if r.exit_code == Some(127) => {
+        Outcome::Failure(_) if engine == Engine::Podman => Err(with(if r.exit_code == Some(NO_COMMAND) {
+            "接続先に podman コマンドがありません。Podman を導入し、SSH でログインしたときの PATH に入っているか確かめてください"
+        } else {
+            "接続先の podman を実行できません。接続先で podman info を実行して確かめてください"
+        })),
+        Outcome::Failure(_) if r.exit_code == Some(NO_COMMAND) => {
             Err(with("接続先に docker コマンドがありません。Docker を導入し、SSH でログインしたときの PATH に入っているか確かめてください"))
         }
         Outcome::Failure(_) => Err(with("接続先の docker から応答がありません。Docker Engine が起動しているか確かめてください")),
         _ => Err(with("SSH で接続できません")),
     }
+}
+
+/// 接続先のシェルが、コマンドが無いときに返す終了コード。
+const NO_COMMAND: u32 = 127;
+
+/// SSH の接続はできて、接続先のコマンドが答えたか。
+fn reached(r: &CommandResult) -> bool {
+    matches!(&r.outcome, Outcome::Success) || matches!(&r.outcome, Outcome::Failure(e) if *e != ErrorClass::Connection)
 }
 
 #[derive(Deserialize)]
@@ -222,13 +263,15 @@ pub async fn connect(State(state): St, Authed(s): Authed, Json(b): Json<ConnectB
         audit(&state, &s, "remote connect", &label, "failure");
         Err(ApiError::new(code, msg))
     };
-    let probe = |mode: SshMode| {
-        let remote = Remote::new(host.clone(), secret.clone(), mode);
+    let probe = |mode: SshMode, engine: Engine| {
+        let cmd = if engine == Engine::Podman { c::system_info() } else { c::version() };
+        let remote = Remote::new(host.clone(), secret.clone(), mode, engine);
         let id = Identity { remote: Some(Arc::new(remote)), ..s.user.identity.clone() };
         let state = &state;
-        async move { state.exec.run(&id, c::version(), CancelToken::new()).await }
+        async move { state.exec.run(&id, cmd, CancelToken::new()).await }
     };
-    let mut r = probe(SshMode::Probe).await;
+    let mut engine = if entry.engine == EngineChoice::Podman { Engine::Podman } else { Engine::Docker };
+    let mut r = probe(SshMode::Probe, engine).await;
     if is_unknown_host(&r.stderr) {
         let Some(key) = host_key(&r.stderr) else {
             return refuse(StatusCode::BAD_GATEWAY, format!("ホスト鍵を読み取れません\n{}", detail(&r.stderr)));
@@ -237,25 +280,39 @@ pub async fn connect(State(state): St, Authed(s): Authed, Json(b): Json<ConnectB
             let msg = "初めて接続するホストです。鍵の指紋を確認してください";
             return Ok((StatusCode::CONFLICT, Json(json!({ "ok": false, "error": msg, "host_key": key }))).into_response());
         }
-        let accepted = probe(SshMode::AcceptKey).await;
+        let accepted = probe(SshMode::AcceptKey, engine).await;
         if host_key(&accepted.stderr).as_ref() != Some(&key) {
             return refuse(
                 StatusCode::CONFLICT,
                 "確認した後にホスト鍵が変わったため、接続を中止しました。この PC で ssh-keygen -R <ホスト> を実行して登録された鍵を消し、接続先の管理者に確かめてください".into(),
             );
         }
-        r = probe(SshMode::Probe).await;
+        r = probe(SshMode::Probe, engine).await;
         if is_unknown_host(&r.stderr) {
             let msg =
                 "ホスト鍵を登録できません。踏み台を使うときは、この PC のターミナルから一度 ssh で接続して、踏み台の鍵を登録してください";
             return refuse(StatusCode::BAD_GATEWAY, format!("{msg}\n{}", detail(&r.stderr)));
         }
     }
-    if let Err(msg) = diagnose(&r, &host) {
+    let mut result = diagnose(&r, &host, engine);
+    if entry.engine == EngineChoice::Auto && result.is_err() && reached(&r) {
+        let p = probe(SshMode::Probe, Engine::Podman).await;
+        let podman = diagnose(&p, &host, Engine::Podman);
+        let (no_docker, no_podman) = (r.exit_code == Some(NO_COMMAND), p.exit_code == Some(NO_COMMAND));
+        // docker コマンドはあるが使えないときは、podman も使えなければ docker の理由を伝える
+        if podman.is_ok() || (no_docker && !no_podman) {
+            (r, engine, result) = (p, Engine::Podman, podman);
+        } else if no_docker {
+            result = Err(
+                "接続先に docker コマンドも podman コマンドもありません。どちらかを導入し、SSH でログインしたときの PATH に入っているか確かめてください".into(),
+            );
+        }
+    }
+    if let Err(msg) = result {
         return refuse(StatusCode::BAD_GATEWAY, msg);
     }
-    let info = RemoteInfo { name: entry.name, label: label.clone(), open_host: open_host(&r.stderr, &host) };
-    Ok(switch(&state, &s, "remote connect", &label, Some((info, Arc::new(Remote::new(host, secret, SshMode::Run))))))
+    let info = RemoteInfo { name: entry.name, label: label.clone(), open_host: open_host(&r.stderr, &host), engine };
+    Ok(switch(&state, &s, "remote connect", &label, Some((info, Arc::new(Remote::new(host, secret, SshMode::Run, engine))))))
 }
 
 pub async fn disconnect(State(state): St, Authed(s): Authed) -> R {

@@ -1,18 +1,22 @@
-//! SSH 接続先の docker の実行（偽の ssh）。
+//! SSH 接続先の docker・podman の実行（偽の ssh）。
 #![cfg(unix)]
 
 use std::sync::Arc;
 use wslc_commands as c;
 use wslc_commands::ssh::{SshAuth, SshHost, SshMode};
+use wslc_commands::Engine;
 use wslc_runner::*;
 
 fn runner() -> Runner<StdSpawner> {
     Runner::new(StdSpawner, "/nonexistent/wslc", 4).with_pty_host(env!("CARGO_BIN_EXE_fake-wslc")).with_ssh(env!("CARGO_BIN_EXE_fake-ssh"))
 }
 fn at(host: &str, secret: Option<&str>, mode: SshMode) -> Identity {
+    with(Engine::Docker, host, secret, mode)
+}
+fn with(engine: Engine, host: &str, secret: Option<&str>, mode: SshMode) -> Identity {
     let auth = if secret.is_some() { SshAuth::Password } else { SshAuth::Key };
     let host = SshHost { host: host.into(), auth, ..Default::default() };
-    let remote = Remote::new(host, secret.map(|s| c::SecretText::new(s.into())), mode);
+    let remote = Remote::new(host, secret.map(|s| c::SecretText::new(s.into())), mode, engine);
     Identity { remote: Some(Arc::new(remote)), ..Default::default() }
 }
 async fn run(id: &Identity, cmd: WslcCommand) -> CommandResult {
@@ -30,10 +34,23 @@ async fn docker_runs_at_the_destination() {
 }
 
 #[tokio::test]
+async fn podman_runs_at_the_destination() {
+    let id = with(Engine::Podman, "podman", None, SshMode::Run);
+    let r = run(&id, c::container_list(true)).await;
+    assert_eq!(wslc_model::parse_list::<wslc_model::ContainerSummary>(&r.stdout).unwrap().len(), 2, "{}", r.stderr);
+    let spec = serde_json::from_str(r#"{"context":"/src","secrets":[{"id":"a","type":"value","value":"v'x"}]}"#).unwrap();
+    let r = run(&id, c::image_build(&spec).unwrap()).await;
+    assert!(r.stdout.contains("a=v'x\n"), "{} {}", r.stdout, r.stderr);
+    // docker は無い
+    let r = run(&at("podman", None, SshMode::Run), c::version()).await;
+    assert_eq!(r.exit_code, Some(127));
+}
+
+#[tokio::test]
 async fn unsupported_and_misdirected_commands_do_not_start() {
     let r = run(&at("srv", None, SshMode::Run), c::session_list()).await;
-    assert!(matches!(r.outcome, Outcome::LaunchError(_)) && r.stderr.contains("接続先の docker では使えません"));
-    let r = run(&Identity::default(), c::container_list(true).to_docker().unwrap()).await;
+    assert!(matches!(r.outcome, Outcome::LaunchError(_)) && r.stderr.contains("接続先では使えません"));
+    let r = run(&Identity::default(), c::container_list(true).to_engine(Engine::Docker).unwrap()).await;
     assert!(matches!(r.outcome, Outcome::LaunchError(_)));
 }
 

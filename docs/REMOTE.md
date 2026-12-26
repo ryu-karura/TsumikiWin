@@ -1,25 +1,28 @@
-# SSH 接続先の docker の操作（仕様）
+# SSH 接続先の docker / podman の操作（仕様）
 
-SSH でログインした先に `docker` を実行する権限があれば、この PC の `wslc` と同じ画面で操作できるようにする機能の仕様。
-使うコマンドと、`wslc` と `docker` の違いは `COMMANDS.md`。
+SSH でログインした先で `docker` か `podman` を実行できれば、この PC の `wslc` と同じ画面で操作できるようにする機能の仕様。
+使うコマンドと、`wslc`・`docker`・`podman` の違いは `COMMANDS.md`。
 
 ## 1. 目的と範囲
 
-- この PC から SSH で接続し、接続先の `docker` を、この PC の `wslc` と同じ画面・同じ操作で扱う
-- 接続先に要るもの：SSH サーバー、`docker` コマンド、ログインするユーザーが `sudo` なしで `docker` を実行できること（`docker` グループなど）。TsumikiWin のインストールは要らない
-- 対象は、ログインシェルが POSIX 系（`sh`・`bash`・`zsh`・`fish`）の Linux と macOS。Docker Engine 20.10 以降。イメージのビルドは buildx（BuildKit）が要る
-- 行わないこと：`sudo` の実行、接続先への `docker` の導入、Windows の接続先、Podman の動作保証
+- この PC から SSH で接続し、接続先の `docker` か `podman` を、この PC の `wslc` と同じ画面・同じ操作で扱う
+- 接続先に要るもの：SSH サーバーと、次のどちらか。
+  - `docker` コマンドと、ログインするユーザーが `sudo` なしで実行できる権限（`docker` グループなど）
+  - `podman` コマンド。root 以外のユーザーでもよい
+- 接続先に TsumikiWin のインストールは要らない
+- 対象は、ログインシェルが POSIX 系（`sh`・`bash`・`zsh`・`fish`）の Linux と macOS。Docker Engine 20.10 以降（イメージのビルドは buildx（BuildKit）が要る）か、Podman 4.0 以降
+- 行わないこと：`sudo` の実行、接続先への `docker`・`podman` の導入、Windows の接続先、Podman の Pod の操作
 
 ## 2. 方式
 
 ```text
-画面 ─ TsumikiWin のサーバー ─ ssh.exe（ログイン中の本人のトークン） ─ SSH ─ 接続先の sshd ─ docker
+画面 ─ TsumikiWin のサーバー ─ ssh.exe（ログイン中の本人のトークン） ─ SSH ─ 接続先の sshd ─ docker / podman
 ```
 
 - Windows に付属の OpenSSH クライアント（`%SystemRoot%\System32\OpenSSH\ssh.exe`）を、`wslc` と同じ仕組み（`Spawner`）で起動する。独自の SSH の実装は持たない
 - 本人の `%USERPROFILE%\.ssh` の `config`・鍵・`known_hosts` と、`ssh-agent` をそのまま使う
 - 1 回の操作で SSH 接続を 1 本張り、終わったら閉じる（Windows の OpenSSH は接続の共有 `ControlMaster` に対応しない）
-- 画面の操作を `wslc` の引数にする処理は共通。`WslcCommand::to_docker` で `docker` の引数に直してから、SSH で送る。変換表は `COMMANDS.md` 3 章
+- 画面の操作を `wslc` の引数にする処理は共通。`WslcCommand::to_engine` で `docker` か `podman` の引数に直してから、SSH で送る。変換表は `COMMANDS.md` 3 章
 - SSH は、接続先に 1 本の文字列しか渡せず、接続先のログインシェルがそれを解釈する。文字列にするのは `wslc-commands` の `ssh.rs` だけで行い、すべての引数を引用する（`'` と `\` は引用の外で `\'` と `\\` にする。`fish` でも同じ意味になる）
 
 ## 3. 接続先の登録
@@ -33,6 +36,7 @@ SSH でログインした先に `docker` を実行する権限があれば、こ
 | ユーザー | 空なら `~/.ssh/config` か、Windows のユーザー名 |
 | ポート | 空なら `~/.ssh/config` か 22 |
 | 秘密鍵 | この PC の絶対パス。空なら `~/.ssh/config`・既定の鍵・`ssh-agent` |
+| コマンド | 自動（`auto`。既定）・docker・podman。自動の決め方は 4 章 |
 | 認証 | 下の 3 つから選ぶ |
 
 | 認証 | 使うもの | 接続のときの入力 |
@@ -52,16 +56,21 @@ SSH でログインした先に `docker` を実行する権限があれば、こ
    - 確認するまで認証を行わない（パスワードを送らない）
    - 加えるときも、認証をしない接続（`PreferredAuthentications=none`）で行い、表示した指紋と違えば中止する
    - 登録済みの鍵と違うときは、認める選択肢を出さずに断る
-4. `docker version` を実行し、Docker Engine から応答があることを確かめる
+4. 使うコマンドを確かめる
+   - docker：`docker version` に Docker Engine（`Server`）の応答があること
+   - podman：`podman system info` が成功し、4.0 以降であること
+   - 自動：docker を確かめ、使えなければ podman を確かめる。両方使えるときは docker にする。`docker` という名前で podman を呼ぶ環境（`podman-docker`）は podman になる
 5. 画面の操作の対象が接続先に切り替わる
 
 | 確認の結果 | 表示 |
 |---|---|
 | 認証できない | 鍵・パスワードの確認 |
-| `docker` が無い（終了コード 127） | `docker` の導入と PATH の確認 |
-| 権限が無い | `docker` グループへの追加（`sudo usermod -aG docker <ユーザー>`）の案内 |
+| コマンドが無い（終了コード 127） | 導入と PATH の確認。自動では、両方とも無いとき |
+| docker の権限が無い | `docker` グループへの追加（`sudo usermod -aG docker <ユーザー>`）の案内 |
 | Docker Engine が動いていない | 起動の確認 |
+| podman が 4.0 より古い | 版と、更新の案内 |
 
+- 自動で docker が使えない理由があり（権限が無いなど）、podman も使えないときは、docker の理由を表示する
 - 切り替えると、画面のセッション ID と CSRF トークンを作り直す。ほかのタブに残った切り替え前の画面からの操作は、CSRF の検査で断られる（この PC のつもりで接続先を操作する事故を防ぐ）。ログインの有効期限は引き継ぐ
 - 「この PC に戻る」・ログアウト・セッションの期限切れ・TsumikiWin の終了で、接続先の情報（入力したパスワードを含む）をメモリから消す。次の起動では、この PC から始まる
 - 途中で認証に失敗するようになったら、以後の要求は SSH 接続をせずに断る（自動更新で失敗を繰り返して、接続先のアカウントがロックされるのを防ぐ）。接続し直すと戻る
@@ -76,15 +85,20 @@ SSH でログインした先に `docker` を実行する権限があれば、こ
 | ビルド | フォルダ・Dockerfile・シークレットのファイルは、**接続先の絶対パス**。環境変数で渡すシークレットは、接続先の環境変数 |
 | エクスポート・インポート、保存先のフォルダ（bind マウント） | ファイルとフォルダは **接続先の絶対パス**。履歴のファイルの有無は確かめない |
 | 公開ポートのリンク | 接続先のホスト名で開く。接続先のループバック（`127.0.0.1`・`::1`）だけで待ち受けるポートは、リンクにしない |
-| 自動起動 | 対象外。接続先では再起動ポリシー（`always`・`unless-stopped`）を使う |
+| 自動起動 | 対象外。接続先では再起動ポリシーを使う（docker は `always`・`unless-stopped`、podman は `always` と `podman-restart` サービス） |
 | スケジュール | 対象外。無人で認証するには秘密の保存が要るため |
 | サービス、更新 | 接続先に関わらず、この PC の TsumikiWin が対象 |
 | wslc セッションの一覧・終了 | 使えない |
 
-- 操作の対象を取り違えないように、接続先を操作している間は、トップバーとサイドバーに `SSH: <ユーザー>@<ホスト>` を常に出す
-- 接続先ごとに分けるデータ：ジョブ、コンソール、実行設定の履歴、エクスポートの履歴、接続図に登録した通信、リソース使用量。共通のデータ：テンプレート、開かないポートなどの設定
-- ログとイベントは、端末を割り当てて（`ssh -tt`）実行する。画面を閉じると、接続先の `docker` も終わる
-- ジョブを取り消すと SSH を切断する。接続先の `docker` は、次に出力するときに終わる。`docker container exec` で始めたコンテナの中の処理は残ることがある
+- podman では、次のことが違う
+  - レジストリ名の無いイメージ（`nginx`）は、接続先の `registries.conf` の設定で探す。見つからなければ `docker.io/library/nginx` のように書く
+  - root 以外のユーザーは、既定では 1024 より小さいポートを公開できない
+  - TsumikiWin の外で作った、既定のネットワークが `pasta`・`slirp4netns` のコンテナは、ネットワークの接続を変えられない。接続図では断り、「作り直し」を案内する。作り直すと変えられるようになる
+  - 接続先のユーザーがログアウトすると、root 以外のコンテナは止まることがある。接続の画面で `loginctl enable-linger` を案内する
+- 操作の対象を取り違えないように、接続先を操作している間は、トップバーとサイドバーに `SSH: <ユーザー>@<ホスト>` を常に出す。使っているコマンド（docker か podman）は、状態ランプと「接続先」画面に出す
+- 接続先と使うコマンドの組ごとに分けるデータ：ジョブ、コンソール、実行設定の履歴、エクスポートの履歴、接続図に登録した通信、リソース使用量。共通のデータ：テンプレート、開かないポートなどの設定
+- ログとイベントは、端末を割り当てて（`ssh -tt`）実行する。画面を閉じると、接続先の `docker`・`podman` も終わる
+- ジョブを取り消すと SSH を切断する。接続先のコマンドは、次に出力するときに終わる。`container exec` で始めたコンテナの中の処理は残ることがある
 
 ## 6. セキュリティ
 
@@ -93,7 +107,7 @@ SSH でログインした先に `docker` を実行する権限があれば、こ
 - 接続先に渡す秘密（レジストリのパスワード、シークレットの値）は、SSH の標準入力で渡す。接続先のプロセス一覧に出ない
 - エージェントの転送・X11 の転送・ポートの転送・ローカルコマンドは、`~/.ssh/config` に書いてあっても使わない
 - ホスト鍵は必ず検査する（`StrictHostKeyChecking=yes`）
-- `docker` を実行できるユーザーは、接続先の管理者と同じ力を持つ。接続の画面にその旨を出す
+- `docker` を実行できるユーザーは、接続先の管理者と同じ力を持つ。接続の画面にその旨を出す。podman は、ログインしたユーザーの権限で動く
 - 接続・切断・登録・削除は監査（event_id 1100）に残す
 - `config.toml` の `[ssh] enabled = false` で、この機能を止められる
 
@@ -107,4 +121,4 @@ SSH でログインした先に `docker` を実行する権限があれば、こ
 | `POST /api/remotes/connect` | 接続（`name`、`secret`、`fingerprint`）。初めてのホストは 409 と `host_key`（種類と指紋）を返す。成功すると新しい Cookie と `csrf_token`、`user` を返す |
 | `POST /api/remotes/disconnect` | この PC に戻る。応答は接続と同じ |
 
-`user`（`/api/auth/me` も同じ）の `remote` は、この PC なら `null`、接続先なら `{ name, label, open_host }`。
+`user`（`/api/auth/me` も同じ）の `remote` は、この PC なら `null`、接続先なら `{ name, label, open_host, engine }`（`engine` は `docker` か `podman`）。
