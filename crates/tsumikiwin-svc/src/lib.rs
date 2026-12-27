@@ -237,24 +237,21 @@ fn spawn_schedule(state: &Arc<AppState>, cfg: &Config, o: &Options) -> Option<to
     }
     #[cfg(windows)]
     if o.service {
-        let group = cfg.auth.allowed_group.clone();
-        return Some(tokio::spawn(run_loop(state.clone(), move || {
-            let group = group.clone();
-            async move { tokio::task::spawn_blocking(move || signed_in_users(&group)).await.unwrap_or_default() }
+        return Some(tokio::spawn(run_loop(state.clone(), || async {
+            tokio::task::spawn_blocking(signed_in_users).await.unwrap_or_default()
         })));
     }
     let _ = state;
     None
 }
 
-/// Windows にサインインしている、許可グループのメンバー（サービスのみ）。
+/// Windows にサインインしているユーザー（サービスのみ）。
 #[cfg(windows)]
-fn signed_in_users(group: &str) -> Vec<Arc<winauth::UserContext>> {
+fn signed_in_users() -> Vec<Arc<winauth::UserContext>> {
     winauth::windows::signed_in_sessions()
         .into_iter()
-        .filter_map(|id| match winauth::windows::session_user(id, group) {
+        .filter_map(|id| match winauth::windows::session_user(id) {
             Ok(ctx) => Some(Arc::new(ctx)),
-            Err(winauth::AuthError::NotAllowed) => None,
             Err(e) => {
                 tracing::debug!("端末セッション {id} のユーザーを確認できません: {e}");
                 None
@@ -285,15 +282,14 @@ fn spawn_autostart(state: &Arc<AppState>, cfg: &Config, o: &Options, logons: Opt
     #[cfg(windows)]
     if o.service {
         let state = state.clone();
-        let group = cfg.auth.allowed_group.clone();
         tokio::spawn(async move {
             for id in tokio::task::spawn_blocking(winauth::windows::signed_in_sessions).await.unwrap_or_default() {
-                autostart_session(&state, &group, id, Trigger::ServiceStart).await;
+                autostart_session(&state, id, Trigger::ServiceStart).await;
             }
             let Some(mut rx) = logons else { return };
             while let Some(id) = rx.recv().await {
-                let (state, group) = (state.clone(), group.clone());
-                tokio::spawn(async move { autostart_session(&state, &group, id, Trigger::Logon).await });
+                let state = state.clone();
+                tokio::spawn(async move { autostart_session(&state, id, Trigger::Logon).await });
             }
         });
         return;
@@ -303,14 +299,9 @@ fn spawn_autostart(state: &Arc<AppState>, cfg: &Config, o: &Options, logons: Opt
 
 /// 端末セッションにサインインしているユーザー本人のトークンで自動起動する（サービスのみ）。
 #[cfg(windows)]
-async fn autostart_session(state: &Arc<AppState>, group: &str, session_id: u32, trigger: tsumikiwin_api::autostart::Trigger) {
-    let g = group.to_string();
-    let ctx = match tokio::task::spawn_blocking(move || winauth::windows::session_user(session_id, &g)).await {
+async fn autostart_session(state: &Arc<AppState>, session_id: u32, trigger: tsumikiwin_api::autostart::Trigger) {
+    let ctx = match tokio::task::spawn_blocking(move || winauth::windows::session_user(session_id)).await {
         Ok(Ok(ctx)) => ctx,
-        Ok(Err(winauth::AuthError::NotAllowed)) => {
-            tracing::debug!("端末セッション {session_id} のユーザーは許可グループ外のため、自動起動しません");
-            return;
-        }
         Ok(Err(e)) => {
             tracing::warn!("端末セッション {session_id} のユーザーを確認できません: {e}");
             return;
@@ -368,14 +359,13 @@ fn no_auth_user() -> winauth::UserContext {
 #[cfg(windows)]
 struct PeerUser {
     port: u16,
-    group: String,
 }
 #[cfg(windows)]
 impl tsumikiwin_api::LocalUser for PeerUser {
     fn logon(&self, peer: SocketAddr) -> tsumikiwin_api::BoxFuture<'_, Result<winauth::UserContext, winauth::AuthError>> {
-        let (port, group) = (self.port, self.group.clone());
+        let port = self.port;
         Box::pin(async move {
-            tokio::task::spawn_blocking(move || winauth::windows::peer_user(peer, port, &group))
+            tokio::task::spawn_blocking(move || winauth::windows::peer_user(peer, port))
                 .await
                 .map_err(|e| winauth::AuthError::Other(e.to_string()))?
                 .inspect_err(|e| tracing::warn!("現在のユーザーでの接続を拒否しました: {e}"))
@@ -391,7 +381,7 @@ fn local_user(cfg: &Config, o: &Options) -> Result<Option<Arc<dyn tsumikiwin_api
     #[cfg(windows)]
     if o.service {
         let port = cfg.server.bind.parse::<SocketAddr>()?.port();
-        return Ok(Some(Arc::new(PeerUser { port, group: cfg.auth.allowed_group.clone() })));
+        return Ok(Some(Arc::new(PeerUser { port })));
     }
     let _ = cfg;
     Ok(None)
@@ -417,7 +407,6 @@ fn build_backends(cfg: &Config, o: &Options) -> Result<(Arc<dyn tsumikiwin_api::
         bail!("--dev-auth は Windows 本番ビルドでは使えません");
     }
     let auth = winauth::windows::WindowsAuthenticator {
-        allowed_group: cfg.auth.allowed_group.clone(),
         logon_type: if cfg.auth.logon_type == "batch" { winauth::LogonType::Batch } else { winauth::LogonType::Interactive },
         allow_admin_mode: cfg.auth.allow_admin_mode,
     };

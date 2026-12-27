@@ -172,9 +172,6 @@ fn Login(on_ok: impl Fn(User) + 'static + Copy + Send + Sync) -> impl IntoView {
                 disabled=move || busy.get() || !loaded.get() || blocked() || (other.get() && account.get().is_empty())>
                 {move || if other.get() { "接続" } else { "現在のユーザーで接続" }}
             </button>
-            <Show when=move || can_other.get()>
-                <p class="fine">"許可グループ TsumikiWinUsers のメンバーのみ利用できます。"</p>
-            </Show>
         </form></div>
     }
 }

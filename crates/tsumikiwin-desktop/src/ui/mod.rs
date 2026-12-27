@@ -488,9 +488,6 @@ impl App {
                 .disabled(self.login.busy || !loaded || (!current && !other_ok))
                 .on_click(cx.listener(|app, _, w, cx| app.submit_login(w, cx))),
         );
-        if other_ok {
-            card = card.child(muted("許可グループ TsumikiWinUsers のメンバーのみ利用できます。"));
-        }
         div().size_full().flex().items_center().justify_center().bg(rgb(NAV)).child(card).into_any_element()
     }
 

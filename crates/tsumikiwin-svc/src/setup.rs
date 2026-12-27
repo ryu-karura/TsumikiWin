@@ -3,10 +3,9 @@
 //! 管理者権限（昇格したコマンドプロンプトまたは PowerShell）で実行する。やること：
 //! 1. EXE を `%ProgramFiles%\TsumikiWin\` へコピー
 //! 2. 保存先（コピー先と同じフォルダ）の `data\` と `logs\` を作り、SYSTEM と Administrators だけに権限を絞る
-//! 3. 許可グループ `TsumikiWinUsers` を作り、実行したユーザーを追加
-//! 4. イベントログのソースを登録
-//! 5. サービス登録（自動・遅延開始、WSL サービスに依存、失敗時は 1 分後に再起動）と起動
-//! 6. 初回起動で作られた自己署名証明書を、このコンピューターの信頼ストアへ登録
+//! 3. イベントログのソースを登録
+//! 4. サービス登録（自動・遅延開始、WSL サービスに依存、失敗時は 1 分後に再起動）と起動
+//! 5. 初回起動で作られた自己署名証明書を、このコンピューターの信頼ストアへ登録
 
 use anyhow::{bail, Context, Result};
 use std::path::PathBuf;
@@ -14,7 +13,6 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use crate::service_ctl::SERVICE_NAME as SERVICE;
-const GROUP: &str = "TsumikiWinUsers";
 const EVENT_KEY: &str = r"HKLM\SYSTEM\CurrentControlSet\Services\EventLog\Application\TsumikiWin";
 
 pub(crate) fn program_dir() -> PathBuf {
@@ -132,17 +130,6 @@ fn install_inner() -> Result<()> {
         }
     }
 
-    step(&format!("許可グループ {GROUP} を作成（既にあれば何もしない）"));
-    run("net.exe", &["localgroup", GROUP, "/add", "/comment:TsumikiWin users"], true);
-    if let (Some(dom), Some(user)) = (std::env::var_os("USERDOMAIN"), std::env::var_os("USERNAME")) {
-        let account = format!("{}\\{}", dom.to_string_lossy(), user.to_string_lossy());
-        if run("net.exe", &["localgroup", GROUP, &account, "/add"], true) {
-            println!("  {account} を {GROUP} に追加しました");
-        } else {
-            println!("  {account} は既に {GROUP} のメンバーか、追加できませんでした");
-        }
-    }
-
     step("イベントログのソースを登録");
     run(
         "reg.exe",
@@ -185,8 +172,7 @@ fn install_inner() -> Result<()> {
         println!("  証明書がまだ作られていません。サービスのログ（{}）を確認してください", paths.app_logs().display());
     }
 
-    println!("\n完了しました。ブラウザーで https://localhost:47800/ を開き、Windows アカウントでログインしてください。");
-    println!("ログインできるのは {GROUP} のメンバー（実行したユーザーは追加済み）です。追加: net localgroup {GROUP} <ユーザー名> /add");
+    println!("\n完了しました。ブラウザーで https://localhost:47800/ を開き、「現在のユーザー」（パスワード不要）か Windows アカウントで接続してください。");
     Ok(())
 }
 
@@ -221,7 +207,6 @@ fn uninstall_inner() -> Result<()> {
 
     println!("\n撤去しました。次のものは残してあります（不要なら手動で削除してください）：");
     println!("  実行ファイル・設定・データ・ログ: {}", program_dir().display());
-    println!("  許可グループ: {GROUP}（net localgroup {GROUP} /delete）");
     Ok(())
 }
 

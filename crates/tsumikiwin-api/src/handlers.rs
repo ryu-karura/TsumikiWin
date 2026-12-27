@@ -247,7 +247,7 @@ pub async fn login_current(State(state): St, parts: axum::http::request::Parts) 
             let (code, msg) = match e {
                 AuthError::NotAllowed => (
                     StatusCode::FORBIDDEN,
-                    "現在のユーザーでは接続できません。利用を許可されたアカウントか確かめるか、ユーザー名とパスワードで接続してください",
+                    "現在のユーザーでは接続できません。Windows にサインインしているユーザーで開いた画面から接続するか、ユーザー名とパスワードで接続してください",
                 ),
                 _ => (StatusCode::INTERNAL_SERVER_ERROR, "現在のユーザーを確認できません。ユーザー名とパスワードで接続してください"),
             };

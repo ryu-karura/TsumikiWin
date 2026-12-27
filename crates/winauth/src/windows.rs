@@ -14,11 +14,10 @@ use windows::Win32::NetworkManagement::IpHelper::{
 use windows::Win32::Networking::WinSock::{AF_INET, AF_INET6};
 use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows::Win32::Security::{
-    CheckTokenMembership, CreateWellKnownSid, DuplicateTokenEx, GetTokenInformation, LogonUserW, LookupAccountNameW, LookupAccountSidW,
-    SecurityImpersonation, TokenElevation, TokenElevationType, TokenElevationTypeFull, TokenElevationTypeLimited, TokenImpersonation,
-    TokenLinkedToken, TokenPrimary, TokenUser, WinBuiltinAdministratorsSid, LOGON32_LOGON_BATCH, LOGON32_LOGON_INTERACTIVE,
-    LOGON32_PROVIDER_DEFAULT, PSID, SID_NAME_USE, TOKEN_ACCESS_MASK, TOKEN_ALL_ACCESS, TOKEN_ELEVATION, TOKEN_ELEVATION_TYPE,
-    TOKEN_LINKED_TOKEN, TOKEN_QUERY, TOKEN_USER,
+    CheckTokenMembership, CreateWellKnownSid, DuplicateTokenEx, GetTokenInformation, LogonUserW, LookupAccountSidW, SecurityImpersonation,
+    TokenElevation, TokenElevationType, TokenElevationTypeFull, TokenElevationTypeLimited, TokenImpersonation, TokenLinkedToken,
+    TokenPrimary, TokenUser, WinBuiltinAdministratorsSid, LOGON32_LOGON_BATCH, LOGON32_LOGON_INTERACTIVE, LOGON32_PROVIDER_DEFAULT, PSID,
+    SID_NAME_USE, TOKEN_ACCESS_MASK, TOKEN_ALL_ACCESS, TOKEN_ELEVATION, TOKEN_ELEVATION_TYPE, TOKEN_LINKED_TOKEN, TOKEN_QUERY, TOKEN_USER,
 };
 use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::System::RemoteDesktop::{
@@ -110,32 +109,6 @@ fn builtin_admins_sid() -> Vec<u8> {
     buf
 }
 
-fn group_sid(name: &str) -> Option<Vec<u8>> {
-    let n = wide(name);
-    let (mut sl, mut dl, mut us) = (0u32, 0u32, SID_NAME_USE::default());
-    unsafe {
-        let _ = LookupAccountNameW(PCWSTR::null(), PCWSTR(n.as_ptr()), None, &mut sl, None, &mut dl, &mut us);
-    }
-    if sl == 0 {
-        return None;
-    }
-    let mut sid = vec![0u8; sl as usize];
-    let mut dom = vec![0u16; dl as usize];
-    unsafe {
-        LookupAccountNameW(
-            PCWSTR::null(),
-            PCWSTR(n.as_ptr()),
-            Some(PSID(sid.as_mut_ptr() as *mut c_void)),
-            &mut sl,
-            Some(PWSTR(dom.as_mut_ptr())),
-            &mut dl,
-            &mut us,
-        )
-        .ok()?;
-    }
-    Some(sid)
-}
-
 fn sid_string(token: HANDLE) -> windows::core::Result<String> {
     let b = token_info::<TOKEN_USER>(token, TokenUser)?;
     let tu = unsafe { &*(b.as_ptr() as *const TOKEN_USER) };
@@ -164,7 +137,6 @@ fn profile_dir(token: HANDLE) -> Option<std::path::PathBuf> {
 
 #[derive(Debug, Clone)]
 pub struct WindowsAuthenticator {
-    pub allowed_group: String,
     pub logon_type: LogonType,
     pub allow_admin_mode: bool,
 }
@@ -205,13 +177,7 @@ impl WindowsAuthenticator {
         }
         let logon = Token(raw);
 
-        // 許可グループ（権限は偽装トークンで確認する）
         let imp = dup(logon.0, false).map_err(|e| AuthError::Other(e.to_string()))?;
-        let gsid = group_sid(&self.allowed_group)
-            .ok_or_else(|| AuthError::Other(format!("許可グループ {} が存在しません", self.allowed_group)))?;
-        if !is_member(imp.0, PSID(gsid.as_ptr() as *mut c_void)) {
-            return Err(AuthError::NotAllowed);
-        }
 
         // UAC：制限／昇格の 2 つのトークンを整理する（8.5 節。実機確認 V-01）
         let et = elevation_type(logon.0).map_err(|e| AuthError::Other(e.to_string()))?;
@@ -373,8 +339,8 @@ fn process_owner(pid: u32) -> windows::core::Result<(String, u32)> {
 ///
 /// - 接続元プロセスの持ち主と、その端末セッションにサインインしているユーザーが同じときだけ通す
 ///   （`runas` で起動したブラウザーやセッション 0 のサービスは拒否する）
-/// - トークンは [`session_user`] と同じ（非昇格、許可グループのメンバーだけ）
-pub fn peer_user(peer: SocketAddr, server_port: u16, allowed_group: &str) -> Result<UserContext, AuthError> {
+/// - トークンは [`session_user`] と同じ（非昇格）。グループの所属は確かめない
+pub fn peer_user(peer: SocketAddr, server_port: u16) -> Result<UserContext, AuthError> {
     let pid = peer_pid(peer, server_port).ok_or_else(|| AuthError::Other("接続元のプロセスが見つかりません".into()))?;
     let (sid, session) = process_owner(pid).map_err(|e| AuthError::Other(format!("接続元プロセス {pid} を確認できません: {e}")))?;
     // 確認の間にプロセス ID が再利用されていないこと
@@ -384,7 +350,7 @@ pub fn peer_user(peer: SocketAddr, server_port: u16, allowed_group: &str) -> Res
     if session == 0 {
         return Err(AuthError::NotAllowed);
     }
-    let ctx = session_user(session, allowed_group)?;
+    let ctx = session_user(session)?;
     if ctx.sid != sid {
         return Err(AuthError::NotAllowed);
     }
@@ -395,17 +361,11 @@ pub fn peer_user(peer: SocketAddr, server_port: u16, allowed_group: &str) -> Res
 /// サービス（LocalSystem）からだけ使える。コンテナの自動起動に使い、パスワードは扱わない。
 ///
 /// - 得られるのはサインインで作られた通常のトークン（UAC が有効なら制限トークン）。昇格トークンは使わない
-/// - 許可グループに属していなければ `NotAllowed`
 /// - プロファイルはサインインで読み込まれているため、ここでは読み込まない
-pub fn session_user(session_id: u32, allowed_group: &str) -> Result<UserContext, AuthError> {
+pub fn session_user(session_id: u32) -> Result<UserContext, AuthError> {
     let mut raw = HANDLE::default();
     unsafe { WTSQueryUserToken(session_id, &mut raw) }.map_err(|e| AuthError::Other(format!("WTSQueryUserToken: {e}")))?;
     let token = Token(raw);
-    let imp = dup(token.0, false).map_err(|e| AuthError::Other(e.to_string()))?;
-    let gsid = group_sid(allowed_group).ok_or_else(|| AuthError::Other(format!("許可グループ {allowed_group} が存在しません")))?;
-    if !is_member(imp.0, PSID(gsid.as_ptr() as *mut c_void)) {
-        return Err(AuthError::NotAllowed);
-    }
     let primary = dup(token.0, true).map_err(|e| AuthError::Other(e.to_string()))?;
     let sid = sid_string(primary.0).map_err(|e| AuthError::Other(e.to_string()))?;
     let (user, domain) = token_account(primary.0).map_err(|e| AuthError::Other(format!("LookupAccountSidW: {e}")))?;

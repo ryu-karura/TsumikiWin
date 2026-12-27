@@ -99,7 +99,7 @@ SSH でログインした先の `docker` と `podman` も、同じ画面で操�
 | `tsumikiwin-shared` | Web UI と画面アプリで共有する型・計算・文言（接続図の配置、テンプレート、スケジュールと結果の表示、ポートの URL など） |
 | `wslc-commands` | 画面操作 → wslc 引数と、SSH 接続先の `docker`・`podman` への変換（シェル文字列を作らない引数ビルダー、引数インジェクション検証、ログ用の伏せ字表示） |
 | `wslc-runner` | wslc の子プロセス実行と、SSH の通信（`russh`。補助プロセス `ssh-client` の中で行う）。終了コード判定、一部失敗の突合、タイムアウト、ストリーム、対話端末（ConPTY）、wslc コマンドログ。Windows は `CreateProcessAsUserW` + Job Object |
-| `winauth` | `LogonUserW` 認証、許可グループ、UAC トークン選択、プロファイルのロード |
+| `winauth` | `LogonUserW` 認証、接続元のユーザーの特定、UAC トークン選択、プロファイルのロード |
 | `tsumikiwin-api` | axum の REST / WebSocket。CSRF、Host/Origin 検査、ロックアウト、監査、ジョブ、自動起動、スケジュール、リソース収集 |
 | `tsumikiwin-svc` | サーバー本体（SCM、TLS = rustls + ring、設定、保存先、ログ、Web UI 埋め込み、イベントログ、`install` / `uninstall`、単体モード）。画面アプリからも lib として使う |
 | `tsumikiwin-ui` | Web UI（Leptos CSR / wasm32、trunk でビルドし `tsumikiwin-svc` に埋め込む） |
@@ -128,7 +128,7 @@ UI とバックエンドは HTTP(S) と WebSocket で分ける。サービス連
 
 | 起動 | 認証 | 接続先 | 実行者 |
 |---|---|---|---|
-| サービス（`service`、`install` 後） | 現在のユーザー：接続元プロセスの持ち主を特定する（下記）。別のユーザー：Windows アカウント（`LogonUserW`）。どちらも許可グループ `TsumikiWinUsers` のメンバーだけ | `https://localhost:47800/`（ループバック既定） | 接続した本人（`CreateProcessAsUserW`） |
+| サービス（`service`、`install` 後） | 現在のユーザー：接続元プロセスの持ち主を特定する（下記）。別のユーザー：Windows アカウント（`LogonUserW`）。グループの所属は問わない | `https://localhost:47800/`（ループバック既定） | 接続した本人（`CreateProcessAsUserW`） |
 | 単体モード（画面アプリ） | 現在のユーザーのみ。パスワードなし（起動ごとの起動トークン付き URL を開いた画面だけ接続できる） | `127.0.0.1` の任意ポート（HTTP） | 現在のユーザー |
 | 開発用 `--console` | 別のユーザーのみ（`LogonUserW`） | 設定どおり | ログインしたユーザー本人 |
 | 開発用 `--console --no-auth` | 現在のユーザーのみ。パスワードなし | **ループバックのみ**（違えば起動しない） | 現在のユーザー（`StdSpawner`） |
@@ -142,8 +142,9 @@ UI とバックエンドは HTTP(S) と WebSocket で分ける。サービス連
 サービスでの「現在のユーザー」は、次をすべて満たすときだけ通す（`winauth::windows::peer_user`。実機は未確認）。
 
 1. 接続元がループバックである
-2. 接続元ソケットを持つプロセスを TCP 接続表から特定でき、そのプロセスの持ち主が、端末セッション（0 以外）にサインインしているユーザーと同じである（`runas` で起動したブラウザーは通らない）
-3. そのユーザーが許可グループ `TsumikiWinUsers` のメンバーである
+2. 接続元ソケットを持つプロセスを TCP 接続表から特定でき、そのプロセスの持ち主が、端末セッション（0 以外）にサインインしているユーザーと同じである（`runas` で別のユーザーとして起動したブラウザーは通らない）
+
+ユーザーのグループの所属は確かめない。実行できるのは本人の権限の範囲だけで、本人が `wslc` を直接実行するのと変わらないため。
 
 実行には `WTSQueryUserToken` で得た本人の非昇格トークンを使う。ローカルの中継プロセス（ポート転送など）を経由した接続は、中継プロセスの持ち主として扱う。
 
@@ -153,7 +154,7 @@ UI とバックエンドは HTTP(S) と WebSocket で分ける。サービス連
 
 | 起動 | いつ | 実行者 |
 |---|---|---|
-| サービス | サービスの起動時（その時点で Windows にサインインしているユーザー）、以後は Windows へのサインインごと（SCM の `SESSION_CHANGE` / `WTS_SESSION_LOGON`） | そのサインインのトークン（`WTSQueryUserToken`）。許可グループ `TsumikiWinUsers` のメンバーだけ。昇格トークンは使わない。パスワードは保存しない |
+| サービス | サービスの起動時（その時点で Windows にサインインしているユーザー）、以後は Windows へのサインインごと（SCM の `SESSION_CHANGE` / `WTS_SESSION_LOGON`） | そのサインインのトークン（`WTSQueryUserToken`）。昇格トークンは使わない。パスワードは保存しない |
 | 単体モード（画面アプリ） | アプリの起動時 | 現在のユーザー |
 | 開発用 `--console --no-auth` | 起動時 | 現在のユーザー |
 | 開発用 `--console`（Windows 認証）・`--dev-auth` | 自動では行わない（設定ページの「今すぐ実行」だけ） | ログインしたユーザー本人 |
@@ -165,7 +166,7 @@ UI とバックエンドは HTTP(S) と WebSocket で分ける。サービス連
 
 スケジュールは、上の表と同じ実行者で、次の間だけ動く。
 
-- サービス：稼働中で、登録した本人が Windows にサインインしている間（ロック中・切断中も含む）。予定のたびに `WTSQueryUserToken` で本人のトークンを取り、許可グループを確かめる。パスワードは保存しない
+- サービス：稼働中で、登録した本人が Windows にサインインしている間（ロック中・切断中も含む）。予定のたびに `WTSQueryUserToken` で本人のトークンを取る。パスワードは保存しない
 - 単体モード・`--no-auth`：起動している間。現在のユーザーで実行する
 - 開発用 `--console`（Windows 認証）・`--dev-auth`：自動では動かない（「今すぐ実行」だけ）
 - 「今すぐ実行」は、ログイン中のセッションのトークンで実行する。登録・変更・削除・実行の結果は監査（event_id 1100）に残す。`[schedule] enabled = false` で、すべての起動方法の予定の実行を止める
@@ -177,7 +178,7 @@ UI とバックエンドは HTTP(S) と WebSocket で分ける。サービス連
 - パスワードは引数に載せず標準入力で渡し、使い終わったら消去する（`zeroize`）。ビルドのシークレットの値は、`wslc` の子プロセスの環境変数で渡す（引数には変数名だけが現れる）。共通のシークレットの値は標準入力で渡す
 - 状態を変える API は CSRF トークン必須。Host / Origin を検査する。ターミナルの WebSocket はヘッダーを付けられないため、最初のメッセージで CSRF トークンを受け取り、合うまで何も実行しない（Origin の検査はポートを区別しないため、同じ PC の別のポートで動くページを防げない）。ログイン失敗はロックアウト
 - サービスはループバックで待ち受ける。LAN 公開は正規の証明書の指定が必須
-- サービス連携でログインできるのは許可グループ `TsumikiWinUsers` のメンバー（案A。サービスアカウント 1 つに絞る案は採らない）
+- サービス連携でログインできるのは、この PC にサインインしている本人（パスワード不要）と、この PC にログオンできる Windows アカウント（パスワードが要る）。LAN に公開すると、後者はほかの PC からもログインできる（ドメインに参加した PC では、ドメインのユーザーも含む）。サービスの操作と更新は管理者モードに限る
 - 単体モードは `127.0.0.1` の HTTP。Cookie は `HttpOnly; SameSite=Strict`、管理者モードは使えない
 
 ## 7. 配布
@@ -188,8 +189,8 @@ GitHub Releases の `TsumikiWin-v<版>-windows-x64.zip`（`tsumikiwin.exe` と `
 |---|---|
 | `tsumikiwin.exe` | 画面アプリ（上記のモード判定） |
 | `tsumikiwin-svc.exe service` | サービスとして起動（SCM が使う） |
-| `tsumikiwin-svc.exe install` | 管理者。`%ProgramFiles%\TsumikiWin` へコピー、`data\` `logs\` の権限設定、許可グループ作成、イベントログのソース登録、サービス登録（遅延自動開始、`WSLService` 依存、失敗時 1 分後に再起動）と開始、自己署名証明書を信頼ストアへ登録 |
-| `tsumikiwin-svc.exe uninstall` | 管理者。サービス削除、証明書削除、イベントログのソース削除。ファイル・設定・データ・ログ・許可グループは残す |
+| `tsumikiwin-svc.exe install` | 管理者。`%ProgramFiles%\TsumikiWin` へコピー、`data\` `logs\` の権限設定、イベントログのソース登録、サービス登録（遅延自動開始、`WSLService` 依存、失敗時 1 分後に再起動）と開始、自己署名証明書を信頼ストアへ登録 |
+| `tsumikiwin-svc.exe uninstall` | 管理者。サービス削除、証明書削除、イベントログのソース削除。ファイル・設定・データ・ログは残す |
 | `tsumikiwin-svc.exe service-start` / `service-stop` | 管理者。サービスの開始・停止（画面のサービス管理が UAC で呼ぶ） |
 | `tsumikiwin-svc.exe service-start-type <delayed-auto\|auto\|manual\|disabled>` | 管理者。起動方法の変更（`sc config start=`） |
 | `tsumikiwin-svc.exe update-apply <フォルダ>` | 内部用。管理者。展開済みの新しい EXE に入れ替え、サービスが稼働中なら再起動する（8 章） |
