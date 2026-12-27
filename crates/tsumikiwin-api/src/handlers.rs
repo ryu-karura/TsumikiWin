@@ -1009,7 +1009,7 @@ pub async fn launch(State(state): St, axum::extract::Query(q): axum::extract::Qu
     res
 }
 
-pub async fn service_status(State(state): St, Authed(_s): Authed) -> R {
+pub async fn service_status(State(state): St, Authed(s): Authed) -> R {
     let st = match &state.service {
         Some(c) => c.status(),
         None => crate::ServiceStatus {
@@ -1023,10 +1023,13 @@ pub async fn service_status(State(state): St, Authed(_s): Authed) -> R {
             can_register: false,
         },
     };
-    Ok(Json(st).into_response())
+    let needs_admin = st.mode == "service" && !state.can_manage(&s);
+    let mut v = json!(st);
+    v["needs_admin"] = json!(needs_admin);
+    Ok(Json(v).into_response())
 }
 
-/// サービス管理の操作。サービス連携モードでは、管理者モード（昇格）でログインしたセッションだけが操作できる。
+/// サービス管理の操作。サービス連携モードでは、管理の権限があるセッションだけが操作できる。
 async fn service_control(state: &AppState, s: &Session, op: crate::ServiceOp) -> R {
     use crate::ServiceOp as Op;
     let Some(c) = state.service.clone() else {
@@ -1037,8 +1040,8 @@ async fn service_control(state: &AppState, s: &Session, op: crate::ServiceOp) ->
         return Err(ApiError::new(StatusCode::CONFLICT, "この環境ではサービスを操作できません（Windows のみ）"));
     }
     if st.mode == "service" {
-        if !s.user.elevated {
-            return Err(ApiError::new(StatusCode::FORBIDDEN, "サービスの操作は、管理者モードでログインしたときだけできます"));
+        if !state.can_manage(s) {
+            return Err(ApiError::new(StatusCode::FORBIDDEN, crate::NEEDS_ADMIN));
         }
         if matches!(op, Op::Register | Op::Start) {
             return Err(ApiError::new(StatusCode::CONFLICT, "サービスは既に登録・稼働しています"));

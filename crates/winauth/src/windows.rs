@@ -109,6 +109,22 @@ fn builtin_admins_sid() -> Vec<u8> {
     buf
 }
 
+/// UAC で対になっているトークン（制限 ⇔ 昇格）。無ければ `None`。
+fn linked_token(token: HANDLE) -> Option<Token> {
+    let b = token_info::<TOKEN_LINKED_TOKEN>(token, TokenLinkedToken).ok()?;
+    let h = unsafe { (*(b.as_ptr() as *const TOKEN_LINKED_TOKEN)).LinkedToken };
+    Some(Token(h))
+}
+
+/// トークンのユーザーがこの PC の管理者か。UAC の制限トークンなら、対の昇格トークンで調べる
+/// （制限トークンでは Administrators が無効になっているため）。
+fn is_admin_user(token: HANDLE) -> windows::core::Result<bool> {
+    let full = if elevation_type(token)? == TokenElevationTypeLimited { linked_token(token) } else { None };
+    let imp = dup(full.as_ref().map_or(token, |t| t.0), false)?;
+    let admins = builtin_admins_sid();
+    Ok(is_member(imp.0, PSID(admins.as_ptr() as *mut c_void)))
+}
+
 fn sid_string(token: HANDLE) -> windows::core::Result<String> {
     let b = token_info::<TOKEN_USER>(token, TokenUser)?;
     let tu = unsafe { &*(b.as_ptr() as *const TOKEN_USER) };
@@ -181,17 +197,12 @@ impl WindowsAuthenticator {
 
         // UAC：制限／昇格の 2 つのトークンを整理する（8.5 節。実機確認 V-01）
         let et = elevation_type(logon.0).map_err(|e| AuthError::Other(e.to_string()))?;
-        let linked = |t: HANDLE| -> Option<Token> {
-            let b = token_info::<TOKEN_LINKED_TOKEN>(t, TokenLinkedToken).ok()?;
-            let h = unsafe { (*(b.as_ptr() as *const TOKEN_LINKED_TOKEN)).LinkedToken };
-            Some(Token(h))
-        };
         let admins = builtin_admins_sid();
         let admin_sid = PSID(admins.as_ptr() as *mut c_void);
         let (limited, full): (Token, Option<Token>) = if et == TokenElevationTypeLimited {
-            (logon, linked(imp.0))
+            (logon, linked_token(imp.0))
         } else if et == TokenElevationTypeFull {
-            let l = linked(imp.0);
+            let l = linked_token(imp.0);
             match l {
                 Some(l) => (l, Some(logon)),
                 None => (logon, None),
@@ -361,6 +372,7 @@ pub fn peer_user(peer: SocketAddr, server_port: u16) -> Result<UserContext, Auth
 /// サービス（LocalSystem）からだけ使える。コンテナの自動起動に使い、パスワードは扱わない。
 ///
 /// - 得られるのはサインインで作られた通常のトークン（UAC が有効なら制限トークン）。昇格トークンは使わない
+/// - 本人がこの PC の管理者なら `can_manage` を立てる（サービスの操作と更新だけに使う）
 /// - プロファイルはサインインで読み込まれているため、ここでは読み込まない
 pub fn session_user(session_id: u32) -> Result<UserContext, AuthError> {
     let mut raw = HANDLE::default();
@@ -372,5 +384,9 @@ pub fn session_user(session_id: u32) -> Result<UserContext, AuthError> {
     let account = if domain.is_empty() { user.clone() } else { format!("{domain}\\{user}") };
     let identity = Identity { account: account.clone(), token: primary.0 .0 as isize, profile_dir: profile_dir(primary.0), remote: None };
     let guard = Guard { token: primary, profile: HANDLE::default() };
-    Ok(UserContext::new(sid, account, &user, false, false, identity, Box::new(guard)))
+    // 調べられないときは管理者として扱わない
+    let is_admin = is_admin_user(token.0).unwrap_or(false);
+    let mut ctx = UserContext::new(sid, account, &user, false, is_admin, identity, Box::new(guard));
+    ctx.can_manage = is_admin;
+    Ok(ctx)
 }

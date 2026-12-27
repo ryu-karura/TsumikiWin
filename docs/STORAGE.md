@@ -125,7 +125,7 @@ idle_timeout_min = 30
 absolute_timeout_hour = 8
 lockout_threshold = 5
 lockout_minutes = 15
-allow_admin_mode = true
+allow_admin_mode = true        # false で、管理者モードと、サービスの画面からのサービスの操作・更新を止める
 
 [ssh]                          # SSH 接続先の docker・podman の操作
 enabled = true                 # false で、「接続先」画面から接続できなくする

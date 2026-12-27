@@ -67,7 +67,7 @@ fn body(state: &AppState, s: &Session, u: &dyn Updater) -> Value {
     let (running, service_mode) = service_state(state);
     let mut v = json!(u.status());
     v["service_running"] = json!(running);
-    v["needs_admin"] = json!(service_mode && !s.user.elevated);
+    v["needs_admin"] = json!(service_mode && !state.can_manage(s));
     v
 }
 
@@ -97,7 +97,7 @@ pub struct ApplyBody {
     stop_service: bool,
 }
 
-/// 更新する。サービス連携モードでは、サービス管理と同じく管理者モードのセッションだけができる。
+/// 更新する。サービス連携モードでは、サービス管理と同じく、管理の権限があるセッションだけができる。
 pub async fn apply(State(state): St, Authed(s): Authed, Json(b): Json<ApplyBody>) -> R {
     let u = updater(&state)?;
     let st = u.status();
@@ -105,8 +105,8 @@ pub async fn apply(State(state): St, Authed(s): Authed, Json(b): Json<ApplyBody>
         return Err(ApiError::new(StatusCode::CONFLICT, st.reason.unwrap_or_else(|| "この環境では更新できません".into())));
     }
     let (running, service_mode) = service_state(&state);
-    if service_mode && !s.user.elevated {
-        return Err(ApiError::new(StatusCode::FORBIDDEN, "更新は、管理者モードでログインしたときだけできます"));
+    if service_mode && !state.can_manage(&s) {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, crate::NEEDS_ADMIN));
     }
     if running && !b.stop_service {
         return Err(ApiError::new(StatusCode::CONFLICT, "サービスが稼働中です。更新するには、サービスの停止を確認してください"));
