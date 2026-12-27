@@ -37,9 +37,8 @@ fn heading(s: &str) -> Div {
 impl App {
     pub(super) fn service(&mut self, cx: &mut Context<Self>) -> Div {
         let s = self.value("/service/status").clone();
-        let elevated = self.user.as_ref().is_some_and(|u| u.elevated);
         let standalone = s["mode"] == "standalone";
-        let can = s["supported"] == true && (standalone || elevated);
+        let can = s["supported"] == true && s["needs_admin"] != true;
         let registered = s["registered"] == true;
         let op = |id: &str, label: &str, path: &'static str, on: bool, cx: &mut Context<Self>| -> Button {
             btn(id.to_string(), label.to_string()).disabled(!on).on_click(cx.listener(move |app, _, _, cx| {
@@ -85,8 +84,10 @@ impl App {
         if !s.is_null() && s["supported"] != true {
             out = out.child(muted("この環境ではサービスを操作できません（Windows のみ）。"));
         }
-        if !standalone && !elevated && s["supported"] == true {
-            out = out.child(muted("サービスの操作は、管理者モードでログインしたときだけできます。"));
+        if s["needs_admin"] == true && s["supported"] == true {
+            out = out.child(muted(
+                "この PC の管理者が「現在のユーザー」で接続するか、「別のユーザー」で「管理者モード」を選んでログインすると操作できます。",
+            ));
         }
         let summary = match text(&s, "state").as_str() {
             "running" => "サービスが動いています。https://localhost:47800/ で Windows アカウントでログインして使えます。",
@@ -99,7 +100,7 @@ impl App {
         for (title, body) in [
             ("常時動作", "ログオン前から動き、ブラウザー（https://localhost:47800/）からも使えます。この PC の Windows ユーザーがログインできます。"),
             ("コンテナの自動起動", "サービスの起動時と Windows へのサインイン時に、各ユーザーが「自動」にしたコンテナを本人の権限で起動します。"),
-            ("必要な権限", "サービスの画面からは、管理者モードのログインで操作できます。登録・解除・開始・停止・起動方法の変更には、管理者権限の確認（UAC）が出ます。"),
+            ("必要な権限", "サービスの画面からは、この PC の管理者が「現在のユーザー」で接続するか、「別のユーザー」で「管理者モード」を選んでログインすると操作できます。単体モードでは、登録・解除・開始・停止・起動方法の変更に、管理者権限の確認（UAC）が出ます。"),
             ("登録を解除しても残るもの", "%ProgramFiles%\\TsumikiWin の設定・データ・ログ。"),
         ] {
             about = about.child(div().child(title)).child(muted(body));

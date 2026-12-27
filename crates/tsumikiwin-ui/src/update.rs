@@ -243,7 +243,7 @@ pub fn UpdatePanel(update: Update) -> impl IntoView {
                 </details>
                 <Show when=move || !flag("supported")><p class="sm muted">{move || text("reason")}</p></Show>
                 <Show when=move || flag("supported") && flag("needs_admin")>
-                    <p class="sm muted">"サービスの画面からの更新は、管理者モードでログインしたときだけできます（ログイン画面で「管理者モード」を選ぶ）。"</p>
+                    <p class="sm muted">"この PC の管理者が「現在のユーザー」で接続するか、「別のユーザー」で「管理者モード」を選んでログインすると更新できます。"</p>
                 </Show>
             </Show>
             <div class="bar">

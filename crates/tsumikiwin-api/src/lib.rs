@@ -309,7 +309,16 @@ impl AppState {
             update,
         })
     }
+
+    /// サービスの画面から、サービスの操作と更新をしてよいセッションか（`docs/SPEC.md` 5.2 節）。
+    pub(crate) fn can_manage(&self, s: &session::Session) -> bool {
+        self.cfg.allow_admin_mode && s.user.can_manage
+    }
 }
+
+/// 管理の権限が無いときの案内。
+pub(crate) const NEEDS_ADMIN: &str =
+    "この操作には管理者の権限が必要です。この PC の管理者が「現在のユーザー」で接続するか、「別のユーザー」で「管理者モード」を選んでログインしてください";
 
 pub fn router(state: Arc<AppState>) -> Router {
     use handlers as h;

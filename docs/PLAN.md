@@ -32,7 +32,7 @@ Linux と GitHub Actions（windows-latest）のテストは偽 wslc を使う。
 
 - `install` / `uninstall`
 - `LogonUserW` での認証と、`CreateProcessAsUserW` での `wslc` の起動、ログオフ中の動作
-- 「現在のユーザー」での接続（接続元プロセスの特定。画面アプリとブラウザーから）
+- 「現在のユーザー」で接続した管理者による、サービスの停止・登録解除・起動方法の変更と更新。管理者でないユーザーでは操作できないこと
 - コンテナの自動起動（`WTSQueryUserToken`、サインインの通知）
 - スケジュール実行（予定ごとの `WTSQueryUserToken`、ロック中・切断中・スリープからの復帰後の動作）
 - 画面からのサービス管理（UAC 経由の開始・停止・起動方法の変更、サービス自身による停止・解除）

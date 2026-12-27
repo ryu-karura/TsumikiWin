@@ -1338,7 +1338,7 @@ const START_TYPES: [(&str, &str, &str); 4] = [
 
 /// サービス管理：登録・解除・開始・停止・起動方法。
 #[component]
-pub fn Service(elevated: bool) -> impl IntoView {
+pub fn Service() -> impl IntoView {
     let status = RwSignal::new(Value::Null);
     let bump = RwSignal::new(0u32);
     let busy = RwSignal::new(None::<&'static str>);
@@ -1358,8 +1358,8 @@ pub fn Service(elevated: bool) -> impl IntoView {
     let flag = move |k: &'static str| status.with(|s| s[k].as_bool().unwrap_or(false));
     let mode = move || text("mode");
     let st = move || text("state");
-    // 操作できるか：Windows で、単体モード（UAC）か、サービス連携モードの管理者セッション
-    let can_operate = move || flag("supported") && (mode() == "standalone" || elevated);
+    // 操作できるか：Windows で、単体モード（UAC）か、サービス連携モードで管理の権限があるセッション
+    let can_operate = move || flag("supported") && !flag("needs_admin");
     let blocked = move || busy.get().is_some() || !can_operate();
 
     let run = move |label: &'static str, method: &'static str, path: &'static str, body: Option<Value>| {
@@ -1409,8 +1409,8 @@ pub fn Service(elevated: bool) -> impl IntoView {
         <Show when=move || !status.get().is_null() && !flag("supported")>
             <div class="msg">"この環境ではサービスを操作できません（Windows のみ）。"</div>
         </Show>
-        <Show when=move || mode() == "service" && !elevated && flag("supported")>
-            <div class="msg">"サービスの操作は、管理者モードでログインしたときだけできます（ログイン画面で「管理者モード」を選ぶ）。"</div>
+        <Show when=move || flag("supported") && flag("needs_admin")>
+            <div class="msg">"この PC の管理者が「現在のユーザー」で接続するか、「別のユーザー」で「管理者モード」を選んでログインすると操作できます。"</div>
         </Show>
         <section class="panel svc-hero" id="service-panel" data-state=st>
             <div class="svc-icon" class:run=move || st() == "running" class:off=move || st() == "not-registered">"⚙"</div>
@@ -1465,7 +1465,7 @@ pub fn Service(elevated: bool) -> impl IntoView {
                 <ul class="facts">
                     <li><b>"常時動作"</b><span>"ログオン前から動き、ブラウザー（https://localhost:47800/）からも使えます。この PC の Windows ユーザーがログインできます。"</span></li>
                     <li><b>"コンテナの自動起動"</b><span>"サービスの起動時と Windows へのサインイン時に、各ユーザーが「自動」にしたコンテナを本人の権限で起動します。"</span></li>
-                    <li><b>"必要な権限"</b><span>{move || if mode() == "service" { "サービスの画面からは、管理者モードのログインで操作できます。" } else { "登録・解除・開始・停止・起動方法の変更には、管理者権限の確認（UAC）が出ます。" }}</span></li>
+                    <li><b>"必要な権限"</b><span>{move || if mode() == "service" { "この PC の管理者が「現在のユーザー」で接続するか、「別のユーザー」で「管理者モード」を選んでログインすると操作できます。" } else { "登録・解除・開始・停止・起動方法の変更には、管理者権限の確認（UAC）が出ます。" }}</span></li>
                     <li><b>"登録を解除しても残るもの"</b><span>"%ProgramFiles%\\TsumikiWin の設定・データ・ログ。"</span></li>
                 </ul>
             </section>

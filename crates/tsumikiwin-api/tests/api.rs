@@ -1332,3 +1332,70 @@ async fn update_needs_admin_and_consent_while_service_is_running() {
     let r = call(&a, "POST", "/api/update/apply", Some(&sid), Some(&csrf), Some(json!({"version": "9.0.0"}))).await;
     assert_eq!((r.status, r.body["error"].as_str()), (StatusCode::CONFLICT, Some("手動で")));
 }
+
+/// 「現在のユーザー」。`admin` はこの PC の管理者かどうか（`winauth::windows::session_user` と同じ組み立て）。
+struct FakeLocal {
+    admin: bool,
+}
+impl tsumikiwin_api::LocalUser for FakeLocal {
+    fn logon(&self, _peer: std::net::SocketAddr) -> tsumikiwin_api::BoxFuture<'_, Result<winauth::UserContext, winauth::AuthError>> {
+        let admin = self.admin;
+        Box::pin(async move {
+            let identity = wslc_runner::Identity { account: "rt".into(), token: 0, profile_dir: None, remote: None };
+            let mut u = winauth::UserContext::new("S-1-rt".into(), "rt".into(), "rt", false, admin, identity, Box::new(()));
+            u.can_manage = admin;
+            Ok(u)
+        })
+    }
+}
+
+/// サービスの画面に「現在のユーザー」で接続する。戻り値は (画面, sid, CSRF トークン, 接続の応答)。
+async fn service_as_current(admin: bool, allow_admin_mode: bool, up: Arc<FakeUpdater>) -> (axum::Router, String, String, Value) {
+    let svc = FakeService { service_mode: true, state: std::sync::Mutex::new((true, true, Some(tsumikiwin_api::StartType::DelayedAuto))) };
+    let st = AppState::new_with(
+        ApiConfig { secure_cookie: false, allow_admin_mode, ..Default::default() },
+        Arc::new(DevAuthenticator),
+        Arc::new(Runner::new(StdSpawner, env!("CARGO_BIN_EXE_fake-wslc"), 4)),
+        Arc::new(Store::memory().unwrap()),
+        Arc::new(TracingAudit),
+        None,
+        Some(Arc::new(svc)),
+        None,
+        Some(Arc::new(FakeLocal { admin })),
+        Some(up),
+    );
+    let peer = std::net::SocketAddr::from(([127, 0, 0, 1], 50000));
+    let a = router(st).layer(axum::Extension(axum::extract::ConnectInfo(peer)));
+    let r = connect_current(&a, None, true).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    let sid = first_cookie(&r).trim_start_matches("tsw_sid=").to_string();
+    (a, sid, r.body["csrf_token"].as_str().unwrap().to_string(), r.body["user"].clone())
+}
+
+#[tokio::test]
+async fn current_user_who_is_admin_manages_service_without_elevating_wslc() {
+    let update = json!({"version": "9.0.0", "stop_service": true});
+    let up = Arc::new(FakeUpdater::default());
+    let (a, sid, csrf, user) = service_as_current(true, true, up.clone()).await;
+    let (s, c) = (Some(sid.as_str()), Some(csrf.as_str()));
+    // wslc は通常の権限のまま（管理者用の別セッションにしない）
+    assert_eq!((user["elevated"].as_bool(), user["session"].as_str()), (Some(false), Some("wslc-cli-rt")));
+    assert_eq!(call(&a, "GET", "/api/admin/sessions", s, None, None).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(call(&a, "GET", "/api/service/status", s, None, None).await.body["needs_admin"], false);
+    assert_eq!(call(&a, "POST", "/api/service/unregister", s, None, None).await.status, StatusCode::FORBIDDEN, "CSRF なし");
+    assert_eq!(call(&a, "POST", "/api/update/check", s, c, Some(json!({}))).await.body["needs_admin"], false);
+    assert_eq!(call(&a, "POST", "/api/update/apply", s, c, Some(update.clone())).await.status, StatusCode::OK);
+    assert_eq!(call(&a, "POST", "/api/service/unregister", s, c, None).await.status, StatusCode::OK);
+
+    // 管理者でない人と、allow_admin_mode = false では操作できない
+    for (admin, allow) in [(false, true), (true, false)] {
+        let up = Arc::new(FakeUpdater::default());
+        let (a, sid, csrf, _) = service_as_current(admin, allow, up.clone()).await;
+        let (s, c) = (Some(sid.as_str()), Some(csrf.as_str()));
+        assert_eq!(call(&a, "GET", "/api/service/status", s, None, None).await.body["needs_admin"], true);
+        assert_eq!(call(&a, "POST", "/api/service/unregister", s, c, None).await.status, StatusCode::FORBIDDEN);
+        call(&a, "POST", "/api/update/check", s, c, Some(json!({}))).await;
+        assert_eq!(call(&a, "POST", "/api/update/apply", s, c, Some(update.clone())).await.status, StatusCode::FORBIDDEN);
+        assert!(up.applied.lock().unwrap().is_empty());
+    }
+}

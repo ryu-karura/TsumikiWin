@@ -291,7 +291,7 @@ fn Shell(
                         Page::Schedule => view! { <schedule::Schedule /> }.into_any(),
                         Page::Jobs => view! { <pages::Jobs /> }.into_any(),
                         Page::Remote => view! { <remote::Remotes on_switch=on_switch /> }.into_any(),
-                        Page::Service => view! { <pages::Service elevated=elevated /> }.into_any(),
+                        Page::Service => view! { <pages::Service /> }.into_any(),
                         Page::Settings => view! { <pages::Settings account=set_acct.clone() session=set_sess.clone() elevated=elevated update=update on_open_service=move || go(Page::Service) /> }.into_any(),
                     }}
                 </main>
