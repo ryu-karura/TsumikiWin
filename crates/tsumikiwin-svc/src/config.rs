@@ -38,7 +38,8 @@ pub struct Wslc {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct Auth {
-    pub allowed_group: String,
+    /// 廃止（0.10.0 まで）。使わない。書いてあれば警告するためだけに読む
+    pub allowed_group: Option<String>,
     /// `interactive` または `batch`
     pub logon_type: String,
     pub idle_timeout_min: u64,
@@ -114,7 +115,7 @@ impl Default for Wslc {
 impl Default for Auth {
     fn default() -> Self {
         Self {
-            allowed_group: "TsumikiWinUsers".into(),
+            allowed_group: None,
             logon_type: "interactive".into(),
             idle_timeout_min: 30,
             absolute_timeout_hour: 8,
@@ -136,7 +137,12 @@ impl Config {
         match std::fs::read_to_string(path) {
             Ok(t) => match toml::from_str::<Config>(&t) {
                 Ok(c) => match c.validate() {
-                    Ok(()) => (c, None),
+                    Ok(()) => {
+                        let warn = c.auth.allowed_group.is_some().then(|| {
+                            format!("{}: auth.allowed_group は廃止したため無視します。グループでログインを制限できません", path.display())
+                        });
+                        (c, warn)
+                    }
                     Err(e) => (Config::default(), Some(format!("{}: {e}。既定値で起動します", path.display()))),
                 },
                 Err(e) => (Config::default(), Some(format!("{} を解析できません: {e}。既定値で起動します", path.display()))),
@@ -150,9 +156,6 @@ impl Config {
         self.server.bind.parse::<std::net::SocketAddr>().map_err(|e| format!("server.bind が不正です: {e}"))?;
         if !matches!(self.auth.logon_type.as_str(), "interactive" | "batch") {
             return Err("auth.logon_type は interactive か batch です".into());
-        }
-        if self.auth.allowed_group.trim().is_empty() {
-            return Err("auth.allowed_group が空です".into());
         }
         // LAN 公開（非ループバック）は正規証明書の指定が必須（S1）
         let addr: std::net::SocketAddr = self.server.bind.parse().unwrap();
@@ -251,6 +254,18 @@ mod tests {
         let mut c = Config::default();
         c.auth.logon_type = "network".into();
         assert!(c.validate().is_err());
+    }
+
+    #[test]
+    fn removed_allowed_group_is_ignored_with_warning() {
+        let d = std::env::temp_dir().join(format!("tsw-cfg-group-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("config.toml");
+        std::fs::write(&p, "[auth]\nallowed_group = \"TsumikiWinUsers\"\nlockout_threshold = 3\n").unwrap();
+        let (c, w) = Config::load(&p);
+        assert!(w.unwrap().contains("allowed_group"));
+        assert_eq!(c.auth.lockout_threshold, 3, "ほかの設定は使う");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

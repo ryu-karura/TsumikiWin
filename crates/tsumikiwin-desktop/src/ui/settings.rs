@@ -60,7 +60,7 @@ impl App {
                 actions = actions.child(op("start", "▶ 開始", "/service/start", on, cx).primary());
             }
             actions = actions.child(btn("unregister", "登録を解除").danger().disabled(!can).on_click(cx.listener(|_, _, w, cx| {
-                let msg = "サービス TsumikiWinSvc を停止して削除し、信頼ストアの証明書とイベントログのソースも削除します。設定・データ・ログと許可グループは残ります。";
+                let msg = "サービス TsumikiWinSvc を停止して削除し、信頼ストアの証明書とイベントログのソースも削除します。設定・データ・ログは残ります。";
                 let req = || Request { method: "POST", path: "/service/unregister".into(), body: None, done: "登録を解除しました", confirm: None };
                 form::confirm(cx.weak_entity(), msg.into(), "登録を解除", req, w, cx);
             })));
@@ -97,10 +97,10 @@ impl App {
         };
         let mut about = panel().flex().flex_col().gap_1().child(heading("サービスについて"));
         for (title, body) in [
-            ("常時動作", "ログオン前から動き、ブラウザー（https://localhost:47800/）からも使えます。ログインできるのは TsumikiWinUsers のメンバーです。"),
+            ("常時動作", "ログオン前から動き、ブラウザー（https://localhost:47800/）からも使えます。この PC の Windows ユーザーがログインできます。"),
             ("コンテナの自動起動", "サービスの起動時と Windows へのサインイン時に、各ユーザーが「自動」にしたコンテナを本人の権限で起動します。"),
             ("必要な権限", "サービスの画面からは、管理者モードのログインで操作できます。登録・解除・開始・停止・起動方法の変更には、管理者権限の確認（UAC）が出ます。"),
-            ("登録を解除しても残るもの", "%ProgramFiles%\\TsumikiWin の設定・データ・ログと、許可グループ TsumikiWinUsers。"),
+            ("登録を解除しても残るもの", "%ProgramFiles%\\TsumikiWin の設定・データ・ログ。"),
         ] {
             about = about.child(div().child(title)).child(muted(body));
         }

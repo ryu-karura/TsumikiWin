@@ -106,7 +106,7 @@ TsumikiWin が実行した `wslc` のコマンドを、1 回の実行につき 1
 
 ## 4. 設定ファイル（`config.toml`）
 
-無い項目は既定値。解析できない・値が不正なときは、全体を既定値にして起動し、アプリログに警告を出す。
+無い項目は既定値。解析できない・値が不正なときは、全体を既定値にして起動し、アプリログに警告を出す。廃止した `[auth] allowed_group`（0.10.0 まで）は、書いてあっても無視し、アプリログに警告を出す。
 
 ```toml
 [server]                       # サービスと --console
@@ -120,7 +120,6 @@ path = 'C:\Program Files\WSL\wslc.exe'   # 無ければ PATH から探す
 max_parallel_per_user = 4
 
 [auth]                         # サービスと --console
-allowed_group = "TsumikiWinUsers"
 logon_type = "interactive"     # interactive または batch
 idle_timeout_min = 30
 absolute_timeout_hour = 8

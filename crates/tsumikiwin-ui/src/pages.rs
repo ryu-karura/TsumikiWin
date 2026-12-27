@@ -1463,10 +1463,10 @@ pub fn Service(elevated: bool) -> impl IntoView {
             <section class="panel">
                 <div class="panelhead"><span>"サービスについて"</span></div>
                 <ul class="facts">
-                    <li><b>"常時動作"</b><span>"ログオン前から動き、ブラウザー（https://localhost:47800/）からも使えます。ログインできるのは TsumikiWinUsers のメンバーです。"</span></li>
+                    <li><b>"常時動作"</b><span>"ログオン前から動き、ブラウザー（https://localhost:47800/）からも使えます。この PC の Windows ユーザーがログインできます。"</span></li>
                     <li><b>"コンテナの自動起動"</b><span>"サービスの起動時と Windows へのサインイン時に、各ユーザーが「自動」にしたコンテナを本人の権限で起動します。"</span></li>
                     <li><b>"必要な権限"</b><span>{move || if mode() == "service" { "サービスの画面からは、管理者モードのログインで操作できます。" } else { "登録・解除・開始・停止・起動方法の変更には、管理者権限の確認（UAC）が出ます。" }}</span></li>
-                    <li><b>"登録を解除しても残るもの"</b><span>"%ProgramFiles%\\TsumikiWin の設定・データ・ログと、許可グループ TsumikiWinUsers。"</span></li>
+                    <li><b>"登録を解除しても残るもの"</b><span>"%ProgramFiles%\\TsumikiWin の設定・データ・ログ。"</span></li>
                 </ul>
             </section>
         </div>
@@ -1479,7 +1479,7 @@ pub fn Service(elevated: bool) -> impl IntoView {
                     <li>"信頼ストアから TsumikiWin の証明書を削除"</li>
                     <li>"イベントログのソースを削除"</li>
                 </ul>
-                <p class="sm muted">"設定・データ・ログと許可グループは残ります。サービスで動いているコンテナの自動起動は行われなくなります。"</p>
+                <p class="sm muted">"設定・データ・ログは残ります。サービスで動いているコンテナの自動起動は行われなくなります。"</p>
                 <div class="bar"><span class="spacer"></span>
                     <button on:click=move |_| confirm_unregister.set(false)>"キャンセル"</button>
                     <button class="danger" id="unregister-confirm" on:click=move |_| { confirm_unregister.set(false); run("サービスの登録を解除", "POST", "/service/unregister", None) }>"登録を解除"</button>
