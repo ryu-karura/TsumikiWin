@@ -63,7 +63,9 @@ mod windows_impl {
     use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, HWND};
     use windows::Win32::System::Registry::{RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ};
     use windows::Win32::System::Threading::CreateMutexW;
-    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, IsIconic, SetForegroundWindow, ShowWindow, SW_HIDE, SW_RESTORE, SW_SHOW};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        FindWindowW, GetSystemMetrics, IsIconic, SetForegroundWindow, ShowWindow, SM_CXSMICON, SW_HIDE, SW_RESTORE, SW_SHOW,
+    };
 
     static HAS_TRAY: AtomicBool = AtomicBool::new(false);
 
@@ -177,8 +179,9 @@ mod windows_impl {
             let menu = Menu::new();
             let line = PredefinedMenuItem::separator;
             menu.append_items(&[&mode, &line(), &open, &register, &unregister, &auto, &line(), &quit]).ok()?;
-            // build.rs で埋め込んだアイコン（資源 ID は 1）
-            let icon = Icon::from_resource(1, None).ok()?;
+            // build.rs で埋め込んだトレイ用のアイコン（資源 ID は 2）。画面の倍率に合う大きさを選ぶ
+            let side = unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16) as u32;
+            let icon = Icon::from_resource(2, Some((side, side))).map_err(|e| tracing::error!("トレイアイコンを読めません: {e}")).ok()?;
             let icon = TrayIconBuilder::new()
                 .with_menu(Box::new(menu))
                 .with_menu_on_left_click(false)

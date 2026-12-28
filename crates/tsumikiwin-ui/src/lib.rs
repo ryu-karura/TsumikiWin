@@ -147,7 +147,7 @@ fn Login(on_ok: impl Fn(User) + 'static + Copy + Send + Sync) -> impl IntoView {
     let blocked = move || loaded.get() && !can_current.get() && !can_other.get();
     view! {
         <div class="login-wrap"><form class="login" on:submit=move |ev| { ev.prevent_default(); submit(); }>
-            <div class="brand"><span class="brandmark">"積"</span><span>"TsumikiWin"</span></div>
+            <div class="brand"><img class="brandmark" src="/icon.svg" alt="" /><span>"TsumikiWin"</span></div>
             <span class="muted">"接続するユーザーを選んでください"</span>
             <div class="seg">
                 {choice(false, "connect-current", "現在のユーザー", can_current)}
@@ -245,7 +245,7 @@ fn Shell(
     view! {
         <div class="app">
             <nav class="side">
-                <div class="brand"><span class="brandmark">"積"</span><span>"TsumikiWin"</span></div>
+                <div class="brand"><img class="brandmark" src="/icon.svg" alt="" /><span>"TsumikiWin"</span></div>
                 <div class="navlabel">"WORKSPACE"</div>
                 {nav(Page::Home, "▦", "ホーム")}
                 {nav(Page::Map, "❖", "接続図")}

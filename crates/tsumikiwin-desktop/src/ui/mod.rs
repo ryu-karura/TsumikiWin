@@ -25,7 +25,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 use tsumikiwin_shared::remote;
 
@@ -45,6 +45,22 @@ pub const CON: u32 = 0x0f1a2b;
 pub const CON2: u32 = 0x16243a;
 pub const CONINK: u32 = 0xd8e4f4;
 pub const CONMUTED: u32 = 0x7f93ad;
+
+/// アプリの印（56px の画像を 28px で出す）。
+static MARK: LazyLock<Arc<Image>> =
+    LazyLock::new(|| Arc::new(Image::from_bytes(ImageFormat::Png, include_bytes!("../../icons/brand.png").to_vec())));
+
+/// 印とアプリ名。サイドバーとログイン画面で使う。
+fn brand(size: f32) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .text_size(px(size))
+        .font_weight(FontWeight::BOLD)
+        .child(img(MARK.clone()).size(px(28.)).flex_shrink_0())
+        .child("TsumikiWin")
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
@@ -450,20 +466,16 @@ impl App {
                 b
             }
         };
-        let mut card = panel()
-            .w(px(370.))
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(div().text_size(px(22.)).font_weight(FontWeight::BOLD).child("積  TsumikiWin"))
-            .child(muted("接続するユーザーを選んでください"))
-            .child(div().flex().gap_2().child(choice("connect-current", "現在のユーザー", false, current, cx)).child(choice(
-                "connect-other",
-                "別のユーザー",
-                true,
-                other_ok,
-                cx,
-            )));
+        let mut card =
+            panel().w(px(370.)).flex().flex_col().gap_3().child(brand(22.)).child(muted("接続するユーザーを選んでください")).child(
+                div().flex().gap_2().child(choice("connect-current", "現在のユーザー", false, current, cx)).child(choice(
+                    "connect-other",
+                    "別のユーザー",
+                    true,
+                    other_ok,
+                    cx,
+                )),
+            );
         if loaded && !other_ok {
             card = card.child(muted("別のユーザーで接続するには、サービスの登録が必要です（接続後に「サービス」画面から登録できます）。"));
         }
@@ -495,7 +507,7 @@ impl App {
         let user = self.user.clone().unwrap_or_default();
         let group = |title: &'static str| div().px_3().pt_4().pb_1().text_size(px(10.)).text_color(rgb(CONMUTED)).child(title);
         let mut side = div().w(px(224.)).h_full().flex_shrink_0().flex().flex_col().bg(rgb(NAV)).text_color(rgb(CONINK)).p_2();
-        side = side.child(div().p_3().text_size(px(18.)).font_weight(FontWeight::BOLD).child("積  TsumikiWin")).child(group("WORKSPACE"));
+        side = side.child(brand(18.).p_3()).child(group("WORKSPACE"));
         for p in Page::ALL {
             if p == Page::Schedule {
                 side = side.child(group("OPERATIONS"));
