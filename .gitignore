@@ -6,3 +6,4 @@
 THIRD-PARTY-NOTICES.html
 crates/tsumikiwin-ui/dist
 /.dev-data
+crates/tsumikiwin-desktop/gen
