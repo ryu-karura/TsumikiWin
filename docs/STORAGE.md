@@ -64,6 +64,22 @@ UAC で昇格して更新するときだけ、`data\update\` の代わりに `%P
 - レベルは `config.toml` の `[log] level`（既定 `info`）。`tracing` の書式（`debug`、`info,tsumikiwin_api=debug` など）を使える
 - `--console` で起動したときは標準エラーにも出す
 
+監査イベントは、1 件につき 1 行で残す。
+
+```text
+2026-12-28T13:10:02.11Z  INFO audit: event_id=1100 user=DESKTOP\alice action=container remove target=web result=success (exit=Some(0))
+2026-12-28T13:12:40.52Z  INFO audit: event_id=1100 user=DESKTOP\alice action=container remove target=web result=success (exit=Some(0)) host=me@srv engine=docker
+```
+
+| 項目 | 内容 |
+|---|---|
+| `event_id` | `1000` ログイン成功、`1001` ログイン失敗、`1002` ログアウト、`1100` 操作 |
+| `user` | 操作したアカウント |
+| `action`・`target`・`result` | 操作、対象、結果 |
+| `host`・`engine` | SSH 接続先に対する操作のときだけ、`<ユーザー>@<ホスト>` と、使ったコマンド（`docker` か `podman`）。この PC に対する操作では、項目ごと出さない |
+
+接続先を操作している間でも、この PC の TsumikiWin が対象の操作（接続先の登録・接続・切断、テンプレート、自動起動、スケジュール、サービス、更新）には `host` と `engine` を付けない。接続と切断の相手は `target` に出る。
+
 ### 3.2 wslc コマンドログ（`logs\wslc\`）
 
 TsumikiWin が実行した `wslc` のコマンドを、1 回の実行につき 1 行で残す。画面の操作がどのコマンドになったか、失敗の原因が wslc 側かを後から追うためのもの。
@@ -102,7 +118,7 @@ TsumikiWin が実行した `wslc` のコマンドを、1 回の実行につき 1
 
 ### 3.4 Windows イベントログ（サービスのみ）
 
-監査イベントは、ファイルに加えて Windows イベントログ（アプリケーション、ソース `TsumikiWin`）にも書く。ソースは `install` が登録する。
+監査イベントは、ファイルに加えて Windows イベントログ（アプリケーション、ソース `TsumikiWin`）にも書く。項目は 3.1 節と同じ。ソースは `install` が登録する。
 
 ## 4. 設定ファイル（`config.toml`）
 

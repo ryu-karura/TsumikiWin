@@ -5,7 +5,7 @@
 //! - 同じスケジュールは重ねて実行しない。結果はスケジュールごとに `SCHEDULE_RUN_MAX` 件まで残す
 //! - 手順が失敗したら、後の手順は「必ず」のもの（止めたコンテナの起動など）だけを実行する。取り消したときも同じ
 
-use crate::handlers::{audit, internal};
+use crate::handlers::{audit_local, internal};
 use crate::http::{ApiError, Authed};
 use crate::session::Session;
 use crate::store::{ExportRecord, ScheduleRow, ScheduleRun};
@@ -544,6 +544,7 @@ async fn run(state: &Arc<AppState>, user: &UserContext, id: i64, spec: &Spec, tr
         action: "schedule run".into(),
         target: spec.name.clone(),
         result: outcome.into(),
+        remote: None,
     });
     rec.finished_at = now();
     rec.outcome = outcome.into();
@@ -751,7 +752,7 @@ pub async fn create(State(state): St, Authed(s): Authed, Json(b): Json<Spec>) ->
     }
     let next = spec.first_run()?;
     let id = state.store.add_schedule(&s.user.sid, &json!(spec).to_string(), next).map_err(internal)?;
-    audit(&state, &s, "schedule add", &spec.name, "success");
+    audit_local(&state, &s, "schedule add", &spec.name, "success");
     Ok(Json(json!({ "ok": true, "id": id, "next_run": next })))
 }
 
@@ -762,7 +763,7 @@ pub async fn update(State(state): St, Authed(s): Authed, Path(id): Path<i64>, Js
     if !state.store.set_schedule(&s.user.sid, id, &json!(spec).to_string(), next).map_err(internal)? {
         return Err(not_found());
     }
-    audit(&state, &s, "schedule set", &spec.name, "success");
+    audit_local(&state, &s, "schedule set", &spec.name, "success");
     Ok(Json(json!({ "ok": true, "id": id, "next_run": next })))
 }
 
@@ -775,7 +776,7 @@ pub async fn remove(State(state): St, Authed(s): Authed, Path(id): Path<i64>) ->
     if let Some(t) = state.schedule.running.lock().unwrap().get(&id) {
         t.cancel();
     }
-    audit(&state, &s, "schedule remove", &id.to_string(), "success");
+    audit_local(&state, &s, "schedule remove", &id.to_string(), "success");
     Ok(Json(json!({ "ok": true })))
 }
 

@@ -56,7 +56,7 @@ impl Drop for EventLogSink {
 
 impl AuditSink for EventLogSink {
     fn record(&self, ev: AuditEvent) {
-        let text = format!("user={} action={} target={} result={}", ev.user, ev.action, ev.target, ev.result);
+        let text = ev.to_string();
         // 失敗系は警告として記録
         if ev.event_id == 1001 {
             self.warn(ev.event_id, &text);

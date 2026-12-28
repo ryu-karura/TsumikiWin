@@ -4,7 +4,7 @@ use crate::http::{cookie_value, set_cookie, set_named_cookie, ApiError, Authed, 
 use crate::jobs;
 use crate::session::Session;
 use crate::store::ExportRecord;
-use crate::{AppState, AuditEvent};
+use crate::{AppState, AuditEvent, AuditRemote};
 use axum::extract::{ConnectInfo, Query, State};
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -23,13 +23,25 @@ use zeroize::Zeroizing;
 type St = State<Arc<AppState>>;
 type R<T = Response> = Result<T, ApiError>;
 
+/// 操作している対象（この PC か SSH 接続先）への操作を監査に残す。
 pub(crate) fn audit(state: &AppState, s: &Session, action: &str, target: &str, result: &str) {
+    let remote = s.remote.as_ref().map(|r| AuditRemote { host: r.label.clone(), engine: r.engine });
+    record(state, s, action, target, result, remote);
+}
+
+/// 接続先に関わらず、この PC の TsumikiWin が対象の操作を監査に残す。
+pub(crate) fn audit_local(state: &AppState, s: &Session, action: &str, target: &str, result: &str) {
+    record(state, s, action, target, result, None);
+}
+
+fn record(state: &AppState, s: &Session, action: &str, target: &str, result: &str, remote: Option<AuditRemote>) {
     state.audit.record(AuditEvent {
         event_id: 1100,
         user: s.user.account.clone(),
         action: action.into(),
         target: target.into(),
         result: result.into(),
+        remote,
     });
 }
 
@@ -132,6 +144,7 @@ pub async fn login(State(state): St, parts: axum::http::request::Parts, Json(b):
             action: "login".into(),
             target: "".into(),
             result: "locked".into(),
+            remote: None,
         });
         return Err(ApiError::new(
             StatusCode::TOO_MANY_REQUESTS,
@@ -157,6 +170,7 @@ pub async fn login(State(state): St, parts: axum::http::request::Parts, Json(b):
                 action: "login".into(),
                 target: "".into(),
                 result: e.to_string(),
+                remote: None,
             });
             let code = match e {
                 AuthError::InvalidCredentials => StatusCode::UNAUTHORIZED,
@@ -181,6 +195,7 @@ fn open_session(state: &std::sync::Arc<AppState>, user: winauth::UserContext, ac
         action: action.into(),
         target: s.user.wslc_session.clone(),
         result: "success".into(),
+        remote: None,
     });
     session_response(state, &s)
 }
@@ -243,6 +258,7 @@ pub async fn login_current(State(state): St, parts: axum::http::request::Parts) 
                 action: "connect current user".into(),
                 target: "".into(),
                 result: e.to_string(),
+                remote: None,
             });
             let (code, msg) = match e {
                 AuthError::NotAllowed => (
@@ -268,6 +284,7 @@ pub async fn logout(State(state): St, Authed(s): Authed) -> R {
         action: "logout".into(),
         target: "".into(),
         result: "success".into(),
+        remote: None,
     });
     state.sessions.remove(&s.id);
     let mut res = Json(json!({ "ok": true })).into_response();
@@ -470,13 +487,13 @@ pub async fn templates_put(State(state): St, Authed(s): Authed, Json(b): Json<Te
         return Err(ApiError::bad("テンプレートは 100 件までです"));
     }
     state.store.put_template(&s.user.sid, name, &text).map_err(internal)?;
-    audit(&state, &s, "template save", name, "success");
+    audit_local(&state, &s, "template save", name, "success");
     Ok(Json(json!({ "ok": true })).into_response())
 }
 
 pub async fn templates_delete(State(state): St, Authed(s): Authed, Json(b): Json<NameBody>) -> R {
     state.store.remove_template(&s.user.sid, &b.name).map_err(internal)?;
-    audit(&state, &s, "template delete", &b.name, "success");
+    audit_local(&state, &s, "template delete", &b.name, "success");
     Ok(Json(json!({ "ok": true })).into_response())
 }
 
@@ -924,7 +941,7 @@ pub async fn autostart_set_one(State(state): St, Authed(s): Authed, Json(b): Jso
         .set_autostart_one(&s.user.sid, &name, b.enabled, 500)
         .map_err(internal)?
         .ok_or_else(|| ApiError::bad("自動起動に指定できるコンテナは 500 件までです"))?;
-    audit(&state, &s, "autostart set", &format!("{name} {}", b.enabled), "success");
+    audit_local(&state, &s, "autostart set", &format!("{name} {}", b.enabled), "success");
     Ok(Json(json!({ "ok": true, "containers": names })).into_response())
 }
 
@@ -945,7 +962,7 @@ pub async fn autostart_put(State(state): St, Authed(s): Authed, Json(b): Json<Au
         state.store.set_autostart_delays(&s.user.sid, d).map_err(internal)?;
     }
     state.store.set_autostart(&s.user.sid, &names).map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    audit(&state, &s, "autostart set", &names.join(","), "success");
+    audit_local(&state, &s, "autostart set", &names.join(","), "success");
     Ok(Json(json!({ "ok": true, "containers": state.store.autostart(&s.user.sid) })).into_response())
 }
 
@@ -1000,6 +1017,7 @@ pub async fn launch(State(state): St, axum::extract::Query(q): axum::extract::Qu
             action: "launch".into(),
             target: "".into(),
             result: "bad token".into(),
+            remote: None,
         });
         return StatusCode::FORBIDDEN.into_response();
     }
@@ -1068,7 +1086,7 @@ async fn service_control(state: &AppState, s: &Session, op: crate::ServiceOp) ->
         _ => "TsumikiWinSvc".into(),
     };
     let r = c.control(op).await;
-    audit(
+    audit_local(
         state,
         s,
         op.name(),
@@ -1102,4 +1120,45 @@ pub struct StartTypeBody {
 
 pub async fn service_start_type(State(state): St, Authed(s): Authed, Json(b): Json<StartTypeBody>) -> R {
     service_control(&state, &s, crate::ServiceOp::SetStartType(b.start_type)).await
+}
+
+#[cfg(test)]
+mod audit_tests {
+    use super::*;
+    use crate::session::RemoteInfo;
+    use crate::{ApiConfig, AuditSink};
+    use std::sync::Mutex;
+    use wslc_commands::Engine;
+
+    #[derive(Default)]
+    struct Sink(Mutex<Vec<String>>);
+    impl AuditSink for Sink {
+        fn record(&self, ev: AuditEvent) {
+            self.0.lock().unwrap().push(ev.to_string());
+        }
+    }
+
+    /// 接続先への操作だけに、接続先と使ったコマンドが付く。
+    #[tokio::test]
+    async fn remote_operations_name_the_host() {
+        let sink = Arc::new(Sink::default());
+        let runner = wslc_runner::Runner::new(wslc_runner::StdSpawner, "wslc-none", 1);
+        let store = Arc::new(crate::store::Store::memory().unwrap());
+        let st = AppState::new(ApiConfig::default(), Arc::new(winauth::DevAuthenticator), Arc::new(runner), store, sink.clone(), None);
+        let local = st.sessions.create(winauth::current_user());
+        audit(&st, &local, "container remove", "web", "success");
+        let info = RemoteInfo { name: "開発".into(), label: "me@srv:2222".into(), open_host: "srv".into(), engine: Engine::Podman };
+        let remote = st.sessions.switch(&local, Some((info, Arc::default())));
+        audit(&st, &remote, "container remove", "web", "success");
+        audit_local(&st, &remote, "update apply", "x", "success");
+        let user = &local.user.account;
+        assert_eq!(
+            *sink.0.lock().unwrap(),
+            [
+                format!("user={user} action=container remove target=web result=success"),
+                format!("user={user} action=container remove target=web result=success host=me@srv:2222 engine=podman"),
+                format!("user={user} action=update apply target=x result=success"),
+            ]
+        );
+    }
 }

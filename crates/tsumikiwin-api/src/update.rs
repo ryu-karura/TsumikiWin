@@ -1,6 +1,6 @@
 //! TsumikiWin 自身の更新（`/api/update`）。確認・ダウンロード・入れ替えの実装は `Updater`（`tsumikiwin-svc` の `update.rs`）。
 
-use crate::handlers::audit;
+use crate::handlers::audit_local;
 use crate::http::{ApiError, Authed};
 use crate::session::Session;
 use crate::{AppState, BoxFuture};
@@ -116,7 +116,7 @@ pub async fn apply(State(state): St, Authed(s): Authed, Json(b): Json<ApplyBody>
     }
     let r = u.apply(b.version.clone()).await;
     let result = r.as_ref().map_or_else(|e| e.clone(), |_| "success".into());
-    audit(&state, &s, "update apply", &format!("{} -> {}", st.current, b.version), &result);
+    audit_local(&state, &s, "update apply", &format!("{} -> {}", st.current, b.version), &result);
     let message = r.map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, e))?;
     Ok(Json(json!({ "ok": true, "message": message })).into_response())
 }
