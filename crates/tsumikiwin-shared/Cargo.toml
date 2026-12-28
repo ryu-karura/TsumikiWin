@@ -5,7 +5,7 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 authors.workspace = true
-description = "TsumikiWin: Web UI と画面アプリで共有する、画面に依らない処理"
+description = "TsumikiWin: Web UI とサーバーで共有する、画面に依らない処理"
 publish = false
 name = "tsumikiwin-shared"
 

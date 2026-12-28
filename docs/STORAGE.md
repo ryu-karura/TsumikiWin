@@ -53,7 +53,7 @@ UAC で昇格して更新するときだけ、`data\update\` の代わりに `%P
 
 初めての SSH 接続先のホスト鍵は、確認のうえ SSH の補助プロセスが本人の `%USERPROFILE%\.ssh\known_hosts` に加える（保存先のルートの外）。
 
-画面アプリは、Windows の通知の送り主として表示する名前を、現在のユーザーのレジストリ `HKCU\Software\Classes\AppUserModelId\TsumikiWin` に書く。
+画面アプリは、Windows の通知の送り主として表示する名前を、現在のユーザーのレジストリ `HKCU\Software\Classes\AppUserModelId\TsumikiWin` に書く。WebView2 のデータ（Cookie、画面の表示の設定など）は `%LOCALAPPDATA%\dev.tsumikiwin.desktop` に置かれる（どちらも保存先のルートの外）。
 
 ## 3. ログ
 

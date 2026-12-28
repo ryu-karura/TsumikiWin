@@ -1,5 +1,4 @@
 //! 接続図のデータと、画面に依らない計算（変更点・入力の検査・送る内容）。
-//! Web UI と画面アプリで共有する。
 
 use super::{secret_name, SECRET_DIR};
 use crate::remote::place;

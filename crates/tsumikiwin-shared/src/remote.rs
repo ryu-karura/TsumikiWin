@@ -1,4 +1,4 @@
-//! SSH 接続先を操作しているときの表示。Web UI と画面アプリで共有する。
+//! SSH 接続先を操作しているときの表示。
 
 use serde_json::Value;
 use std::cell::RefCell;

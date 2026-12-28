@@ -1,4 +1,4 @@
-//! コンソールの表示の文言。Web UI と画面アプリで共有する。
+//! コンソールの表示の文言。
 
 /// 画面名（`X-TSW-Screen`）の表示名。
 pub fn screen_label(s: &str) -> &'static str {

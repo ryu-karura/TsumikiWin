@@ -60,7 +60,7 @@ jobs:
         working-directory: crates/tsumikiwin-ui
 
   desktop:
-    name: 画面アプリ（GPUI / Windows）
+    name: 画面アプリ（Tauri / Windows）
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
