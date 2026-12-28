@@ -7,7 +7,7 @@ body{margin:0;background:var(--canvas);color:var(--ink);font:14px/1.6 "Segoe UI"
 a{color:#315f9f;text-decoration:none}a:hover{text-decoration:underline}
 .muted{color:var(--muted)}.sm{font-size:12px}.mono{font-family:Consolas,monospace;font-size:12px;color:var(--muted)}.grow{flex:1}.mt{margin-top:14px}
 .brand{display:flex;align-items:center;gap:10px;font-weight:700;font-size:15px}
-.brandmark{width:28px;height:28px;border-radius:8px;background:linear-gradient(145deg,#6e9ce1,#315b9c);display:grid;place-items:center;color:#fff;font-size:14px}
+.brandmark{width:28px;height:28px;display:block;flex:none}
 /* ログイン */
 .login-wrap{min-height:100vh;display:grid;place-items:center;background:linear-gradient(120deg,#172235,#263c5b 68%,#315b87)}
 .login-card{width:370px;background:#fff;border-radius:16px;padding:30px;display:flex;flex-direction:column;gap:12px;box-shadow:0 18px 50px #0006}
