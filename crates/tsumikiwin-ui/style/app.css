@@ -212,7 +212,7 @@ button.cl-tab { padding:5px 12px; } button.cl-tab:hover, .cl-tab:hover { backgro
 .mmain{display:flex;flex-direction:column;gap:7px;min-width:0}.mname{display:flex;flex-wrap:wrap;gap:4px 8px;align-items:center}.mname>b{font-size:15px}
 .mport{font-size:12px;background:var(--accent2);color:#24529a;border-radius:6px;padding:0 8px}.mnoport{font-size:12px;color:var(--muted)}
 .mchips{display:flex;flex-wrap:wrap;gap:4px}.mchips i{font-style:normal;font-size:12px;color:var(--muted);background:#e6ebf2;border-radius:5px;padding:0 7px}
-.mmounts{display:flex;flex-direction:column;gap:6px;text-align:right;flex:0 1 auto;max-width:42%}.mmount{font:12px/1.5 Consolas,monospace;color:#1c5f56;overflow-wrap:anywhere}.mmount em{display:block;font:12px "Segoe UI","Noto Sans JP",Meiryo,sans-serif;color:var(--muted)}
+.mmounts{display:flex;flex-direction:column;gap:6px;text-align:right;flex:0 0 auto;max-width:42%}.mmount{font:12px/1.5 Consolas,monospace;color:#1c5f56;overflow-wrap:anywhere}.mmount em{display:block;font:12px "Segoe UI","Noto Sans JP",Meiryo,sans-serif;color:var(--muted)}
 .mguest{border:1px dashed #8f78d0;background:transparent;border-radius:8px;padding:5px 12px;font-size:12px}.mguest small{color:var(--muted);margin-left:10px}
 .mrel{display:none;font-size:12px;color:var(--muted);overflow-wrap:anywhere}
 .mlegend{display:flex;flex-wrap:wrap;gap:4px 18px;font-size:12px;color:var(--muted);align-items:center}.mlegend i{display:inline-block;width:22px;height:0;border-top:2px solid #2563b8;vertical-align:middle;margin-right:6px}.mlegend i.s{border-color:#1f7468}.mlegend i.r{border-color:#1f7468;border-top-style:dashed}.mlegend i.l{border-color:#6443b8}.mlegend i.n{height:12px;border:1.5px solid #8f78d0;background:#f6f3fd;border-radius:4px}
