@@ -291,7 +291,9 @@ mod tests {
         );
         let s = resolve(&host("dev"), &home).unwrap();
         assert_eq!((s.host.as_str(), s.port, s.user.as_str()), ("dev.example.com", 2200, "a b"));
-        assert_eq!(s.keys, [home.join("my keys/a b"), "/k".into()]);
+        // Windows では、`/k` に設定のあるドライブの名前が付く
+        let k = Path::new("/k");
+        assert_eq!(s.keys, [home.join("my keys/a b"), home.join(k)]);
         assert_eq!((&s.known_hosts[0], s.identities_only, s.key_required), (&home.join("kh"), false, false));
         let h = SshHost { user: "me".into(), port: Some(22), key_path: "/key".into(), ..host("dev") };
         let s = resolve(&h, &home).unwrap();

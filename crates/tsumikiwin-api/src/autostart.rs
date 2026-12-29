@@ -184,6 +184,7 @@ pub async fn run_for(state: &Arc<AppState>, sid: &str, account: &str, identity: 
             action: "container autostart".into(),
             target: name.clone(),
             result: if ok { "success".into() } else { format!("failure: {message}") },
+            remote: None,
         });
         items.push(Item { name, ok, attempts, message });
     }

@@ -2,7 +2,7 @@
 //!
 //! パスワードとパスフレーズは保存せず、接続している間だけセッションに置く。
 
-use crate::handlers::{audit, internal, session_response};
+use crate::handlers::{audit_local, internal, session_response};
 use crate::http::{ApiError, Authed};
 use crate::session::{RemoteInfo, Session};
 use crate::AppState;
@@ -106,7 +106,7 @@ pub async fn put(State(state): St, Authed(s): Authed, Json(b): Json<PutBody>) ->
         None => list.push(e),
     }
     save(&state, &s, &list)?;
-    audit(&state, &s, "remote save", &name, "success");
+    audit_local(&state, &s, "remote save", &name, "success");
     Ok(Json(json!({ "ok": true })).into_response())
 }
 
@@ -127,7 +127,7 @@ pub async fn remove(State(state): St, Authed(s): Authed, Json(b): Json<NameBody>
         return Err(not_found());
     }
     save(&state, &s, &list)?;
-    audit(&state, &s, "remote delete", &b.name, "success");
+    audit_local(&state, &s, "remote delete", &b.name, "success");
     Ok(Json(json!({ "ok": true })).into_response())
 }
 
@@ -228,7 +228,7 @@ pub async fn connect(State(state): St, Authed(s): Authed, Json(b): Json<ConnectB
     host.check()?;
     let label = host.label();
     let refuse = |code: StatusCode, msg: String| {
-        audit(&state, &s, "remote connect", &label, "failure");
+        audit_local(&state, &s, "remote connect", &label, "failure");
         Err(ApiError::new(code, msg))
     };
     let probe = |engine: Engine| {
@@ -282,6 +282,6 @@ pub async fn disconnect(State(state): St, Authed(s): Authed) -> R {
 fn switch(state: &Arc<AppState>, old: &Session, action: &str, target: &str, remote: Option<(RemoteInfo, Arc<Remote>)>) -> Response {
     let s = state.sessions.switch(old, remote);
     crate::metrics::ensure_collector(state, &s);
-    audit(state, &s, action, target, "success");
+    audit_local(state, &s, action, target, "success");
     session_response(state, &s)
 }

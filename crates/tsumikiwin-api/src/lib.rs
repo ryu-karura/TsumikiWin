@@ -72,6 +72,24 @@ pub struct AuditEvent {
     pub action: String,
     pub target: String,
     pub result: String,
+    /// 操作の対象にした SSH 接続先。この PC が対象なら無し
+    pub remote: Option<AuditRemote>,
+}
+/// 監査に残す SSH 接続先。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuditRemote {
+    /// `user@host:port`
+    pub host: String,
+    pub engine: wslc_commands::Engine,
+}
+impl std::fmt::Display for AuditEvent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "user={} action={} target={} result={}", self.user, self.action, self.target, self.result)?;
+        match &self.remote {
+            Some(r) => write!(f, " host={} engine={}", r.host, r.engine.name()),
+            None => Ok(()),
+        }
+    }
 }
 pub trait AuditSink: Send + Sync {
     fn record(&self, ev: AuditEvent);
@@ -80,7 +98,10 @@ pub trait AuditSink: Send + Sync {
 pub struct TracingAudit;
 impl AuditSink for TracingAudit {
     fn record(&self, ev: AuditEvent) {
-        tracing::info!(target: "audit", event_id = ev.event_id, user = %ev.user, action = %ev.action, target = %ev.target, result = %ev.result);
+        use tracing::field::display;
+        let host = ev.remote.as_ref().map(|r| display(&r.host));
+        let engine = ev.remote.as_ref().map(|r| display(r.engine.name()));
+        tracing::info!(target: "audit", event_id = ev.event_id, user = %ev.user, action = %ev.action, target = %ev.target, result = %ev.result, host, engine);
     }
 }
 
