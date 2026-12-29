@@ -522,6 +522,30 @@ async fn other_user_can_be_disabled() {
 }
 
 #[tokio::test]
+async fn saved_data_is_listed_and_removed() {
+    let a = app();
+    let (sid, csrf) = login(&a, "rt", false).await;
+    let r = call(&a, "POST", "/api/images/pull", Some(&sid), Some(&csrf), Some(json!({"ref":"nginx"}))).await;
+    assert_eq!(r.status, StatusCode::ACCEPTED);
+    let list = || async { call(&a, "GET", "/api/data", Some(&sid), None, None).await.body["groups"][0].clone() };
+    for _ in 0..100 {
+        if list().await["jobs"] == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let g = list().await;
+    assert_eq!((&g["key"], &g["engine"], &g["jobs"], &g["current"]), (&json!(""), &json!("wslc"), &json!(1), &json!(true)));
+    let del = |b: Value| call(&a, "DELETE", "/api/data", Some(&sid), Some(&csrf), Some(b));
+    assert_eq!(del(json!({"key":"","kinds":[]})).await.status, StatusCode::BAD_REQUEST);
+    assert_eq!(del(json!({"key":"ssh:me@srv","kinds":["jobs"]})).await.body["removed"], 0);
+    assert_eq!(del(json!({"key":"","kinds":["jobs"]})).await.body["removed"], 1);
+    // 一覧にも残らない
+    let jobs = call(&a, "GET", "/api/jobs", Some(&sid), None, None).await.body;
+    assert_eq!((&jobs["running"], &jobs["history"]), (&json!([]), &json!([])));
+}
+
+#[tokio::test]
 async fn launch_is_disabled_without_token() {
     // サービスモード（起動トークンなし）では /launch は存在しない扱い
     assert_eq!(call(&app(), "GET", "/launch?k=anything", None, None, None).await.status, StatusCode::NOT_FOUND);

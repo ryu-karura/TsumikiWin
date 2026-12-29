@@ -448,6 +448,101 @@ impl Store {
     }
 }
 
+/// 接続先ごとの記録の量（`docs/STORAGE.md` 2.1 節）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Usage {
+    pub jobs: i64,
+    pub runs: i64,
+    pub exports: i64,
+    pub links: i64,
+    /// 記録の文字列の長さの合計
+    pub bytes: i64,
+    /// 最後に記録した時刻（UNIX 秒）。通信だけなら 0
+    pub last_used: i64,
+}
+
+/// 削除する記録の種類。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DataKind {
+    Jobs,
+    Runs,
+    Exports,
+    Links,
+}
+
+impl Store {
+    /// `sid` のユーザーの記録の量。キーは `Session::scope`。
+    pub fn usage(&self, sid: &str) -> rusqlite::Result<std::collections::BTreeMap<String, Usage>> {
+        let c = self.db.lock().unwrap();
+        let mut out = std::collections::BTreeMap::<String, Usage>::new();
+        type Set = fn(&mut Usage, i64);
+        let queries: [(&str, Set); 4] = [
+            (
+                "SELECT sid, COUNT(*), SUM(LENGTH(CAST(title AS BLOB)) + LENGTH(CAST(log AS BLOB))), MAX(finished_at) FROM job_history GROUP BY sid",
+                |u, n| u.jobs += n,
+            ),
+            ("SELECT sid, COUNT(*), SUM(LENGTH(CAST(json AS BLOB))), MAX(used_at) FROM run_history GROUP BY sid", |u, n| u.runs += n),
+            (
+                "SELECT sid, COUNT(*), SUM(LENGTH(CAST(path AS BLOB)) + LENGTH(CAST(target AS BLOB))), MAX(created_at) FROM export_history GROUP BY sid",
+                |u, n| u.exports += n,
+            ),
+            (
+                "SELECT owner, COUNT(*), SUM(LENGTH(CAST(source AS BLOB)) + LENGTH(CAST(target AS BLOB))), 0 FROM container_link GROUP BY owner",
+                |u, n| u.links += n,
+            ),
+        ];
+        for (i, (sql, add)) in queries.into_iter().enumerate() {
+            let mut st = c.prepare(sql)?;
+            let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?)))?;
+            for row in rows {
+                let (key, n, bytes, last) = row?;
+                // 通信のキーは、末尾に権限（管理者モードか）が付く
+                let scope = if i == 3 { key.rsplit_once('|').map_or(key.as_str(), |(s, _)| s) } else { &key };
+                if scope != sid && !scope.strip_prefix(sid).is_some_and(|rest| rest.starts_with('|')) {
+                    continue;
+                }
+                let u = out.entry(scope.to_string()).or_default();
+                add(u, n);
+                u.bytes += bytes;
+                u.last_used = u.last_used.max(last);
+            }
+        }
+        Ok(out)
+    }
+
+    /// 1 つの接続先の記録を種類ごとに消し、消した件数を返す。
+    pub fn remove_data(&self, scope: &str, kinds: &[DataKind]) -> rusqlite::Result<usize> {
+        let mut c = self.db.lock().unwrap();
+        let tx = c.transaction()?;
+        let mut n = 0;
+        for k in kinds {
+            n += match k {
+                DataKind::Jobs => tx.execute("DELETE FROM job_history WHERE sid = ?1", params![scope])?,
+                DataKind::Runs => tx.execute("DELETE FROM run_history WHERE sid = ?1", params![scope])?,
+                DataKind::Exports => tx.execute("DELETE FROM export_history WHERE sid = ?1", params![scope])?,
+                DataKind::Links => {
+                    tx.execute("DELETE FROM container_link WHERE owner IN (?1 || '|true', ?1 || '|false')", params![scope])?
+                }
+            };
+        }
+        tx.commit()?;
+        Ok(n)
+    }
+
+    /// 消した分だけファイルを小さくする。
+    pub fn compact(&self) -> rusqlite::Result<()> {
+        self.db.lock().unwrap().execute_batch("VACUUM")
+    }
+
+    /// データベースの大きさ（バイト）。
+    pub fn file_bytes(&self) -> i64 {
+        let c = self.db.lock().unwrap();
+        let get = |p: &str| c.query_row(&format!("PRAGMA {p}"), [], |r| r.get::<_, i64>(0)).unwrap_or(0);
+        get("page_count") * get("page_size")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -527,6 +622,29 @@ mod tests {
         s.add_job("a", &r).unwrap();
         assert_eq!(s.jobs("a", 10).len(), 1);
         assert!(s.jobs("b", 10).is_empty());
+    }
+
+    #[test]
+    fn data_is_counted_and_removed_per_target() {
+        let s = Store::memory().unwrap();
+        let link = Link { to: "db".into(), port: 5432, by: String::new() };
+        let remote = "S-1|ssh:me@srv|podman";
+        s.add_run("S-1", "{}", 5).unwrap();
+        s.add_run(remote, "{}", 7).unwrap();
+        s.add_export(remote, "volume", &ExportRecord { path: "/a".into(), target: "b".into(), created_at: 9 }).unwrap();
+        s.set_links(&format!("{remote}|false"), "web", std::slice::from_ref(&link)).unwrap();
+        s.set_links(&format!("{remote}|true"), "web", std::slice::from_ref(&link)).unwrap();
+        // SID の前方が同じだけの別のユーザー
+        s.add_run("S-10", "{}", 5).unwrap();
+        let u = s.usage("S-1").unwrap();
+        assert_eq!(u.keys().collect::<Vec<_>>(), ["S-1", remote]);
+        assert_eq!(u[remote], Usage { jobs: 0, runs: 1, exports: 1, links: 2, bytes: 15, last_used: 9 });
+        assert_eq!(s.remove_data(remote, &[DataKind::Runs, DataKind::Links]).unwrap(), 3);
+        s.compact().unwrap();
+        let u = s.usage("S-1").unwrap();
+        assert_eq!((u[remote].runs, u[remote].links, u[remote].exports, u["S-1"].runs), (0, 0, 1, 1));
+        assert_eq!(s.usage("S-10").unwrap()["S-10"].runs, 1);
+        assert!(s.file_bytes() > 0);
     }
 
     #[test]

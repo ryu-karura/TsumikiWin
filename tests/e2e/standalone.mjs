@@ -38,6 +38,20 @@ await step("起動 URL を開くとログイン画面が出て、別のユーザ
   assert.equal(await page.locator("input[type=password]").count(), 0);
 });
 
+await step("別のパソコンを選ぶと接続先の選択が出て、戻れる", async () => {
+  await page.click("#connect-remote");
+  await page.click("button.primary");
+  await page.waitForSelector("#remote-picker .empty");
+  await page.click("#picker-add");
+  await page.fill("#remote-name", "見本");
+  await page.fill("#remote-host", "srv.invalid");
+  await page.click("#remote-save");
+  await page.waitForSelector("#remote-picker [data-remote='見本']");
+  await page.click("#picker-back");
+  await page.waitForSelector("#connect-remote.on");
+  await page.click("#connect-current");
+});
+
 await step("現在のユーザーで接続するとホームが出る", async () => {
   await page.click("button.primary");
   await page.waitForSelector(".stats");
@@ -54,6 +68,11 @@ await step("設定ページが単体モードを表示する", async () => {
   await page.click("a.navitem:has-text('設定')");
   await page.waitForFunction(() => document.querySelector("#mode-name")?.textContent.includes("単体モード"));
   assert.match(await page.locator("#mode-panel").innerText(), /未登録/);
+});
+
+await step("保存データに、この PC の行が出る", async () => {
+  await page.waitForSelector("#data-panel tr[data-key='']");
+  assert.match(await page.locator("#data-panel").innerText(), /ローカル・wslc/);
 });
 
 await step("設定からサービス管理を開ける。未登録で、Windows 以外では登録できない", async () => {

@@ -1183,6 +1183,7 @@ pub fn Settings(
         <div class="heading"><div><h1>"設定"</h1><p>"コンテナの起動方法・動作モード・更新・ブラウザーで開かないポート・このセッション"</p></div></div>
         <NoticeBar n=notice />
         <div class="settings">
+            <div class="sidecol">
             <section class="panel" id="autostart-panel">
                 <div class="sechead">
                     <div>
@@ -1279,6 +1280,8 @@ pub fn Settings(
                     </Show>
                 </Show>
             </section>
+            <crate::data::DataPanel />
+            </div>
 
             <div class="sidecol">
                 <section class="panel" id="mode-panel">

@@ -18,11 +18,25 @@ input.delay { width:64px; padding:3px 6px; }
 .dialog label.check { flex-direction:row; align-items:center; gap:6px; }
 /* ログイン */
 .login-wrap { min-height:100vh; display:grid; place-items:center; background:linear-gradient(120deg,#172235,#263c5b 68%,#315b87); }
-.login { width:370px; background:#fff; padding:30px; border-radius:16px; display:flex; flex-direction:column; gap:12px; box-shadow:0 18px 50px #0006; }
+.login { width:min(460px,94vw); background:#fff; padding:30px; border-radius:16px; display:flex; flex-direction:column; gap:12px; box-shadow:0 18px 50px #0006; }
 .brand { display:flex; align-items:center; gap:10px; font-weight:700; font-size:15px; }
 .brandmark { width:28px; height:28px; display:block; flex:none; }
 .login .brand { font-size:20px; }
-.login button.primary { padding:10px; }
+.login button.primary { padding:10px; font-size:13px; }
+/* 操作する対象の選択肢（ログイン画面） */
+.targets { display:flex; flex-direction:column; gap:8px; } .targets h2 { margin:6px 0 0; font-size:12px; color:var(--muted); } .targets.hosts { max-height:46vh; overflow:auto; }
+.target { display:flex; align-items:center; gap:12px; width:100%; padding:10px 12px; text-align:left; border-radius:var(--r); font-weight:400; }
+.target i { width:34px; height:34px; flex:none; display:grid; place-items:center; border-radius:8px; background:var(--accent2); color:var(--accent); font-size:17px; font-style:normal; }
+.target .what { flex:1; min-width:0; } .target b { display:block; font-size:14px; } .target small { display:block; color:var(--muted); overflow-wrap:anywhere; }
+.target .tag { flex:none; border-radius:6px; padding:2px 8px; background:var(--accent2); color:#24529a; font-size:11px; font-weight:700; }
+.target.remote i, .target.remote .tag { background:var(--warn2); color:var(--warn); }
+.target.on { border-color:var(--accent); background:#f5f8fe; box-shadow:0 0 0 1px var(--accent); }
+.target:disabled { opacity:1; background:var(--bg); border-color:var(--line); } .target:disabled i, .target:disabled .tag { opacity:.45; } .target:disabled b { color:var(--muted); }
+.login .bar { margin-bottom:0; }
+/* 保存データ */
+#data-panel .badge, #data-panel .nw { white-space:nowrap; } #data-panel td { padding:10px; } #data-panel th { padding:10px; }
+@media (max-width:700px) { #data-panel thead { display:none; } #data-panel tr { display:flex; flex-wrap:wrap; align-items:center; gap:2px 14px; padding:10px; border-bottom:1px solid var(--line); } #data-panel tr:last-child { border-bottom:0; } #data-panel td { border:0; padding:0; } #data-panel td:nth-child(-n+2) { flex:1 0 100%; } #data-panel td.act { margin-left:auto; } }
+.login label.check, .dialog label.check { flex-direction:row; align-items:center; font-size:13px; color:var(--ink); } .checks { display:flex; flex-direction:column; gap:8px; }
 .fine { font-size:12px; color:var(--muted); margin:0; }
 /* レイアウト */
 .app { display:grid; grid-template-columns:224px 1fr; min-height:100vh; }

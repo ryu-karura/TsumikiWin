@@ -2,6 +2,7 @@
 
 pub mod autostart;
 pub mod console;
+mod data;
 mod handlers;
 mod http;
 mod jobs;
@@ -401,6 +402,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/settings/user", get(h::settings_get).put(h::settings_put).patch(h::settings_patch))
         .route("/settings/wslc", get(h::settings_wslc_unsupported).put(h::settings_wslc_unsupported))
         .route("/remotes", get(remote::list).put(remote::put).delete(remote::remove))
+        .route("/data", get(data::list).delete(data::remove))
         .route("/remotes/connect", post(remote::connect))
         .route("/remotes/disconnect", post(remote::disconnect))
         .route("/service/status", get(h::service_status))
