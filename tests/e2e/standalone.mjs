@@ -71,7 +71,7 @@ await step("設定ページが単体モードを表示する", async () => {
 });
 
 await step("保存データに、この PC の行が出る", async () => {
-  await page.waitForSelector("#data-panel tr[data-key='']");
+  await page.waitForSelector("#data-panel tr[data-kind=local]");
   assert.match(await page.locator("#data-panel").innerText(), /ローカル・wslc/);
 });
 

@@ -1,7 +1,7 @@
 //! 「接続先」の画面：SSH 接続先の登録と、操作する対象の切り替え。仕様は `docs/REMOTE.md`。
 
 use crate::api::call;
-use crate::pages::{confirm, Notice, NoticeBar};
+use crate::pages::{Notice, NoticeBar};
 use crate::{enter, User};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -16,7 +16,7 @@ fn text(v: &Value, k: &str) -> String {
 /// 追加（`host` が `null`）と変更。
 #[component]
 fn HostDialog(host: Value, on_close: impl Fn(bool) + 'static + Copy + Send + Sync) -> impl IntoView {
-    let old = host["name"].as_str().map(String::from);
+    let old = host["id"].as_i64();
     let field = |k: &str| RwSignal::new(text(&host, k));
     let (name, addr, user, key_path) = (field("name"), field("host"), field("user"), field("key_path"));
     let port = RwSignal::new(host["port"].as_u64().map(|p| p.to_string()).unwrap_or_default());
@@ -34,7 +34,7 @@ fn HostDialog(host: Value, on_close: impl Fn(bool) + 'static + Copy + Send + Syn
         };
         let body = json!({
             "name": name.get_untracked(), "host": addr.get_untracked(), "user": user.get_untracked(), "port": port,
-            "key_path": key_path.get_untracked(), "auth": auth.get_untracked(), "engine": engine.get_untracked(), "replace": old,
+            "key_path": key_path.get_untracked(), "auth": auth.get_untracked(), "engine": engine.get_untracked(), "id": old,
         });
         spawn_local(async move {
             let r = call("PUT", "/remotes", Some(body)).await;
@@ -80,7 +80,7 @@ fn ConnectDialog(
     on_close: impl Fn() + 'static + Copy + Send + Sync,
     on_switch: impl Fn(User) + 'static + Copy + Send + Sync,
 ) -> impl IntoView {
-    let (name, label) = (text(&host, "name"), text(&host, "label"));
+    let (name, label, id) = (text(&host, "name"), text(&host, "label"), host["id"].as_i64());
     let ask = secret_label(host["auth"].as_str().unwrap_or("key"));
     let secret = RwSignal::new(String::new());
     // 確認を待っているホスト鍵
@@ -89,8 +89,7 @@ fn ConnectDialog(
     let err = RwSignal::new(String::new());
     let title = format!("{name} に接続");
     let connect = move || {
-        let body =
-            json!({ "name": name, "secret": secret.get_untracked(), "fingerprint": key.with_untracked(|k| k["fingerprint"].clone()) });
+        let body = json!({ "id": id, "secret": secret.get_untracked(), "fingerprint": key.with_untracked(|k| k["fingerprint"].clone()) });
         busy.set(true);
         err.set(String::new());
         spawn_local(async move {
@@ -107,7 +106,7 @@ fn ConnectDialog(
             }
         });
     };
-    let start = connect.clone();
+    let start = connect;
     // 入力するものが無ければ、すぐに接続する
     if ask.is_none() {
         start();
@@ -186,6 +185,43 @@ pub fn Picker(on_back: impl Fn() + 'static + Copy + Send + Sync, on_switch: impl
     }
 }
 
+/// 登録の削除。記録も消すかを選ぶ。
+#[component]
+fn RemoveDialog(host: Value, on_close: impl Fn(Option<Notice>) + 'static + Copy + Send + Sync) -> impl IntoView {
+    let (name, id) = (text(&host, "name"), host["id"].as_i64());
+    let data = RwSignal::new(false);
+    let busy = RwSignal::new(false);
+    let err = RwSignal::new(String::new());
+    let remove = move |_| {
+        busy.set(true);
+        spawn_local(async move {
+            let r = call("DELETE", "/remotes", Some(json!({ "id": id, "delete_data": data.get_untracked() }))).await;
+            if r.ok() {
+                on_close(Some(Notice { ok: true, text: "接続先の登録を削除しました".into() }));
+            } else {
+                busy.set(false);
+                err.set(r.message());
+            }
+        });
+    };
+    view! {
+        <div class="dialog-bg"><div class="dialog" id="remote-remove-dialog">
+            <h2>{format!("接続先「{name}」の登録を削除")}</h2>
+            <label class="check"><input id="remote-remove-data" type="checkbox" prop:checked=move || data.get()
+                on:change=move |e| data.set(event_target_checked(&e)) />" 記録（ジョブ、実行設定、エクスポート、接続図の通信）も削除する"</label>
+            <p class="sm muted">{move || if data.get() {
+                "削除した記録は元に戻せません。接続先のコンテナなどは変わりません。"
+            } else {
+                "記録は「設定」の「保存データ」に「登録なし」として残り、後から削除できます。登録し直しても、残した記録は引き継ぎません。接続先のコンテナなどは変わりません。"
+            }}</p>
+            <Show when=move || !err.get().is_empty()><div class="msg ng">{move || err.get()}</div></Show>
+            <div class="bar"><span class="spacer"></span>
+                <button on:click=move |_| on_close(None)>"キャンセル"</button>
+                <button id="remote-remove" class="danger" disabled=move || busy.get() on:click=remove>"削除"</button></div>
+        </div></div>
+    }
+}
+
 #[component]
 pub fn Remotes(on_switch: impl Fn(User) + 'static + Copy + Send + Sync) -> impl IntoView {
     let data = RwSignal::new(Value::Null);
@@ -207,7 +243,7 @@ pub fn Remotes(on_switch: impl Fn(User) + 'static + Copy + Send + Sync) -> impl 
     });
     let current = remote_state::current();
     let here = current.is_none();
-    let current_name = current.as_ref().map(|c| c.name.clone());
+    let current_id = current.as_ref().map(|c| c.id);
     let disconnect = move |_| {
         spawn_local(async move {
             let r = call("POST", "/remotes/disconnect", None).await;
@@ -218,22 +254,12 @@ pub fn Remotes(on_switch: impl Fn(User) + 'static + Copy + Send + Sync) -> impl 
             }
         });
     };
-    let remove = move |n: String| {
-        if !confirm(&format!("接続先「{n}」の登録を削除します。接続先のコンテナなどは変わりません。よろしいですか？"))
-        {
-            return;
-        }
-        spawn_local(async move {
-            let r = call("DELETE", "/remotes", Some(json!({ "name": n }))).await;
-            crate::pages::notify(notice, &r);
-            bump.update(|b| *b += 1);
-        });
-    };
+    let removing = RwSignal::new(None::<Value>);
     let enabled = move || data.with(|d| d["enabled"] == true);
     let row = move |h: Value| {
         let (name, auth) = (text(&h, "name"), text(&h, "auth"));
-        let active = current_name.as_deref() == Some(&name);
-        let (h1, h2, n, shown) = (h.clone(), h.clone(), name.clone(), name.clone());
+        let active = current_id.is_some() && current_id == h["id"].as_i64();
+        let (h1, h2, h3, shown) = (h.clone(), h.clone(), h.clone(), name.clone());
         view! {
             <tr data-remote=name>
                 <td><b>{shown}</b>" "{active.then(|| view! { <span class="badge run">"操作中"</span> })}<br/><small class="muted">{text(&h, "label")}</small></td>
@@ -241,7 +267,8 @@ pub fn Remotes(on_switch: impl Fn(User) + 'static + Copy + Send + Sync) -> impl 
                 <td class="act"><button class="primary" disabled=move || !enabled() on:click=move |_| connecting.set(Some(h1.clone()))>
                         {if active { "接続し直す" } else { "接続" }}</button>" "
                     <button disabled=move || !enabled() on:click=move |_| editing.set(Some(h2.clone()))>"編集"</button>" "
-                    <button class="danger" on:click=move |_| remove(n.clone())>"削除"</button></td>
+                    <button class="danger" disabled=active title=active.then_some("操作中です。「この PC に戻る」を押すと削除できます")
+                        on:click=move |_| removing.set(Some(h3.clone()))>"削除…"</button></td>
             </tr>
         }
     };
@@ -267,6 +294,13 @@ pub fn Remotes(on_switch: impl Fn(User) + 'static + Copy + Send + Sync) -> impl 
         {move || editing.get().map(|h| view! { <HostDialog host=h on_close=move |saved| {
             editing.set(None);
             if saved { bump.update(|b| *b += 1); }
+        } /> })}
+        {move || removing.get().map(|h| view! { <RemoveDialog host=h on_close=move |done| {
+            removing.set(None);
+            if done.is_some() {
+                notice.set(done);
+                bump.update(|b| *b += 1);
+            }
         } /> })}
         {move || connecting.get().map(|h| view! { <ConnectDialog host=h on_close=move || connecting.set(None) on_switch=on_switch /> })}
     }

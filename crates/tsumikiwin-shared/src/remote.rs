@@ -17,6 +17,8 @@ pub const NO_SCHEDULE: &str = "スケジュールはこの PC のコンテナだ
 /// 操作している SSH 接続先（`user.remote`）。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Target {
+    /// 台帳の ID
+    pub id: i64,
     pub name: String,
     pub label: String,
     pub open_host: String,
@@ -29,7 +31,13 @@ impl Target {
     pub fn from_user(user: &Value) -> Option<Self> {
         let r = user["remote"].as_object()?;
         let text = |k: &str| r.get(k).and_then(Value::as_str).unwrap_or("").to_string();
-        Some(Self { name: text("name"), label: text("label"), open_host: text("open_host"), engine: text("engine") })
+        Some(Self {
+            id: r.get("id").and_then(Value::as_i64).unwrap_or(0),
+            name: text("name"),
+            label: text("label"),
+            open_host: text("open_host"),
+            engine: text("engine"),
+        })
     }
 }
 
@@ -138,8 +146,9 @@ mod tests {
     fn target_comes_from_the_user() {
         assert_eq!(Target::from_user(&json!({ "account": "a", "remote": null })), None);
         let t =
-            Target::from_user(&json!({ "remote": { "name": "開発", "label": "me@srv", "open_host": "srv", "engine": "podman" } })).unwrap();
-        assert_eq!(t.engine, "podman");
+            Target::from_user(&json!({ "remote": { "id": 3, "name": "開発", "label": "me@srv", "open_host": "srv", "engine": "podman" } }))
+                .unwrap();
+        assert_eq!((t.id, t.engine.as_str()), (3, "podman"));
         assert_eq!((t.name.as_str(), t.label.as_str(), t.open_host.as_str()), ("開発", "me@srv", "srv"));
     }
 

@@ -259,7 +259,10 @@ pub async fn get(State(state): State<Arc<AppState>>, Authed(s): Authed) -> R {
         .collect();
 
     let names: Vec<String> = containers.iter().map(ContainerSummary::name).collect();
-    let mut saved = state.store.links(&crate::console::key_of(&s));
+    let mut saved = {
+        state.store.ready(&s.scope()).map_err(crate::handlers::internal)?;
+        state.store.links(&s.scope(), s.user.elevated)
+    };
     let list: Vec<Value> = containers
         .iter()
         .zip(&details)
@@ -301,7 +304,7 @@ pub async fn put_links(State(state): State<Arc<AppState>>, Authed(s): Authed, Js
     let links: Vec<Link> = b.links.into_iter().filter(|l| l.by.is_empty()).collect();
     state
         .store
-        .set_links(&crate::console::key_of(&s), &b.container, &links)
+        .set_links(&s.scope(), s.user.elevated, &b.container, &links)
         .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     audit(&state, &s, "map links", &b.container, "success");
     Ok(Json(json!({ "ok": true })).into_response())

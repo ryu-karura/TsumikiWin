@@ -535,14 +535,48 @@ async fn saved_data_is_listed_and_removed() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     let g = list().await;
-    assert_eq!((&g["key"], &g["engine"], &g["jobs"], &g["current"]), (&json!(""), &json!("wslc"), &json!(1), &json!(true)));
+    assert_eq!((&g["kind"], &g["jobs"], &g["current"]), (&json!("local"), &json!(1), &json!(true)));
+    let id = &g["id"];
     let del = |b: Value| call(&a, "DELETE", "/api/data", Some(&sid), Some(&csrf), Some(b));
-    assert_eq!(del(json!({"key":"","kinds":[]})).await.status, StatusCode::BAD_REQUEST);
-    assert_eq!(del(json!({"key":"ssh:me@srv","kinds":["jobs"]})).await.body["removed"], 0);
-    assert_eq!(del(json!({"key":"","kinds":["jobs"]})).await.body["removed"], 1);
+    assert_eq!(del(json!({"id":id,"kinds":[]})).await.status, StatusCode::BAD_REQUEST);
+    assert_eq!(del(json!({"id":999,"kinds":["jobs"]})).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(del(json!({"id":id,"kinds":["jobs"]})).await.body["removed"], 1);
     // 一覧にも残らない
     let jobs = call(&a, "GET", "/api/jobs", Some(&sid), None, None).await.body;
     assert_eq!((&jobs["running"], &jobs["history"]), (&json!([]), &json!([])));
+}
+
+/// 接続先の登録を消すと、記録があれば「登録なし」として残り、フォルダごと消せる。
+#[tokio::test]
+async fn removed_host_keeps_its_records_until_deleted() {
+    let runner = Runner::new(StdSpawner, env!("CARGO_BIN_EXE_fake-wslc"), 4);
+    let store = Arc::new(Store::memory().unwrap());
+    let cfg = ApiConfig { ssh_enabled: true, ..Default::default() };
+    let a = router(AppState::new(cfg, Arc::new(DevAuthenticator), Arc::new(runner), store.clone(), Arc::new(TracingAudit), None));
+    let (sid, csrf) = login(&a, "rt", false).await;
+    let me = call(&a, "GET", "/api/auth/me", Some(&sid), None, None).await.body["user"]["sid"].as_str().unwrap().to_string();
+    let send = |method: &'static str, path: &'static str, b: Value| call(&a, method, path, Some(&sid), Some(&csrf), Some(b));
+    let groups = || async { call(&a, "GET", "/api/data", Some(&sid), None, None).await.body["groups"].as_array().unwrap().clone() };
+    let id = send("PUT", "/api/remotes", json!({"name":"dev","host":"srv"})).await.body["id"].as_i64().unwrap();
+    let empty = send("PUT", "/api/remotes", json!({"name":"empty","host":"srv"})).await.body["id"].as_i64().unwrap();
+    store.add_run(&format!("{me}|{id}|podman"), "{}", 7000).unwrap();
+    // ホストを変えても、同じ接続のまま
+    assert_eq!(send("PUT", "/api/remotes", json!({"id":id,"name":"dev","host":"srv2"})).await.status, StatusCode::OK);
+    let g = groups().await;
+    assert_eq!((&g[1]["label"], &g[1]["runs"], &g[1]["last_used"]), (&json!("srv2"), &json!(1), &json!(7)));
+    // ほかのユーザーからは見えず、消せない
+    let (other, other_csrf) = login(&a, "someone", false).await;
+    for path in ["/api/remotes", "/api/data"] {
+        let r = call(&a, "DELETE", path, Some(&other), Some(&other_csrf), Some(json!({"id":id,"kinds":["runs"],"delete_data":true}))).await;
+        assert_eq!(r.status, StatusCode::NOT_FOUND);
+    }
+    // 記録が無ければ、何も残さない
+    assert_eq!(send("DELETE", "/api/remotes", json!({"id":empty})).await.status, StatusCode::OK);
+    assert_eq!(send("DELETE", "/api/remotes", json!({"id":id})).await.status, StatusCode::OK);
+    let g = groups().await;
+    assert_eq!((g.len(), &g[1]["registered"], &g[1]["name"]), (2, &json!(false), &json!("dev")));
+    assert_eq!(send("DELETE", "/api/data", json!({"id":id})).await.body["removed"], 1);
+    assert_eq!(groups().await.len(), 1);
 }
 
 #[tokio::test]
@@ -1054,12 +1088,12 @@ async fn schedule_tick_runs_due_and_handles_missed() {
     assert!(!store.schedule_due(now)); // すべて次回に進んだ
     tick(&st, &user, now); // 2 重には実行しない
     for _ in 0..200 {
-        if [on_time, caught].iter().all(|i| store.schedule_runs(*i, 9).iter().any(|r| r.outcome == "success")) {
+        if [on_time, caught].iter().all(|i| store.schedule_runs(&user.sid, *i, 9).iter().any(|r| r.outcome == "success")) {
             break;
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
-    let outcomes = |i| store.schedule_runs(i, 9).into_iter().map(|r| r.outcome).collect::<Vec<_>>();
+    let outcomes = |i| store.schedule_runs(&user.sid, i, 9).into_iter().map(|r| r.outcome).collect::<Vec<_>>();
     assert!(outcomes(future).is_empty());
     assert_eq!(outcomes(on_time), ["success"]);
     assert_eq!(outcomes(missed), ["skipped"]);
