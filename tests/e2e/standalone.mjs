@@ -706,7 +706,9 @@ await step("SSH 接続先を登録・変更・削除でき、今の対象が分�
   await page.waitForSelector("#remote-remove-dialog");
   assert.equal(await page.isChecked("#remote-remove-data"), false);
   await page.click("#remote-remove");
-  await page.waitForFunction(() => !document.querySelector("tr[data-remote]"));
+  await row.waitFor({ state: "detached" });
+  // ログイン画面で登録した分は残る
+  assert.equal(await page.locator("tr[data-remote='見本']").count(), 1);
 });
 
 await step("ログアウトするとログイン画面に戻り、再び接続できる", async () => {
