@@ -128,6 +128,9 @@ TsumikiWin（wslc 用 GUI 管理ツール）
     （画面は一度切断される。起動中の画面アプリは、終了して起動し直すと新しい版になる）
   実行中のジョブ・スケジュール・ターミナルは中断する。コンテナは止まらない。設定・データ・ログは残る。
   手動で更新するときは、新しい ZIP の 2 つの EXE で上書きする（アプリを終了してから。サービスは install をやり直す）。
+  0.12.0 以前から更新すると、最初の起動で記録を接続ごとのファイルに移す。元の記録は data\tsumikiwin-0.12.bak.db に残し、30 日で消す。
+  以前の版に戻すときは、アプリとサービスを止め、data\connections と data\tsumikiwin.db を別の場所に移してから、
+  このファイルを data\tsumikiwin.db に改名する。
 
 【撤去】
   トレイメニューの「サービスの登録を解除…」、または管理者で  tsumikiwin-svc.exe uninstall
@@ -138,7 +141,7 @@ TsumikiWin（wslc 用 GUI 管理ツール）
   既定は EXE と同じフォルダ（書き込めなければ %LocalAppData%\TsumikiWin。サービスは %ProgramData%\TsumikiWin）。
   サービスとして登録すると %ProgramFiles%\TsumikiWin が EXE のフォルダになる。
     config.toml     設定（任意。無ければ既定値）
-    data\           データベース・証明書
+    data\           データベース（共通の tsumikiwin.db と、接続ごとの connections\<番号>\data.db）・証明書
     logs\app\       アプリのログ（日ごと。既定 14 日分。更新の記録は tsumikiwin-update）
     logs\wslc\      実行した wslc コマンドのログ（日ごと。--env の値は伏せる）
   実際の保存先は logs\app\ のログの起動時の行（「保存先: ...」）にも出る。
