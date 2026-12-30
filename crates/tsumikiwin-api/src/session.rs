@@ -30,6 +30,8 @@ pub const MAX_TERMINALS: usize = 8;
 /// 操作している SSH 接続先の表示用の情報。
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct RemoteInfo {
+    /// 台帳の ID
+    pub id: i64,
     pub name: String,
     /// `user@host:port`
     pub label: String,
@@ -55,11 +57,10 @@ pub struct Session {
 }
 
 impl Session {
-    /// 接続先ごとに分けるデータ（ジョブ・コンソール・履歴など）のキー。この PC は SID のまま。
+    /// 接続とコマンドの組ごとに分けるデータ（ジョブ・コンソール・履歴など）のキー。この PC は SID のまま。
     pub fn scope(&self) -> String {
         match &self.remote {
-            Some(r) if r.engine == Engine::Podman => format!("{}|ssh:{}|podman", self.user.sid, r.label),
-            Some(r) => format!("{}|ssh:{}", self.user.sid, r.label),
+            Some(r) => format!("{}|{}|{}", self.user.sid, r.id, r.engine.name()),
             None => self.user.sid.clone(),
         }
     }
@@ -161,6 +162,11 @@ impl SessionStore {
     /// 全セッションを破棄（サービス停止時）。
     pub fn clear(&self) {
         self.map.lock().unwrap().clear();
+    }
+
+    /// 台帳の ID が `id` の SSH 接続先を操作しているセッションがあるか。
+    pub fn uses(&self, id: i64) -> bool {
+        self.map.lock().unwrap().values().any(|s| !self.expired(s) && s.remote.as_ref().is_some_and(|r| r.id == id))
     }
 
     pub fn len(&self) -> usize {

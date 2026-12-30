@@ -50,6 +50,14 @@ pub struct JobStore {
     jobs: Mutex<HashMap<String, Job>>,
 }
 
+/// `scope`（`Session::scope`）が、その接続のものか（docker と podman を区別しない）。
+fn in_connection(scope: &str, sid: &str, id: Option<i64>) -> bool {
+    match id {
+        None => scope == sid,
+        Some(id) => scope.strip_prefix(&format!("{sid}|{id}")).is_some_and(|rest| rest.starts_with('|')),
+    }
+}
+
 fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
@@ -92,9 +100,14 @@ impl JobStore {
         }
     }
 
-    /// 終わったジョブを一覧から外す（履歴を消したとき）。実行中のものは残す。
-    pub fn forget_finished(&self, sid: &str) {
-        self.jobs.lock().unwrap().retain(|_, j| j.owner_sid != sid || j.state == JobState::Running);
+    /// 終わったジョブを一覧から外す（履歴を消したとき）。実行中のものは残す。`id` は SSH 接続先の台帳の ID で、`None` はこの PC。
+    pub fn forget_finished(&self, sid: &str, id: Option<i64>) {
+        self.jobs.lock().unwrap().retain(|_, j| !in_connection(&j.owner_sid, sid, id) || j.state == JobState::Running);
+    }
+
+    /// その接続に実行中のジョブがあるか。
+    pub fn is_running(&self, sid: &str, id: Option<i64>) -> bool {
+        self.jobs.lock().unwrap().values().any(|j| j.state == JobState::Running && in_connection(&j.owner_sid, sid, id))
     }
 
     fn push(&self, id: &str, line: String) {

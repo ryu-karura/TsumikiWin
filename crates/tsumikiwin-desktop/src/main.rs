@@ -193,6 +193,7 @@ fn main() {
             spawn_restarter(app.handle().clone(), rx);
             let core = tauri::async_runtime::block_on(decide()).map_err(|e| {
                 tracing::error!("TsumikiWin を開始できません: {e}");
+                shell::error_box(&format!("TsumikiWin を開始できません。\n\n{e}"));
                 e
             })?;
             app.manage(Shared(Mutex::new(core)));

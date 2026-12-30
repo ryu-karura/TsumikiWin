@@ -15,7 +15,7 @@ tauri = { version = "2.13.1", features = ["custom-protocol", "image-png", "tray-
 tauri-plugin-autostart = "2.7.0"
 tauri-plugin-single-instance = "2"
 tracing = "0.1.45"
-tsumikiwin-svc = { version = "0.12.0", path = "../tsumikiwin-svc" }
+tsumikiwin-svc = { version = "0.13.0", path = "../tsumikiwin-svc" }
 
 [target."cfg(windows)".dependencies]
 tauri-winrt-notification = "0.8"

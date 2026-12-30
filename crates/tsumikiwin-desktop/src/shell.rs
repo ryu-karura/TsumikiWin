@@ -60,6 +60,16 @@ pub fn notify(body: &str) {
     tracing::info!("通知: {body}");
 }
 
+/// 起動できない理由を画面に出し、閉じるまで待つ（トレイも画面もまだ無く、ログだけでは気づけないため）。
+#[cfg(windows)]
+pub fn error_box(body: &str) {
+    use windows::core::{w, HSTRING};
+    use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK, MB_SETFOREGROUND};
+    unsafe { MessageBoxW(None, &HSTRING::from(body), w!("TsumikiWin"), MB_OK | MB_ICONERROR | MB_SETFOREGROUND) };
+}
+#[cfg(not(windows))]
+pub fn error_box(_: &str) {}
+
 /// OS で既定に設定されたブラウザーで URL を開く。
 #[cfg(windows)]
 pub fn open_browser(url: &str) -> Result<(), String> {

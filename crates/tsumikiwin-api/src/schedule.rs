@@ -320,25 +320,26 @@ impl Spec {
     }
 }
 
-/// 実行中のスケジュール（ID → 取消の印）と、ユーザーごとの同時実行の上限。
+/// 実行中のスケジュール（SID と ID → 取消の印。ID はユーザーごとのデータベースで付ける）と、ユーザーごとの同時実行の上限。
 #[derive(Default)]
 pub struct ScheduleState {
-    running: Mutex<HashMap<i64, CancelToken>>,
+    running: Mutex<HashMap<(String, i64), CancelToken>>,
     limiters: Mutex<HashMap<String, Arc<Semaphore>>>,
 }
 
 impl ScheduleState {
-    fn is_running(&self, id: i64) -> bool {
-        self.running.lock().unwrap().contains_key(&id)
+    fn is_running(&self, sid: &str, id: i64) -> bool {
+        self.running.lock().unwrap().contains_key(&(sid.to_string(), id))
     }
     /// 実行中の印を付ける。既に実行中なら `None`。
-    fn begin(&self, id: i64) -> Option<CancelToken> {
+    fn begin(&self, sid: &str, id: i64) -> Option<CancelToken> {
         let mut m = self.running.lock().unwrap();
-        if m.contains_key(&id) {
+        let key = (sid.to_string(), id);
+        if m.contains_key(&key) {
             return None;
         }
         let t = CancelToken::new();
-        m.insert(id, t.clone());
+        m.insert(key, t.clone());
         Some(t)
     }
     fn limiter(&self, sid: &str, new: impl FnOnce() -> Arc<Semaphore>) -> Arc<Semaphore> {
@@ -349,12 +350,12 @@ impl ScheduleState {
 /// 途中で失敗しても、実行中の印を必ず消す。
 struct Running {
     state: Arc<AppState>,
-    id: i64,
+    key: (String, i64),
 }
 impl Drop for Running {
     fn drop(&mut self) {
         if let Ok(mut m) = self.state.schedule.running.lock() {
-            m.remove(&self.id);
+            m.remove(&self.key);
         }
     }
 }
@@ -405,7 +406,7 @@ pub fn tick(state: &Arc<AppState>, user: &Arc<UserContext>, now: i64) {
             Ok(s) => s,
             Err(e) => {
                 tracing::warn!("スケジュール {} の内容を読めないため、予定を止めます: {e}", row.id);
-                let _ = state.store.claim_schedule(&row, None);
+                let _ = state.store.claim_schedule(&user.sid, &row, None);
                 continue;
             }
         };
@@ -417,7 +418,7 @@ pub fn tick(state: &Arc<AppState>, user: &Arc<UserContext>, now: i64) {
         let tz = TimeZone::system();
         let at = |t: i64| Timestamp::from_second(t).ok().map(|t| t.to_zoned_datetime(tz.clone()));
         let next = at(due).zip(at(now)).and_then(|(due, now)| spec.when.next(&due, &now)).map(|t| t.timestamp().as_second());
-        match state.store.claim_schedule(&row, next) {
+        match state.store.claim_schedule(&user.sid, &row, next) {
             Ok(true) => {}
             Ok(false) => continue,
             Err(e) => {
@@ -426,17 +427,17 @@ pub fn tick(state: &Arc<AppState>, user: &Arc<UserContext>, now: i64) {
             }
         }
         if late && !spec.catch_up {
-            skip(state, &row, &spec, now, "予定の時刻に動いていなかったため、見送りました");
+            skip(state, &user.sid, &row, &spec, now, "予定の時刻に動いていなかったため、見送りました");
             continue;
         }
         let trigger = if late { "過ぎた予定の実行" } else { "予定" };
         if let Err(Refused::Running) = launch(state, user, &row, &spec, trigger) {
-            skip(state, &row, &spec, now, "前回の実行が終わっていないため、見送りました");
+            skip(state, &user.sid, &row, &spec, now, "前回の実行が終わっていないため、見送りました");
         }
     }
 }
 
-fn skip(state: &AppState, row: &ScheduleRow, spec: &Spec, now: i64, message: &str) {
+fn skip(state: &AppState, sid: &str, row: &ScheduleRow, spec: &Spec, now: i64, message: &str) {
     tracing::warn!("スケジュール「{}」：{message}", spec.name);
     let r = ScheduleRun {
         started_at: now,
@@ -446,7 +447,7 @@ fn skip(state: &AppState, row: &ScheduleRow, spec: &Spec, now: i64, message: &st
         message: message.into(),
         items: json!([]),
     };
-    if let Err(e) = state.store.add_schedule_run(row.id, &r) {
+    if let Err(e) = state.store.add_schedule_run(sid, row.id, &r) {
         tracing::warn!("スケジュールの記録を保存できません: {e}");
     }
 }
@@ -459,8 +460,8 @@ enum Refused {
 
 /// 別のタスクで実行を始める。`user`（トークン）は終わるまで保持する。
 fn launch(state: &Arc<AppState>, user: &Arc<UserContext>, row: &ScheduleRow, spec: &Spec, trigger: &str) -> Result<(), Refused> {
-    let Some(cancel) = state.schedule.begin(row.id) else { return Err(Refused::Running) };
-    let guard = Running { state: state.clone(), id: row.id };
+    let Some(cancel) = state.schedule.begin(&user.sid, row.id) else { return Err(Refused::Running) };
+    let guard = Running { state: state.clone(), key: (user.sid.clone(), row.id) };
     // `row` を読んだ後に削除されていれば始めない。印を付けた後に確かめ、`remove` は消した後に印を見るため、
     // 同時に起きても、ここで気づくか `remove` が取り消すかのどちらかになる
     if !state.store.schedules(&user.sid).iter().any(|r| r.id == row.id) {
@@ -478,10 +479,11 @@ async fn run(state: &Arc<AppState>, user: &UserContext, id: i64, spec: &Spec, tr
     tracing::info!("スケジュール「{}」を始めます（{trigger}、{}）", spec.name, user.account);
     let mut rec =
         ScheduleRun { started_at: now(), finished_at: 0, trigger, outcome: "running".into(), message: String::new(), items: json!([]) };
-    let run_id = state.store.add_schedule_run(id, &rec).inspect_err(|e| tracing::warn!("スケジュールの記録を保存できません: {e}")).ok();
+    let run_id =
+        state.store.add_schedule_run(&user.sid, id, &rec).inspect_err(|e| tracing::warn!("スケジュールの記録を保存できません: {e}")).ok();
 
     let save = |rec: &ScheduleRun| {
-        if let Some(Err(e)) = run_id.map(|i| state.store.finish_schedule_run(i, rec)) {
+        if let Some(Err(e)) = run_id.map(|i| state.store.finish_schedule_run(&user.sid, i, rec)) {
             tracing::warn!("スケジュールの記録を保存できません: {e}");
         }
     };
@@ -533,7 +535,7 @@ async fn run(state: &Arc<AppState>, user: &UserContext, id: i64, spec: &Spec, tr
     // 見た値は、最後まで成功したときだけ覚える。途中で失敗したら、次回も「変化あり」としてやり直す
     if outcome == "success" {
         for (key, value) in &seen {
-            if let Err(e) = state.store.set_schedule_seen(id, key, value) {
+            if let Err(e) = state.store.set_schedule_seen(&user.sid, id, key, value) {
                 tracing::warn!("変化の確認の結果を保存できません: {e}");
             }
         }
@@ -667,7 +669,7 @@ async fn run_step(x: &Ctx<'_>, step: &Step) -> Done {
         (Op::Check { container, command }, _) => {
             let key = format!("{container}\n{command}");
             let value: String = Sha256::digest(r.stdout.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
-            let before = x.state.store.schedule_seen(x.id, &key);
+            let before = x.state.store.schedule_seen(&x.user.sid, x.id, &key);
             done.message = match &before {
                 None => "初回のため、変化ありとして扱います",
                 Some(v) if *v == value => "変化はありません",
@@ -726,7 +728,8 @@ fn find(state: &AppState, s: &Session, id: i64) -> Result<ScheduleRow, ApiError>
     state.store.schedules(&s.user.sid).into_iter().find(|r| r.id == id).ok_or_else(not_found)
 }
 
-pub async fn list(State(state): St, Authed(s): Authed) -> Json<Value> {
+pub async fn list(State(state): St, Authed(s): Authed) -> R {
+    state.store.ready(&s.user.sid).map_err(internal)?;
     let items: Vec<Value> = state
         .store
         .schedules(&s.user.sid)
@@ -736,12 +739,12 @@ pub async fn list(State(state): St, Authed(s): Authed) -> Json<Value> {
                 "id": r.id,
                 "spec": serde_json::from_str::<Value>(&r.json).unwrap_or_default(),
                 "next_run": r.next_run,
-                "running": state.schedule.is_running(r.id),
-                "last": state.store.schedule_runs(r.id, 1).first(),
+                "running": state.schedule.is_running(&s.user.sid, r.id),
+                "last": state.store.schedule_runs(&s.user.sid, r.id, 1).first(),
             })
         })
         .collect();
-    Json(json!({ "items": items, "when": state.cfg.schedule_when, "available": !s.user.elevated && s.remote.is_none() }))
+    Ok(Json(json!({ "items": items, "when": state.cfg.schedule_when, "available": !s.user.elevated && s.remote.is_none() })))
 }
 
 pub async fn create(State(state): St, Authed(s): Authed, Json(b): Json<Spec>) -> R {
@@ -773,7 +776,7 @@ pub async fn remove(State(state): St, Authed(s): Authed, Path(id): Path<i64>) ->
     if !state.store.remove_schedule(&s.user.sid, id).map_err(internal)? {
         return Err(not_found());
     }
-    if let Some(t) = state.schedule.running.lock().unwrap().get(&id) {
+    if let Some(t) = state.schedule.running.lock().unwrap().get(&(s.user.sid.clone(), id)) {
         t.cancel();
     }
     audit_local(&state, &s, "schedule remove", &id.to_string(), "success");
@@ -795,7 +798,7 @@ pub async fn run_now(State(state): St, Authed(s): Authed, Path(id): Path<i64>) -
 pub async fn cancel(State(state): St, Authed(s): Authed, Path(id): Path<i64>) -> R {
     require_normal(&s)?;
     let row = find(&state, &s, id)?;
-    match state.schedule.running.lock().unwrap().get(&row.id) {
+    match state.schedule.running.lock().unwrap().get(&(s.user.sid.clone(), row.id)) {
         Some(t) => t.cancel(),
         None => return Err(ApiError::new(StatusCode::CONFLICT, "実行中ではありません")),
     }
@@ -804,7 +807,7 @@ pub async fn cancel(State(state): St, Authed(s): Authed, Path(id): Path<i64>) ->
 
 pub async fn runs(State(state): St, Authed(s): Authed, Path(id): Path<i64>) -> R {
     let row = find(&state, &s, id)?;
-    Ok(Json(json!({ "runs": state.store.schedule_runs(row.id, crate::store::SCHEDULE_RUN_MAX) })))
+    Ok(Json(json!({ "runs": state.store.schedule_runs(&s.user.sid, row.id, crate::store::SCHEDULE_RUN_MAX) })))
 }
 
 #[cfg(test)]
@@ -825,8 +828,8 @@ mod tests {
         let row = store.schedules(&user.sid).remove(0);
         store.remove_schedule(&user.sid, id).unwrap();
         assert!(matches!(launch(&st, &user, &row, &spec, "x"), Err(Refused::Removed)));
-        assert!(!st.schedule.is_running(id));
-        assert!(store.schedule_runs(id, 9).is_empty());
+        assert!(!st.schedule.is_running(&user.sid, id));
+        assert!(store.schedule_runs(&user.sid, id, 9).is_empty());
     }
 
     fn t(s: &str) -> ZonedDateTime {

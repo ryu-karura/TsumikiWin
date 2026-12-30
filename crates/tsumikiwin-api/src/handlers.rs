@@ -420,7 +420,8 @@ fn remember_run(state: &AppState, s: &Session, mut spec: c::RunSpec) {
     }
 }
 
-pub async fn run_history_get(State(state): St, Authed(s): Authed) -> Json<Value> {
+pub async fn run_history_get(State(state): St, Authed(s): Authed) -> R<Json<Value>> {
+    state.store.ready(&s.scope()).map_err(internal)?;
     let list: Vec<Value> = state
         .store
         .runs(&s.scope())
@@ -430,7 +431,7 @@ pub async fn run_history_get(State(state): St, Authed(s): Authed) -> Json<Value>
             Some(json!({ "id": r.id, "used_at": r.used_at, "spec": v["spec"], "masked": v["masked"] }))
         })
         .collect();
-    Json(json!(list))
+    Ok(Json(json!(list)))
 }
 
 #[derive(Deserialize)]
@@ -703,6 +704,7 @@ pub struct ExportsQuery {
 
 /// 覚えているエクスポート先。ファイルが無くなったものは、ここで履歴から削除する。
 pub async fn exports_list(State(state): St, Authed(s): Authed, Query(q): Query<ExportsQuery>) -> R {
+    state.store.ready(&s.scope()).map_err(internal)?;
     let kind = q.kind.as_str();
     let mut list = Vec::new();
     for r in state.store.exports(&s.scope(), kind) {
@@ -833,8 +835,9 @@ pub async fn registry_logout(State(state): St, Authed(s): Authed, Json(b): Json<
 
 // ---------- ジョブ・設定・管理 ----------
 
-pub async fn jobs_list(State(state): St, Authed(s): Authed) -> Json<Value> {
-    Json(json!({ "running": state.jobs.list(&s.scope()), "history": state.store.jobs(&s.scope(), 100) }))
+pub async fn jobs_list(State(state): St, Authed(s): Authed) -> R<Json<Value>> {
+    state.store.ready(&s.scope()).map_err(internal)?;
+    Ok(Json(json!({ "running": state.jobs.list(&s.scope()), "history": state.store.jobs(&s.scope(), 100) })))
 }
 pub async fn job_cancel(State(state): St, Authed(s): Authed, axum::extract::Path(id): axum::extract::Path<String>) -> R {
     if state.jobs.cancel(&id, &s.scope()) {
@@ -906,15 +909,16 @@ fn require_normal(s: &Session) -> R<()> {
     }
 }
 
-pub async fn autostart_get(State(state): St, Authed(s): Authed) -> Json<Value> {
-    Json(json!({
+pub async fn autostart_get(State(state): St, Authed(s): Authed) -> R<Json<Value>> {
+    state.store.ready(&s.user.sid).map_err(internal)?;
+    Ok(Json(json!({
         "containers": state.store.autostart(&s.user.sid),
         "delays": state.store.autostart_delays(&s.user.sid),
         "when": state.cfg.autostart_when,
         "available": !s.user.elevated && s.remote.is_none(),
         "running": state.autostart.is_running(&s.user.sid),
         "last": state.autostart.last(&s.user.sid),
-    }))
+    })))
 }
 
 const MAX_DELAY_SEC: u32 = 600;
@@ -1149,7 +1153,8 @@ mod audit_tests {
         let st = AppState::new(ApiConfig::default(), Arc::new(winauth::DevAuthenticator), Arc::new(runner), store, sink.clone(), None);
         let local = st.sessions.create(winauth::current_user());
         audit(&st, &local, "container remove", "web", "success");
-        let info = RemoteInfo { name: "開発".into(), label: "me@srv:2222".into(), open_host: "srv".into(), engine: Engine::Podman };
+        let info =
+            RemoteInfo { id: 2, name: "開発".into(), label: "me@srv:2222".into(), open_host: "srv".into(), engine: Engine::Podman };
         let remote = st.sessions.switch(&local, Some((info, Arc::default())));
         audit(&st, &remote, "container remove", "web", "success");
         audit_local(&st, &remote, "update apply", "x", "success");

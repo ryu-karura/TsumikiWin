@@ -8,6 +8,7 @@ mod http;
 mod jobs;
 mod map;
 mod metrics;
+mod migrate;
 mod recreate;
 mod remote;
 pub mod schedule;

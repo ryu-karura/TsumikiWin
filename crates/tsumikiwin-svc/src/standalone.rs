@@ -12,7 +12,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::oneshot;
-use tsumikiwin_api::{router, session::random_token, store::Store, AppState, AuditSink, BoxFuture, DynAuth, TracingAudit};
+use tsumikiwin_api::{router, session::random_token, AppState, AuditSink, BoxFuture, DynAuth, TracingAudit};
 use winauth::{AuthError, LogonRequest, UserContext};
 use wslc_runner::{Runner, StdSpawner};
 
@@ -62,7 +62,7 @@ pub async fn start(o: &Options) -> Result<Running> {
     }
     let wslc = config::resolve_wslc(&cfg.wslc.path);
     let runner = Runner::new(StdSpawner, wslc, cfg.wslc.max_parallel_per_user);
-    let store = Arc::new(Store::open(&paths.db()).context("データベースを開けません")?);
+    let store = crate::open_store(&paths)?;
 
     let mut api_cfg = cfg.api_config();
     api_cfg.secure_cookie = false; // 127.0.0.1 の HTTP

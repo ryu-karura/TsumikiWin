@@ -73,7 +73,9 @@ impl Client {
         assert_eq!(r.0, StatusCode::OK, "{:?}", r.1);
     }
     async fn connect(&mut self, name: &str, extra: Value) -> (StatusCode, Value) {
-        let mut body = json!({ "name": name });
+        let (_, v) = self.call("GET", "/remotes", Value::Null).await;
+        let id = v["hosts"].as_array().unwrap().iter().find(|h| h["name"] == name).map_or(json!(0), |h| h["id"].clone());
+        let mut body = json!({ "id": id });
         body.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
         self.switch("/remotes/connect", body).await
     }
@@ -86,12 +88,13 @@ async fn hosts_are_saved_and_validated() {
     let put = |b: Value| async { c.call("PUT", "/remotes", b).await.0 };
     assert_eq!(put(json!({ "name": "開発", "host": "other" })).await, StatusCode::CONFLICT);
     assert_eq!(put(json!({ "name": "x", "host": "-oProxyCommand=calc" })).await, StatusCode::BAD_REQUEST);
-    assert_eq!(put(json!({ "name": "x", "host": "y", "replace": "無い" })).await, StatusCode::NOT_FOUND);
-    assert_eq!(put(json!({ "name": "本番", "host": "srv2", "port": 2222, "replace": "開発" })).await, StatusCode::OK);
+    assert_eq!(put(json!({ "name": "x", "host": "y", "id": 999 })).await, StatusCode::NOT_FOUND);
+    let id = c.call("GET", "/remotes", Value::Null).await.1["hosts"][0]["id"].clone();
+    assert_eq!(put(json!({ "name": "本番", "host": "srv2", "port": 2222, "id": id })).await, StatusCode::OK);
     let (_, v) = c.call("GET", "/remotes", Value::Null).await;
     assert_eq!((v["hosts"].as_array().unwrap().len(), &v["hosts"][0]["label"], &v["current"]), (1, &json!("srv2:2222"), &Value::Null));
-    assert_eq!(c.call("DELETE", "/remotes", json!({ "name": "本番" })).await.0, StatusCode::OK);
-    assert_eq!(c.call("DELETE", "/remotes", json!({ "name": "本番" })).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(c.call("DELETE", "/remotes", json!({ "id": id })).await.0, StatusCode::OK);
+    assert_eq!(c.call("DELETE", "/remotes", json!({ "id": id })).await.0, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
@@ -108,7 +111,10 @@ async fn screens_show_the_remote_docker_until_disconnected() {
     let before = c.clone();
     let (status, v) = c.connect("開発", json!({})).await;
     assert_eq!(status, StatusCode::OK, "{v}");
-    assert_eq!(v["user"]["remote"], json!({ "name": "開発", "label": "me@srv", "open_host": "127.0.0.1", "engine": "docker" }));
+    let id = v["user"]["remote"]["id"].clone();
+    assert_eq!(v["user"]["remote"], json!({ "id": id, "name": "開発", "label": "me@srv", "open_host": "127.0.0.1", "engine": "docker" }));
+    // 操作中の接続先の登録は消せない
+    assert_eq!(c.call("DELETE", "/remotes", json!({ "id": id })).await.0, StatusCode::CONFLICT);
     // 切り替え前の画面からは操作できない
     assert_eq!(before.call("GET", "/containers", Value::Null).await.0, StatusCode::UNAUTHORIZED);
 

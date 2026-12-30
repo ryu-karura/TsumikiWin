@@ -8,7 +8,8 @@
 //! ルートの下の配置：
 //! ```text
 //! <root>\config.toml            設定（無ければ既定値）
-//! <root>\data\tsumikiwin.db     データベース
+//! <root>\data\tsumikiwin.db     共通のデータベース
+//! <root>\data\connections\      接続ごとのデータベース
 //! <root>\data\tls\              自己署名証明書（サービスのみ）
 //! <root>\data\update-check.json 更新の確認の結果
 //! <root>\data\update\          更新の作業フォルダ（更新中だけ）
@@ -36,6 +37,10 @@ impl Paths {
     }
     pub fn db(&self) -> PathBuf {
         self.data().join("tsumikiwin.db")
+    }
+    /// 接続ごとのデータベースを、`<ID>\data.db` に置く
+    pub fn connections(&self) -> PathBuf {
+        self.data().join("connections")
     }
     /// 更新のダウンロードと展開に使う作業フォルダ（`install` が `data` の権限を絞る）
     pub fn update(&self) -> PathBuf {
@@ -121,6 +126,7 @@ mod tests {
         let p = Paths::at("/r");
         assert_eq!(p.config(), Path::new("/r/config.toml"));
         assert_eq!(p.db(), Path::new("/r/data/tsumikiwin.db"));
+        assert_eq!(p.connections(), Path::new("/r/data/connections"));
         assert_eq!(p.update(), Path::new("/r/data/update"));
         assert_eq!(p.app_logs(), Path::new("/r/logs/app"));
         assert_eq!(p.wslc_logs(), Path::new("/r/logs/wslc"));

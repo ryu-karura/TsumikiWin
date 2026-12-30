@@ -95,6 +95,14 @@ impl AuditSink for Fanout {
 /// Windows へのサインイン（端末セッション ID）の通知。サービスのときだけ SCM から届く。
 pub type LogonEvents = tokio::sync::mpsc::UnboundedReceiver<u32>;
 
+/// データベースを開く。以前の形なら移行する。失敗したら、記録が空に見える状態では動かさずに起動を中止する。
+pub(crate) fn open_store(paths: &paths::Paths) -> Result<Arc<Store>> {
+    let store = Store::open(&paths.db(), &paths.connections())
+        .with_context(|| format!("データベースを開けないため、起動を中止しました。元の記録は残っています（{}）", paths.data().display()))
+        .inspect_err(|e| tracing::error!("{e:#}"))?;
+    Ok(Arc::new(store))
+}
+
 /// サービス本体。`shutdown` が完了したら新規受付を止めて終了する。
 /// `logons` はサービスのとき、Windows へのサインインを受け取ってコンテナの自動起動に使う。
 pub async fn run(
@@ -131,7 +139,7 @@ pub async fn run(
     }
 
     let (auth, exec) = build_backends(&cfg, &o)?;
-    let store = Arc::new(Store::open(&paths.db()).context("データベースを開けません")?);
+    let store = open_store(&paths)?;
     let mut api_cfg = cfg.api_config();
     api_cfg.secure_cookie = true;
     if o.no_auth {

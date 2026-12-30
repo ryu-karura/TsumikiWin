@@ -5,6 +5,7 @@
 use crate::handlers::{audit_local, internal, session_response};
 use crate::http::{ApiError, Authed};
 use crate::session::{RemoteInfo, Session};
+use crate::store::ConnectionRow;
 use crate::AppState;
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -20,8 +21,6 @@ use wslc_runner::{CancelToken, CommandResult, ErrorClass, Identity, Outcome, Rem
 type St = State<Arc<AppState>>;
 type R<T = Response> = Result<T, ApiError>;
 
-/// 利用者の設定のうち、接続先の一覧を入れる項目。
-const KEY: &str = "ssh_hosts";
 const MAX_HOSTS: usize = 50;
 
 /// 接続先で使うコマンド。
@@ -44,18 +43,28 @@ struct Entry {
     host: SshHost,
 }
 
-fn entries(state: &AppState, s: &Session) -> Vec<Entry> {
-    let v = state.store.get_settings(&s.user.sid).and_then(|j| serde_json::from_str::<Value>(&j).ok()).unwrap_or_default();
-    serde_json::from_value(v[KEY].clone()).unwrap_or_default()
+/// 登録した接続先（台帳の ID と内容）。
+fn entries(state: &AppState, s: &Session) -> R<Vec<(i64, Entry)>> {
+    let rows = state.store.connections(&s.user.sid).map_err(internal)?;
+    Ok(rows.into_iter().filter(|r| !r.local && r.registered).filter_map(|r| Some((r.id, serde_json::from_str(&r.json).ok()?))).collect())
 }
 
-/// 登録した接続先の名前とラベル。
-pub(crate) fn registered(state: &AppState, s: &Session) -> Vec<(String, String)> {
-    entries(state, s).into_iter().map(|e| (e.name, e.host.label())).collect()
+/// 登録の名前。移行した「登録なし」の接続には無い。
+pub(crate) fn name_of(row: &ConnectionRow) -> Option<String> {
+    serde_json::from_str::<Entry>(&row.json).ok().map(|e| e.name)
 }
 
-fn save(state: &AppState, s: &Session, list: &[Entry]) -> R<()> {
-    state.store.patch_settings(&s.user.sid, &json!({ KEY: list }).to_string()).map_err(internal)
+/// 記録のフォルダごと消す。操作中か、実行中のジョブがあれば断る。
+pub(crate) fn delete_all(state: &AppState, s: &Session, id: i64) -> R<()> {
+    if state.sessions.uses(id) {
+        return Err(ApiError::new(StatusCode::CONFLICT, "この接続先を操作中です。「この PC に戻る」を押してから削除してください"));
+    }
+    if state.jobs.is_running(&s.user.sid, Some(id)) {
+        return Err(ApiError::new(StatusCode::CONFLICT, "この接続先で実行中のジョブがあります。終わってから削除してください"));
+    }
+    state.store.delete_connection(&s.user.sid, id).map_err(internal)?;
+    state.jobs.forget_finished(&s.user.sid, Some(id));
+    Ok(())
 }
 
 fn require_enabled(state: &AppState) -> R<()> {
@@ -66,25 +75,26 @@ fn require_enabled(state: &AppState) -> R<()> {
     }
 }
 
-pub async fn list(State(state): St, Authed(s): Authed) -> Json<Value> {
-    let hosts: Vec<Value> = entries(&state, &s)
+pub async fn list(State(state): St, Authed(s): Authed) -> R<Json<Value>> {
+    let hosts: Vec<Value> = entries(&state, &s)?
         .iter()
-        .map(|e| {
+        .map(|(id, e)| {
             let mut v = json!(e);
+            v["id"] = json!(id);
             v["label"] = json!(e.host.label());
             v
         })
         .collect();
-    Json(json!({ "enabled": state.cfg.ssh_enabled, "hosts": hosts, "current": s.remote }))
+    Ok(Json(json!({ "enabled": state.cfg.ssh_enabled, "hosts": hosts, "current": s.remote })))
 }
 
 #[derive(Deserialize)]
 pub struct PutBody {
     #[serde(flatten)]
     entry: Entry,
-    /// 変更する接続先の元の名前。無ければ追加
+    /// 変更する接続の ID。無ければ追加
     #[serde(default)]
-    replace: Option<String>,
+    id: Option<i64>,
 }
 
 pub async fn put(State(state): St, Authed(s): Authed, Json(b): Json<PutBody>) -> R {
@@ -97,22 +107,19 @@ pub async fn put(State(state): St, Authed(s): Authed, Json(b): Json<PutBody>) ->
         return Err(ApiError::bad("名前は 1〜64 文字で指定してください"));
     }
     e.host.check()?;
-    let mut list = entries(&state, &s);
-    if list.iter().any(|x| x.name == e.name && b.replace.as_deref() != Some(&x.name)) {
+    let list = entries(&state, &s)?;
+    if list.iter().any(|(id, x)| x.name == e.name && b.id != Some(*id)) {
         return Err(ApiError::new(StatusCode::CONFLICT, format!("接続先「{}」は既にあります。別の名前にしてください", e.name)));
     }
-    let name = e.name.clone();
-    match &b.replace {
-        Some(old) => match list.iter_mut().find(|x| x.name == *old) {
-            Some(x) => *x = e,
-            None => return Err(not_found()),
-        },
+    let (sid, label, text) = (&s.user.sid, e.host.label(), json!(e).to_string());
+    let id = match b.id {
+        Some(id) if state.store.set_connection(sid, id, &label, &text).map_err(internal)? => id,
+        Some(_) => return Err(not_found()),
         None if list.len() >= MAX_HOSTS => return Err(ApiError::bad(format!("接続先は {MAX_HOSTS} 件までです"))),
-        None => list.push(e),
-    }
-    save(&state, &s, &list)?;
-    audit_local(&state, &s, "remote save", &name, "success");
-    Ok(Json(json!({ "ok": true })).into_response())
+        None => state.store.add_connection(sid, &label, &text).map_err(internal)?,
+    };
+    audit_local(&state, &s, "remote save", &e.name, "success");
+    Ok(Json(json!({ "ok": true, "id": id })).into_response())
 }
 
 fn not_found() -> ApiError {
@@ -120,19 +127,28 @@ fn not_found() -> ApiError {
 }
 
 #[derive(Deserialize)]
-pub struct NameBody {
-    name: String,
+pub struct RemoveBody {
+    id: i64,
+    /// 記録も消す
+    #[serde(default)]
+    delete_data: bool,
 }
 
-pub async fn remove(State(state): St, Authed(s): Authed, Json(b): Json<NameBody>) -> R {
-    let mut list = entries(&state, &s);
-    let before = list.len();
-    list.retain(|x| x.name != b.name);
-    if list.len() == before {
-        return Err(not_found());
+pub async fn remove(State(state): St, Authed(s): Authed, Json(b): Json<RemoveBody>) -> R {
+    let sid = &s.user.sid;
+    let rows = state.store.connections(sid).map_err(internal)?;
+    let row = rows.into_iter().find(|r| r.id == b.id && !r.local && r.registered).ok_or_else(not_found)?;
+    if state.sessions.uses(b.id) {
+        return Err(ApiError::new(StatusCode::CONFLICT, "この接続先を操作中です。「この PC に戻る」を押してから削除してください"));
     }
-    save(&state, &s, &list)?;
-    audit_local(&state, &s, "remote delete", &b.name, "success");
+    // 残す記録が無ければ、「登録なし」にせずに消す
+    let empty = !state.jobs.is_running(sid, Some(b.id)) && state.store.usage(sid, &row).is_ok_and(|u| u.is_empty());
+    if b.delete_data || empty {
+        delete_all(&state, &s, b.id)?;
+    } else {
+        state.store.unregister_connection(sid, b.id).map_err(internal)?;
+    }
+    audit_local(&state, &s, "remote delete", &name_of(&row).unwrap_or(row.label), "success");
     Ok(Json(json!({ "ok": true })).into_response())
 }
 
@@ -209,7 +225,7 @@ fn reached(r: &CommandResult) -> bool {
 
 #[derive(Deserialize)]
 pub struct ConnectBody {
-    name: String,
+    id: i64,
     /// パスワードかパスフレーズ
     #[serde(default)]
     secret: Option<SecretText>,
@@ -220,7 +236,7 @@ pub struct ConnectBody {
 
 pub async fn connect(State(state): St, Authed(s): Authed, Json(b): Json<ConnectBody>) -> R {
     require_enabled(&state)?;
-    let entry = entries(&state, &s).into_iter().find(|e| e.name == b.name).ok_or_else(not_found)?;
+    let (id, entry) = entries(&state, &s)?.into_iter().find(|(id, _)| *id == b.id).ok_or_else(not_found)?;
     let host = entry.host;
     let secret = b.secret.filter(|v| host.auth != SshAuth::Key && !v.expose().is_empty());
     if host.auth != SshAuth::Key && secret.is_none() {
@@ -275,7 +291,7 @@ pub async fn connect(State(state): St, Authed(s): Authed, Json(b): Json<ConnectB
         Some(SshReport::Connected { host }) => host,
         _ => host.host.clone(),
     };
-    let info = RemoteInfo { name: entry.name, label: label.clone(), open_host, engine };
+    let info = RemoteInfo { id, name: entry.name, label: label.clone(), open_host, engine };
     Ok(switch(&state, &s, "remote connect", &label, Some((info, Arc::new(Remote::new(host, secret, engine))))))
 }
 
