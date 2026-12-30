@@ -106,6 +106,7 @@
 | 自動起動の設定 | `GET /autostart`、`PUT /autostart`、`PUT /autostart/container` | なし（データベース） |
 | 自動起動（今すぐ実行と、起動時の実行） | `POST /autostart/run` | `container_action`（start） |
 | 画面の設定 | `GET /settings/user`、`PUT /settings/user`、`PATCH /settings/user` | なし（データベース） |
+| 保存データの一覧・削除 | `GET /data`、`DELETE /data` | なし（データベース） |
 | wslc の設定ファイルの編集 | `GET /settings/wslc`、`PUT /settings/wslc` | なし（未実装。501 を返す） |
 | サービスの管理 | `GET /service/status`、`PUT /service/start-type`、`POST /service/{op}` | なし（`sc`） |
 | 更新 | `GET /update`、`POST /update/check`、`POST /update/apply` | なし（`curl`・`tar`） |

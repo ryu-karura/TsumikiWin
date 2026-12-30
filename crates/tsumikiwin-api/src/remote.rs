@@ -49,6 +49,11 @@ fn entries(state: &AppState, s: &Session) -> Vec<Entry> {
     serde_json::from_value(v[KEY].clone()).unwrap_or_default()
 }
 
+/// 登録した接続先の名前とラベル。
+pub(crate) fn registered(state: &AppState, s: &Session) -> Vec<(String, String)> {
+    entries(state, s).into_iter().map(|e| (e.name, e.host.label())).collect()
+}
+
 fn save(state: &AppState, s: &Session, list: &[Entry]) -> R<()> {
     state.store.patch_settings(&s.user.sid, &json!({ KEY: list }).to_string()).map_err(internal)
 }

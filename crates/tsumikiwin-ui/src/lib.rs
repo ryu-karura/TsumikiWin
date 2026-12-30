@@ -3,6 +3,7 @@
 mod api;
 mod charts;
 mod console;
+mod data;
 mod image_build;
 mod map;
 mod pages;
@@ -95,6 +96,17 @@ pub fn App() -> impl IntoView {
     }
 }
 
+/// ログイン画面で選ぶ、操作する対象とユーザー。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Entry {
+    /// この PC の wslc を、現在のユーザーで
+    Current,
+    /// この PC の wslc を、別のユーザーで
+    Other,
+    /// SSH 接続先の docker・podman
+    Remote,
+}
+
 #[component]
 fn Login(on_ok: impl Fn(User) + 'static + Copy + Send + Sync) -> impl IntoView {
     let account = RwSignal::new(String::new());
@@ -102,12 +114,15 @@ fn Login(on_ok: impl Fn(User) + 'static + Copy + Send + Sync) -> impl IntoView {
     let admin = RwSignal::new(false);
     let err = RwSignal::new(String::new());
     let busy = RwSignal::new(false);
-    // 接続方法：使えるかどうかはサーバーが返す。`other` は「別のユーザー」を選んでいる状態
+    // 使えるかどうかはサーバーが返す
     let can_current = RwSignal::new(false);
     let can_other = RwSignal::new(false);
     let can_admin = RwSignal::new(false);
-    let other = RwSignal::new(false);
+    let can_ssh = RwSignal::new(false);
+    let entry = RwSignal::new(Entry::Current);
     let loaded = RwSignal::new(false);
+    // この PC へのログインが済み、接続先を選んでいる
+    let picking = RwSignal::new(false);
     spawn_local(async move {
         let r = call("GET", "/auth/options", None).await;
         if r.ok() {
@@ -115,64 +130,118 @@ fn Login(on_ok: impl Fn(User) + 'static + Copy + Send + Sync) -> impl IntoView {
             can_current.set(flag("current_user"));
             can_other.set(flag("other_user"));
             can_admin.set(flag("admin_mode"));
-            other.set(!flag("current_user") && flag("other_user"));
+            can_ssh.set(flag("ssh"));
+            if !flag("current_user") && flag("other_user") {
+                entry.set(Entry::Other);
+            }
             loaded.set(true);
         } else {
             err.set(r.message());
         }
     });
+    // ユーザー名とパスワードを使うか（SSH 接続先も、現在のユーザーが使えなければ先にログインする）
+    let with_password = move || match entry.get() {
+        Entry::Current => false,
+        Entry::Other => true,
+        Entry::Remote => !can_current.get(),
+    };
     let submit = move || {
         busy.set(true);
         err.set(String::new());
-        let as_other = other.get_untracked();
-        let body = json!({ "account": account.get_untracked(), "password": password.get_untracked(), "admin_mode": admin.get_untracked() });
+        let (chosen, login) = (entry.get_untracked(), untrack(with_password));
+        let admin_mode = chosen == Entry::Other && admin.get_untracked();
+        let body = json!({ "account": account.get_untracked(), "password": password.get_untracked(), "admin_mode": admin_mode });
         spawn_local(async move {
-            let r = if as_other { call("POST", "/auth/login", Some(body)).await } else { api::connect_current().await };
+            let r = if login { call("POST", "/auth/login", Some(body)).await } else { api::connect_current().await };
             password.set(String::new());
             busy.set(false);
-            if r.status == 200 {
-                on_ok(enter(&r.body));
+            if r.status != 200 {
+                return err.set(r.message());
+            }
+            let user = enter(&r.body);
+            if chosen == Entry::Remote {
+                picking.set(true);
             } else {
-                err.set(r.message());
+                on_ok(user);
             }
         });
     };
-    let choice = move |value: bool, id: &'static str, label: &'static str, enabled: RwSignal<bool>| {
-        view! {
-            <button type="button" id=id class:on=move || other.get() == value aria-pressed=move || (other.get() == value).to_string()
-                disabled=move || !enabled.get()
-                on:click=move |_| { other.set(value); err.set(String::new()); }>{label}</button>
-        }
+    let back = move || {
+        spawn_local(async move {
+            let _ = call("POST", "/auth/logout", None).await;
+            picking.set(false);
+        });
     };
     let blocked = move || loaded.get() && !can_current.get() && !can_other.get();
-    view! {
-        <div class="login-wrap"><form class="login" on:submit=move |ev| { ev.prevent_default(); submit(); }>
-            <div class="brand"><img class="brandmark" src="/icon.svg" alt="" /><span>"TsumikiWin"</span></div>
-            <span class="muted">"接続するユーザーを選んでください"</span>
-            <div class="seg">
-                {choice(false, "connect-current", "現在のユーザー", can_current)}
-                {choice(true, "connect-other", "別のユーザー", can_other)}
-            </div>
-            <Show when=move || loaded.get() && !can_other.get()>
-                <p class="fine">"別のユーザーで接続するには、サービスの登録が必要です（接続後に「サービス」画面から登録できます）。"</p>
-            </Show>
-            <Show when=move || other.get()>
-                <input placeholder="DOMAIN\\ユーザー名 / .\\ユーザー名" autocomplete="username"
-                    prop:value=move || account.get() on:input=move |e| account.set(event_target_value(&e)) />
-                <input type="password" placeholder="パスワード" autocomplete="current-password"
-                    prop:value=move || password.get() on:input=move |e| password.set(event_target_value(&e)) />
-                <Show when=move || can_admin.get()>
-                    <label><input type="checkbox" prop:checked=move || admin.get()
-                        on:change=move |e| admin.set(event_target_checked(&e)) />" 管理者モード"</label>
-                </Show>
-            </Show>
-            <Show when=blocked><div class="msg ng">"接続できません。TsumikiWin アプリを開き直してください。"</div></Show>
-            <Show when=move || !err.get().is_empty()><div class="msg ng">{move || err.get()}</div></Show>
-            <button class="primary" type="submit"
-                disabled=move || busy.get() || !loaded.get() || blocked() || (other.get() && account.get().is_empty())>
-                {move || if other.get() { "接続" } else { "現在のユーザーで接続" }}
+    let can_remote = Signal::derive(move || can_ssh.get() && (can_current.get() || can_other.get()));
+    // 選択肢。使えないときは、説明の代わりに理由を出す
+    let choice = move |value: Entry,
+                       id: &'static str,
+                       icon: &'static str,
+                       title: &'static str,
+                       text: &'static str,
+                       tag: &'static str,
+                       enabled: Signal<bool>,
+                       why: &'static str| {
+        view! {
+            <button type="button" class="target" id=id class:on=move || entry.get() == value class:remote=value == Entry::Remote
+                aria-pressed=move || (entry.get() == value).to_string() disabled=move || !enabled.get()
+                on:click=move |_| { entry.set(value); err.set(String::new()); }>
+                <i aria-hidden="true">{icon}</i>
+                <span class="what"><b>{title}</b><small>{move || if loaded.get() && !enabled.get() { why } else { text }}</small></span>
+                <span class="tag">{tag}</span>
             </button>
-        </form></div>
+        }
+    };
+    let form = move || {
+        view! {
+            <form class="login" on:submit=move |ev| { ev.prevent_default(); submit(); }>
+                <div class="brand"><img class="brandmark" src="/icon.svg" alt="" /><span>"TsumikiWin"</span></div>
+                <span class="muted">"操作する対象を選んでください"</span>
+                <div class="targets">
+                    <h2>"この PC（ローカル）"</h2>
+                    {choice(Entry::Current, "connect-current", "▣", "現在のユーザー", "サインイン中のユーザーで操作。パスワード不要", "wslc",
+                        can_current.into(), "この開き方では使えません")}
+                    {choice(Entry::Other, "connect-other", "◫", "別のユーザー", "ユーザー名とパスワードでログイン", "wslc",
+                        can_other.into(), "使うにはサービスの登録が必要です（接続後の「サービス」画面）")}
+                    <h2>"ネットワーク越し（リモート）"</h2>
+                    {choice(Entry::Remote, "connect-remote", "⇄", "別のパソコン", "SSH でつないで操作", "SSH・docker / podman",
+                        can_remote, "SSH 接続が無効か、この PC に接続できません")}
+                </div>
+                <Show when=with_password>
+                    <Show when=move || entry.get() == Entry::Remote>
+                        <p class="fine">"先に、SSH の鍵と接続先の登録を使う、この PC のユーザーでログインします。"</p>
+                    </Show>
+                    <input placeholder="DOMAIN\\ユーザー名 / .\\ユーザー名" aria-label="ユーザー名" autocomplete="username"
+                        prop:value=move || account.get() on:input=move |e| account.set(event_target_value(&e)) />
+                    <input type="password" placeholder="パスワード" aria-label="パスワード" autocomplete="current-password"
+                        prop:value=move || password.get() on:input=move |e| password.set(event_target_value(&e)) />
+                    <Show when=move || can_admin.get() && entry.get() == Entry::Other>
+                        <label class="check"><input type="checkbox" prop:checked=move || admin.get()
+                            on:change=move |e| admin.set(event_target_checked(&e)) />" 管理者モード"</label>
+                    </Show>
+                </Show>
+                <Show when=blocked><div class="msg ng">"接続できません。TsumikiWin アプリを開き直してください。"</div></Show>
+                <Show when=move || !err.get().is_empty()><div class="msg ng">{move || err.get()}</div></Show>
+                <button class="primary" type="submit"
+                    disabled=move || busy.get() || !loaded.get() || blocked() || (with_password() && account.get().is_empty())>
+                    {move || match entry.get() {
+                        Entry::Current => "現在のユーザーで接続",
+                        Entry::Other => "別のユーザーで接続",
+                        Entry::Remote => "接続先を選ぶ",
+                    }}
+                </button>
+            </form>
+        }
+    };
+    view! {
+        <div class="login-wrap">
+            {move || if picking.get() {
+                view! { <remote::Picker on_back=back on_switch=on_ok /> }.into_any()
+            } else {
+                form().into_any()
+            }}
+        </div>
     }
 }
 

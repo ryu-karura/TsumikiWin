@@ -128,6 +128,64 @@ fn ConnectDialog(
     }
 }
 
+/// ログイン画面での接続先の選択と追加。
+#[component]
+pub fn Picker(on_back: impl Fn() + 'static + Copy + Send + Sync, on_switch: impl Fn(User) + 'static + Copy + Send + Sync) -> impl IntoView {
+    let data = RwSignal::new(Value::Null);
+    let err = RwSignal::new(String::new());
+    let bump = RwSignal::new(0u32);
+    let adding = RwSignal::new(false);
+    let connecting = RwSignal::new(None::<Value>);
+    Effect::new(move |_| {
+        bump.track();
+        spawn_local(async move {
+            let r = call("GET", "/remotes", None).await;
+            if r.status == 200 {
+                data.set(r.body);
+            } else {
+                err.set(r.message());
+            }
+        });
+    });
+    let hosts = move || data.with(|d| d["hosts"].as_array().cloned().unwrap_or_default());
+    let row = move |h: Value| {
+        let engine = match h["engine"].as_str() {
+            Some("docker") => "docker",
+            Some("podman") => "podman",
+            _ => "docker / podman",
+        };
+        let (name, label) = (text(&h, "name"), text(&h, "label"));
+        let id = name.clone();
+        view! {
+            <button type="button" class="target remote" data-remote=id on:click=move |_| connecting.set(Some(h.clone()))>
+                <i aria-hidden="true">"⇄"</i>
+                <span class="what"><b>{name}</b><small>{label}</small></span>
+                <span class="tag">{engine}</span>
+            </button>
+        }
+    };
+    view! {
+        <div class="login" id="remote-picker">
+            <div class="brand"><img class="brandmark" src="/icon.svg" alt="" /><span>"別のパソコンに接続"</span></div>
+            <span class="muted">"SSH でつなぐ接続先を選んでください"</span>
+            <Show when=move || !err.get().is_empty()><div class="msg ng">{move || err.get()}</div></Show>
+            <Show when=move || data.with(Value::is_object) && hosts().is_empty()>
+                <div class="empty">"接続先がまだありません。「+ 接続先を追加」で登録します。"</div></Show>
+            <div class="targets hosts">{move || hosts().into_iter().map(row).collect_view()}</div>
+            <div class="bar">
+                <button type="button" id="picker-back" on:click=move |_| on_back()>"← 戻る"</button>
+                <span class="spacer"></span>
+                <button type="button" id="picker-add" on:click=move |_| adding.set(true)>"+ 接続先を追加"</button>
+            </div>
+        </div>
+        {move || adding.get().then(|| view! { <HostDialog host=Value::Null on_close=move |saved| {
+            adding.set(false);
+            if saved { bump.update(|b| *b += 1); }
+        } /> })}
+        {move || connecting.get().map(|h| view! { <ConnectDialog host=h on_close=move || connecting.set(None) on_switch=on_switch /> })}
+    }
+}
+
 #[component]
 pub fn Remotes(on_switch: impl Fn(User) + 'static + Copy + Send + Sync) -> impl IntoView {
     let data = RwSignal::new(Value::Null);

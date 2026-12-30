@@ -92,6 +92,11 @@ impl JobStore {
         }
     }
 
+    /// 終わったジョブを一覧から外す（履歴を消したとき）。実行中のものは残す。
+    pub fn forget_finished(&self, sid: &str) {
+        self.jobs.lock().unwrap().retain(|_, j| j.owner_sid != sid || j.state == JobState::Running);
+    }
+
     fn push(&self, id: &str, line: String) {
         let mut m = self.jobs.lock().unwrap();
         if let Some(j) = m.get_mut(id) {

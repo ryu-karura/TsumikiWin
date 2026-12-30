@@ -228,7 +228,9 @@ pub async fn login_options(State(state): St, parts: axum::http::request::Parts) 
         Some(_) => launched(&state, &parts),
         None => state.local_user.is_some() && loopback_peer(&parts).is_some(),
     };
-    Json(json!({ "current_user": current, "other_user": state.cfg.other_user, "admin_mode": state.cfg.allow_admin_mode }))
+    Json(
+        json!({ "current_user": current, "other_user": state.cfg.other_user, "admin_mode": state.cfg.allow_admin_mode, "ssh": state.cfg.ssh_enabled }),
+    )
 }
 
 /// 現在のユーザーで接続（ユーザー名・パスワードなし）。管理者モードにはならない。
