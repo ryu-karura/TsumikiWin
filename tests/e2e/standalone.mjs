@@ -702,8 +702,10 @@ await step("SSH 接続先を登録・変更・削除でき、今の対象が分�
   await page.setViewportSize({ width: 420, height: 900 });
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), 0);
   await page.setViewportSize({ width: 1440, height: 900 });
-  page.once("dialog", (d) => d.accept());
   await row.locator("button.danger").click();
+  await page.waitForSelector("#remote-remove-dialog");
+  assert.equal(await page.isChecked("#remote-remove-data"), false);
+  await page.click("#remote-remove");
   await page.waitForFunction(() => !document.querySelector("tr[data-remote]"));
 });
 
