@@ -6,7 +6,7 @@ AI エージェント（Claude Code・GitHub Copilot など）向けの作業指
 ## プロジェクト
 
 `wslc.exe`（WSL のコンテナ CLI）を GUI で操作する Windows 向けツール。Rust の Cargo ワークスペース。
-仕様の全体像は `docs/SPEC.md`、画面のデザイン方針は `docs/DESIGN_FRONTEND.md`、保存先とログは `docs/STORAGE.md`、実機で確かめた wslc の挙動は `docs/FACTS.md`。
+仕様の全体像は `docs/SPEC.md`、プロセスとアカウントの構成は `docs/RUNTIME.md`、画面のデザイン方針は `docs/DESIGN_FRONTEND.md`、保存先とログは `docs/STORAGE.md`、実機で確かめた wslc の挙動は `docs/FACTS.md`。
 
 ```text
 crates/wslc-model        wslc の JSON 出力の型と解釈
@@ -73,6 +73,7 @@ cargo clippy -p tsumikiwin-ui --target wasm32-unknown-unknown
 | `docs/SPEC.md` | 現在の仕様（モード、機能、構成、セキュリティ、配布） |
 | `docs/COMMANDS.md` | 画面・API ごとに使うコマンドと、`wslc`・`docker`・`podman` の違い（テストがコードと照合する） |
 | `docs/REMOTE.md` | SSH 接続先の `docker`・`podman` の操作の仕様 |
+| `docs/RUNTIME.md` | プロセス・スレッド・アカウント・ファイルの構成（種別ごと）と、サインインしていない間の動作 |
 | `docs/DESIGN_FRONTEND.md` | 現在の画面デザイン方針（配色、配置、部品、文言） |
 | `docs/STORAGE.md` | 保存先・ログ・`config.toml` |
 | `docs/FACTS.md` | 実機で確かめた事実だけ（推測は書かない） |
@@ -104,7 +105,8 @@ cargo clippy -p tsumikiwin-ui --target wasm32-unknown-unknown
 | API のルート、`wslc` / `docker` / `podman` の引数 | `docs/COMMANDS.md`（コードより先に直す） |
 | SSH 接続先の動作 | `docs/REMOTE.md`（コードより先に直す） |
 | 起動・ログイン・サービス登録など利用者の操作 | `README.md`、`docs/SPEC.md`、`docs/dist-readme.txt` の 3 つとも |
-| 認証・実行権限 | `docs/SPEC.md` 5 章と、2 章のモードの表 |
+| 認証・実行権限 | `docs/SPEC.md` 5 章と、2 章のモードの表、`docs/RUNTIME.md` |
+| プロセス・スレッド・定期の処理の追加や変更 | `docs/RUNTIME.md` |
 | 保存先・ログ・`config.toml` | `docs/STORAGE.md`、`README.md`、`docs/dist-readme.txt` |
 | 画面の見た目・配置・部品 | `docs/DESIGN_FRONTEND.md`。接続図を変えたら、`README.md` に載せた `design/screenshots/real-map-blocks.png`（積み木）と `real-map.png`（線の図）を、スケジュールの編集画面を変えたら `real-schedule-backup.png` と `real-schedule-cert.png` も撮り直す |
 | wslc の実機での確認結果 | `docs/FACTS.md`（該当する行を書き換える）、`docs/PLAN.md` |
