@@ -104,7 +104,7 @@
 | ログイン・ログアウト | `POST /auth/login`、`POST /auth/current`、`GET /auth/options`、`POST /auth/logout`、`GET /auth/me` | なし |
 | 稼働状態のランプと版（30 秒ごと） | `GET /system/info`、`GET /system/version` | `system_info`、`version` |
 | 自動起動の設定 | `GET /autostart`、`PUT /autostart`、`PUT /autostart/container` | なし（データベース） |
-| 自動起動（今すぐ実行と、起動時の実行） | `POST /autostart/run` | `container_action`（start） |
+| 自動起動（今すぐ実行と、起動時の実行） | `POST /autostart/run` | `container_list`、`container_action`（start）、`container_inspect`（再起動の確認。5 分ごとにも行う。`RUNTIME.md` 6 章） |
 | サインインしていない間の動作（`RUNTIME.md` 5 章） | `GET /unattended`、`PUT /unattended` | 有効にするときだけ `container_list`（確認） |
 | 画面の設定 | `GET /settings/user`、`PUT /settings/user`、`PATCH /settings/user` | なし（データベース） |
 | 保存データの一覧・削除 | `GET /data`、`DELETE /data` | なし（データベース） |
@@ -245,6 +245,7 @@ podman だけの違い：
 | ファイル・フォルダのパス | この PC（`C:\…`） | 接続先（`/…`） | 接続先（`/…`） |
 | 権限の範囲 | ユーザーごとのセッションとストレージ | 接続先の全員で共有。ほかの人が作ったコンテナも見える | ログインしたユーザーごと。root のコンテナは、root でログインしたときだけ見える |
 | 自動起動 | 設定で「自動」にしたコンテナを TsumikiWin が起動する | Docker Engine が再起動ポリシーで起動する | `podman-restart` サービスが、再起動ポリシーが `always` のコンテナを起動する |
+| 異常終了したときの再起動 | `wslc` が再起動ポリシーで行う | Docker Engine が再起動ポリシーで行う | Podman が再起動ポリシーで行う |
 | 1 回の操作にかかる時間 | プロセスの起動だけ | SSH の接続が毎回加わる | docker と同じ |
 | 端末のログアウト後 | ― | 動き続ける | root 以外のコンテナは止まることがある（`loginctl enable-linger` で防ぐ） |
 

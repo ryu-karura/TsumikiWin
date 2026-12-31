@@ -118,6 +118,12 @@ await step("自動起動を今すぐ実行すると結果が出る", async () =>
   await page.click("#autostart-run");
   await page.waitForSelector("#autostart-last");
   assert.match(await page.locator(".msg.ok").innerText(), /2 件すべて成功/);
+  // 異常終了したときの再起動ポリシーと、最後に確認した回数
+  const rst = (n) => page.locator(`#autostart-list li[data-name='${n}'] .rst`);
+  await rst("db").waitFor();
+  assert.match(await rst("db").innerText(), /on-failure:3.*3 回再起動した後、中止（終了コード 1）/);
+  assert.match(await rst("web").innerText(), /再起動ポリシー no$/);
+  if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/settings.png` });
 });
 
 await step("コンテナ一覧に起動方法が出て、手動に戻せる", async () => {
@@ -521,6 +527,8 @@ await step("接続図の線の図につながりと通信先のポートが出�
   assert.equal(await page.locator("#map-wires .store").count(), 4);
   await page.click(".mcard[data-key='ct|db']");
   assert.match(await page.locator("#map-detail").innerText(), /web:80.*HOOK から推定/s);
+  assert.match(await page.locator("#map-restarts").innerText(), /on-failure:3\s*3 回再起動した後、中止/);
+  assert.match(await page.locator(".mcard[data-key='ct|db']").innerText(), /⚠ 再起動を中止/);
   assert.ok(!(await page.content()).includes("himitsu"), "環境変数の値は画面に出さない");
 });
 
@@ -543,6 +551,14 @@ await step("接続図で設定を変え、確認してから反映できる", as
   assert.match(await page.locator(".mcard[data-key='ct|web']").innerText(), /localhost:8081/);
   await page.click(".mnode[data-key='store|data']"); // 図のクリックで保存先を付ける
   assert.equal(await page.locator("#map-mounts .frow").count(), 3);
+  // 再起動の上限の回数は on-failure のときだけ
+  const max = page.locator("#map-restart-max");
+  assert.equal(await max.isDisabled(), true);
+  await page.selectOption("#map-detail select[aria-label='再起動']", "on-failure");
+  await max.fill("0");
+  assert.equal(await page.locator("#map-review").isDisabled(), true);
+  await max.fill("5");
+  if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/map-edit.png`, fullPage: true });
   await page.click("#map-review");
   assert.match(await page.locator("#map-confirm").innerText(), /作り直します[\s\S]*失われます/);
   await page.click("#map-apply");
@@ -551,6 +567,7 @@ await step("接続図で設定を変え、確認してから反映できる", as
   const log = await (await ctx.request.get(`${origin}/api/console`)).json();
   const create = log.entries.map((e) => e.command).find((c) => /container create .*--name web /.test(c));
   assert.match(create, /--publish 8081:80 .*data:\/data/);
+  assert.match(create, /--restart on-failure:5/);
   assert.match(create, /DATABASE_URL=\*\*\*/);
 });
 

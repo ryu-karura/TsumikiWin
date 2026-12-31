@@ -195,6 +195,7 @@ pub async fn run(
     }
     spawn_autostart(&state, &cfg, &o, logons);
     let scheduler = spawn_schedule(&state, &cfg, &o);
+    let watcher = spawn_restarts(&state, &cfg, &o);
 
     let handle = axum_server::Handle::new();
     let h2 = handle.clone();
@@ -207,7 +208,7 @@ pub async fn run(
     let r = axum_server::bind_rustls(addr, tls_cfg).handle(handle).serve(app.into_make_service_with_connect_info::<SocketAddr>()).await;
     // 停止処理：全セッションのトークン・プロファイルを解放
     sweep.abort();
-    if let Some(s) = scheduler {
+    for s in [scheduler, watcher].into_iter().flatten() {
         s.abort();
     }
     state.sessions.clear();
@@ -260,6 +261,24 @@ fn spawn_schedule(state: &Arc<AppState>, cfg: &Config, o: &Options) -> Option<to
         })));
     }
     let _ = state;
+    None
+}
+
+/// 「自動」のコンテナが再起動した回数の確認を始める。実行者は自動起動と同じ（`docs/RUNTIME.md` 6 章）。
+fn spawn_restarts(state: &Arc<AppState>, cfg: &Config, o: &Options) -> Option<tokio::task::JoinHandle<()>> {
+    use tsumikiwin_api::restarts::run_loop;
+    if !cfg.autostart.enabled {
+        return None;
+    }
+    if o.no_auth {
+        return Some(tokio::spawn(run_loop(state.clone(), || async { vec![Arc::new(no_auth_user())] })));
+    }
+    #[cfg(windows)]
+    if o.service {
+        return Some(tokio::spawn(run_loop(state.clone(), || async {
+            tokio::task::spawn_blocking(signed_in_users).await.unwrap_or_default()
+        })));
+    }
     None
 }
 

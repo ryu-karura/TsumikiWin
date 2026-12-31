@@ -10,6 +10,7 @@ pub mod map;
 pub mod ports;
 pub mod remote;
 pub mod reply;
+pub mod restart;
 pub mod runs;
 pub mod schedule;
 pub mod secrets;

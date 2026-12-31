@@ -2,6 +2,7 @@
 
 use super::{secret_name, SECRET_DIR};
 use crate::remote::place;
+use crate::restart::{split, valid_max, Restarts};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -53,6 +54,7 @@ pub struct Ct {
     pub cpu: String,
     pub mem: String,
     pub restart: String,
+    pub restarts: Restarts,
     pub command: Vec<String>,
     pub lost: Vec<String>,
     #[serde(skip)]
@@ -282,6 +284,9 @@ pub fn problems(d: &Data, a: &Ct, c: &Ct) -> Vec<String> {
     }
     if c.links.iter().any(|l| l.to.is_empty() || !valid_port(&l.port)) {
         out.insert("接続先はコンテナと、1〜65535 のポートを入力してください".into());
+    }
+    if c.restart != a.restart && !valid_max(split(&c.restart).1) {
+        out.insert("再起動の上限は、1 以上の回数を入力してください（空なら制限なし）".into());
     }
     if c.env.iter().any(|e| e.name.trim().is_empty() || e.name.contains('=')) {
         out.insert("環境変数の名前を入力してください（= は使えません）".into());

@@ -20,6 +20,7 @@ use tsumikiwin_shared::map::Env;
 use tsumikiwin_shared::map::*;
 use tsumikiwin_shared::ports::PublishedPort;
 use tsumikiwin_shared::remote as remote_state;
+use tsumikiwin_shared::restart;
 use tsumikiwin_shared::secrets::{secret_name, SECRET_DIR};
 use wasm_bindgen::JsCast;
 use web_sys::Element;
@@ -608,6 +609,7 @@ fn card(cx: Ctx, shown: Memo<Data>, d: &Data, c: &Ct) -> impl IntoView {
         limit("CPU", &c.cpu),
         limit("メモリ", &c.mem),
         limit("再起動", &c.restart),
+        c.restarts.gave_up().then(|| "⚠ 再起動を中止".to_string()),
         (!c.env.is_empty()).then(|| format!("環境変数 {}", c.env.len())),
         c.auto.then(|| "⏻ 自動起動".to_string()),
     ];
@@ -819,7 +821,7 @@ fn container_detail(cx: Ctx, d: &Data, c: &Ct) -> AnyView {
                 {c.mounts.iter().map(|m| view! { <dt>{m.dst.clone()}</dt><dd>{format!("← {}{}", short(&m.src), if m.ro { "（読取専用）" } else { "" })}</dd> }).collect_view()}</dl></div>
             <div><h3>"設定"</h3><dl class="kv">
                 <dt>"CPU / メモリ"</dt><dd>{format!("{} / {}", limit(&c.cpu), limit(&c.mem))}</dd>
-                <dt>"再起動"</dt><dd>{c.restart.clone()}</dd>
+                <dt>"再起動"</dt><dd id="map-restarts">{c.restart.clone()}{c.restarts.text().map(|t| view! { <div class:mbad=c.restarts.gave_up()>{t}</div> })}</dd>
                 <dt>"自動起動"</dt><dd>{if c.auto { "自動" } else { "手動" }}</dd>
                 <dt>"環境変数"</dt><dd>{if c.env.is_empty() { "なし".into_any() } else { codes(c.env.iter().map(|e| e.name.clone()).collect()) }}</dd>
                 <dt>"起動コマンド"</dt><dd>{if c.command.is_empty() { "イメージの既定".into_any() } else { codes(vec![c.command.join(" ")]) }}</dd></dl></div>
@@ -859,6 +861,7 @@ fn row(cx: Ctx, fields: impl IntoView, remove: impl Fn(&mut Ct) + 'static) -> im
 #[component]
 fn EditForm(cx: Ctx) -> impl IntoView {
     let add = move |label: &'static str, f: fn(&mut Ct)| view! { <button type="button" class="ghost" on:click=move |_| cx.change_form(f)>{format!("＋ {label}")}</button> };
+    let policy = Memo::new(move |_| cx.edit.with(|e| e.as_ref().map(|(_, b)| b.restart.clone()).unwrap_or_default()));
     let body = move || {
         cx.form.track();
         let (a, c) = cx.edit.get_untracked()?;
@@ -958,7 +961,12 @@ fn EditForm(cx: Ctx) -> impl IntoView {
                 <fieldset id="map-env"><legend>"環境変数"{re()}</legend>{env}{add("環境変数を追加", |c| c.env.push(Env { new: true, ..Default::default() }))}</fieldset>
                 <fieldset><legend>"イメージ・上限・起動"{re()}</legend><div class="fpair">
                     <label>"イメージ"{pick(ids(Kind::Image), c.image.clone(), "イメージ", cx, |c, v| c.image = v)}</label>
-                    <label>"再起動"{pick(["no", "always", "on-failure", "unless-stopped"].map(String::from).to_vec(), c.restart.clone(), "再起動", cx, |c, v| c.restart = v)}</label>
+                    <label>"再起動"{pick(restart::POLICIES.map(String::from).to_vec(), restart::split(&c.restart).0.into(), "再起動", cx, |c, v| c.restart = restart::join(&v, ""))}</label>
+                    <label title="on-failure のとき、この回数まで再起動しても異常終了するなら中止します">"再起動の上限（回）"
+                        <input id="map-restart-max" inputmode="numeric" placeholder="制限なし" autocomplete="off"
+                            prop:value=move || policy.with(|p| restart::split(p).1.to_string())
+                            disabled=move || policy.with(|p| restart::split(p).0 != restart::ON_FAILURE)
+                            on:input=move |e| { let v = event_target_value(&e); cx.change(|c| c.restart = restart::join(restart::ON_FAILURE, &v)); } /></label>
                     <label>"CPU 数"{field(c.cpu.clone(), "上限なし", "CPU 数", cx, |c, v| c.cpu = v.trim().into())}</label>
                     <label>"メモリ"{field(c.mem.clone(), "上限なし（例: 512m）", "メモリ", cx, |c, v| c.mem = v.trim().into())}</label>
                     <label class="full">"起動コマンド（引数を 1 行に 1 つ。空ならイメージの既定）"

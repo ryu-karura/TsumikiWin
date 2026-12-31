@@ -920,6 +920,7 @@ pub async fn autostart_get(State(state): St, Authed(s): Authed) -> R<Json<Value>
     Ok(Json(json!({
         "containers": state.store.autostart(&s.user.sid),
         "delays": state.store.autostart_delays(&s.user.sid),
+        "restarts": state.store.restarts(&s.user.sid),
         "when": state.cfg.autostart_when,
         "available": !s.user.elevated && s.remote.is_none(),
         "running": state.autostart.is_running(&s.user.sid),

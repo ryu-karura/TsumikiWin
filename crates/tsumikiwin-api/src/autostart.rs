@@ -202,6 +202,7 @@ pub async fn run_for(state: &Arc<AppState>, user: &UserContext, trigger: Trigger
         tracing::info!("コンテナの自動起動が終わりました（{account}）");
     }
     state.autostart.last.lock().unwrap().insert(sid.to_string(), report.clone());
+    crate::restarts::check(state, user).await;
     state.autostart.running.lock().unwrap().remove(sid);
     Some(report)
 }

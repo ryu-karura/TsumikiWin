@@ -137,7 +137,7 @@ code.cmd { display:block; background:var(--bg); padding:6px 8px; border-radius:6
 .startrow.auto { box-shadow:inset 3px 0 var(--accent); }
 .order { width:24px; height:24px; border-radius:50%; display:grid; place-items:center; font-size:12px; font-weight:700; background:#e6ebf2; color:var(--muted); }
 .startrow.auto .order { background:var(--accent); color:#fff; }
-.cinfo { display:flex; flex-direction:column; min-width:0; } .cinfo b, .cinfo span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; } .cinfo b { font-size:13px; }
+.cinfo { display:flex; flex-direction:column; min-width:0; } .cinfo b, .cinfo span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; } .cinfo b { font-size:13px; } .cinfo span.rst { white-space:normal; overflow-wrap:anywhere; }
 .rowact { display:flex; align-items:center; gap:4px; justify-content:flex-end; }
 .lastrun { margin-top:12px; font-size:12px; } .lastrun summary { cursor:pointer; color:var(--ink); font-weight:600; }
 .lastrun ul { list-style:none; margin:8px 0 0; padding:0; } .lastrun li { display:flex; gap:8px; align-items:baseline; padding:4px 0; flex-wrap:wrap; }

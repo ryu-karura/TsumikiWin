@@ -11,6 +11,7 @@ mod metrics;
 mod migrate;
 mod recreate;
 mod remote;
+pub mod restarts;
 pub mod schedule;
 mod secrets;
 pub mod session;

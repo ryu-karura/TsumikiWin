@@ -107,17 +107,13 @@ pub fn from_inspect(v: &Value) -> (RunSpec, Vec<String>) {
             volumes.push(m);
         }
     }
-    let restart = text(&host["RestartPolicy"]["Name"]).map(|n| match host["RestartPolicy"]["MaximumRetryCount"].as_u64() {
-        Some(c) if n == "on-failure" && c > 0 => format!("{n}:{c}"),
-        _ => n,
-    });
     let spec = RunSpec {
         image: text(&config["Image"]).or_else(|| text(&v["Image"])).unwrap_or_default(),
         name: v["Name"].as_str().map(|n| n.trim_start_matches('/').to_string()).filter(|n| !n.is_empty()),
         ports: published,
         volumes,
         env: strings(&config["Env"]).into_iter().filter(|e| !added_by_podman(config, e)).collect(),
-        restart: restart.filter(|r| r != "no"),
+        restart: crate::restarts::policy(v),
         pull: None,
         rm: host["AutoRemove"] == true,
         gpus: false,

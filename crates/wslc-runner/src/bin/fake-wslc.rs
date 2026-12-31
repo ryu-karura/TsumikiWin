@@ -3,7 +3,7 @@
 //! - ID が `bad` で始まる対象は失敗（stderr に理由、終了コード 1）。それ以外は ID を stdout に出す
 //! - `hang` を含む引数があれば無期限に待つ
 //! - `utf16` を含む引数があれば UTF-16LE（BOM 付き）で出力する
-//! - コンテナは実行中の `web` と停止中の `db`。状態は持たない（操作しても変わらない）
+//! - コンテナは実行中の `web` と停止中の `db`（`on-failure:3` で 3 回再起動して中止した状態）。状態は持たない（操作しても変わらない）
 //! - `container exec <ID> /bin/sh -c <行>` は行をそのまま出力する。行が `exit <n>` ならその終了コードで終わる。`now` なら毎回違う値を出す
 //! - `container exec --interactive --tty <ID> <シェル>` は対話端末。打った行を `exec: <行>` と返す。`err <文字>` は標準エラーにも出す。`exit <n>` で終わり、`size` は端末の大きさを出す（Windows のみ）
 //! - 最初の引数が `pty-host`・`ssh-client` なら、対話端末・SSH の補助プロセスとして動く（`wslc_runner::run_host_if_requested`）
@@ -30,9 +30,9 @@ fn inspect(id: &str) -> String {
     if id == "bbbb2222" || id == "db" {
         format!(
             concat!(
-                "[{{\"Id\":\"{}\",\"Name\":\"/db\",\"State\":{{\"Running\":false}},",
+                "[{{\"Id\":\"{}\",\"Name\":\"/db\",\"RestartCount\":3,\"State\":{{\"Running\":false,\"ExitCode\":1,\"StartedAt\":\"2026-01-01T00:00:00Z\"}},",
                 "\"Config\":{{\"Image\":\"postgres\",\"Env\":[\"PATH=/usr/bin\",\"HOOK=http://web:80/hook\"],\"ExposedPorts\":{{\"5432/tcp\":{{}}}}}},",
-                "\"HostConfig\":{{\"RestartPolicy\":{{\"Name\":\"always\"}},\"Memory\":536870912}},",
+                "\"HostConfig\":{{\"RestartPolicy\":{{\"Name\":\"on-failure\",\"MaximumRetryCount\":3}},\"Memory\":536870912}},",
                 "\"Mounts\":[{{\"Type\":\"volume\",\"Name\":\"data\",\"Destination\":\"/var/lib/postgresql/data\",\"RW\":true}},{{\"Type\":\"volume\",\"Name\":\"tsw-secret-db_password\",\"Destination\":\"/run/secrets/db_password\",\"RW\":false}}],",
                 "\"NetworkSettings\":{{\"Networks\":{{\"backend\":{{}}}}}}}}]\n"
             ),

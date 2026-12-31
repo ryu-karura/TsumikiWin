@@ -662,6 +662,12 @@ async fn autostart_settings_and_run() {
     call(&a, "PUT", "/api/autostart", Some(&sid), Some(&csrf), Some(json!({"containers": ["web"]}))).await;
     assert_eq!(call(&a, "GET", "/api/autostart", Some(&sid), None, None).await.body["containers"], json!(["web"]));
 
+    // 再起動した回数も確かめる（コンソールには出さない）
+    assert_eq!((&g.body["restarts"]["db"]["policy"], &g.body["restarts"]["db"]["count"]), (&json!("on-failure:3"), &json!(3)));
+    assert_eq!(g.body["restarts"]["web"]["policy"], "no");
+    let c = call(&a, "GET", "/api/console", Some(&sid), None, None).await;
+    assert!(!c.body.to_string().contains("inspect"));
+
     // 設定はユーザーごと
     let (sid2, _) = login(&a, "other", false).await;
     assert_eq!(call(&a, "GET", "/api/autostart", Some(&sid2), None, None).await.body["containers"], json!([]));
@@ -870,6 +876,30 @@ async fn autostart_delays_are_saved_and_limited() {
     assert_eq!(call(&a, "GET", "/api/autostart", Some(&sid), None, None).await.body["delays"]["web"], 5);
 }
 
+#[derive(Default)]
+struct Recorded(std::sync::Mutex<Vec<String>>);
+impl tsumikiwin_api::AuditSink for Recorded {
+    fn record(&self, ev: tsumikiwin_api::AuditEvent) {
+        if ev.action == "container restarted" {
+            self.0.lock().unwrap().push(format!("{} {}", ev.target, ev.result));
+        }
+    }
+}
+
+/// wslc が再起動した回数と中止を監査に残す。同じことは 2 度残さない。
+#[tokio::test]
+async fn restarts_are_audited_once() {
+    let runner = Runner::new(StdSpawner, env!("CARGO_BIN_EXE_fake-wslc"), 4);
+    let (store, log) = (Arc::new(Store::memory().unwrap()), Arc::new(Recorded::default()));
+    let st = AppState::new(ApiConfig::default(), Arc::new(DevAuthenticator), Arc::new(runner), store.clone(), log.clone(), None);
+    let user = winauth::current_user();
+    store.set_autostart(&user.sid, &["db".into(), "web".into()]).unwrap();
+    for _ in 0..2 {
+        tsumikiwin_api::autostart::run_for(&st, &user, tsumikiwin_api::autostart::Trigger::AppStart).await.unwrap();
+        assert_eq!(*log.0.lock().unwrap(), ["db restarted 3 times (total 3)", "db failure: gave up after 3 restarts (exit=1)"]);
+    }
+}
+
 /// 記録された wslc コマンド（操作だけ）。
 async fn actions(a: &axum::Router, sid: &str) -> Vec<String> {
     let c = call(a, "GET", "/api/console", Some(sid), None, None).await;
@@ -894,6 +924,7 @@ async fn map_shows_relations_without_env_values() {
     assert_eq!(web["links"], json!([{ "to": "db", "port": 5432, "by": "DATABASE_URL" }]));
     assert_eq!(db["listen"], json!(["5432"]));
     assert_eq!(db["mem"], "512m");
+    assert_eq!((&db["restart"], &db["restarts"]["count"]), (&json!("on-failure:3"), &json!(3)));
     // イメージの環境変数は出さず、値はどれも返さない
     assert_eq!(db["env"], json!([{ "name": "HOOK" }]));
     assert!(!m.body.to_string().contains("himitsu"));
@@ -1585,7 +1616,10 @@ async fn unattended_autostart_picks_the_right_token() {
     autostart(&st, me, None, Trigger::ServiceStart).await;
     assert!(audit.take().is_empty());
     autostart(&st, me, signed_in(), Trigger::Logon).await;
-    assert_eq!(audit.take(), ["user=rt action=container autostart target=db result=success"]);
+    let log = audit.take();
+    assert_eq!(log[0], "user=rt action=container autostart target=db result=success");
+    // 再起動の記録は最初の 1 回だけ。この後の自動起動では増えない
+    assert!(log[1..].iter().all(|l| l.contains("action=container restarted")), "{log:?}");
     assert_eq!(s4u.calls.load(SeqCst), 0);
 
     // 有効の人：サインイン中でも、パスワードなしのトークン

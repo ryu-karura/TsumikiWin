@@ -205,7 +205,7 @@ fn container_json(
         "image": image_key(images, v.and_then(|v| v["Image"].as_str()).unwrap_or(""), &x.image),
         "nets": x.networks.split(',').map(str::trim).filter(|n| !n.is_empty()).collect::<Vec<_>>(),
         "editable": false, "listen": [], "ports": [], "mounts": [], "env": [], "command": [],
-        "cpu": "", "mem": "", "restart": "no", "lost": [],
+        "cpu": "", "mem": "", "restart": "no", "restarts": {}, "lost": [],
         "links": saved,
     });
     // 一覧の取得の後に消えたコンテナなど、詳細が取れないものは一覧の情報だけで表示する
@@ -232,6 +232,7 @@ fn container_json(
     out["cpu"] = json!(spec.cpus.unwrap_or_default());
     out["mem"] = json!(short_memory(&spec.memory.unwrap_or_default()));
     out["restart"] = json!(spec.restart.unwrap_or_else(|| "no".into()));
+    out["restarts"] = json!(crate::restarts::from_inspect(v));
     out["lost"] = json!(lost_settings(v, image));
     out["links"] = json!(links);
     out

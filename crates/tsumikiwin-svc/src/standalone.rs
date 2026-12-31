@@ -108,6 +108,10 @@ pub async fn start(o: &Options) -> Result<Running> {
         .schedule
         .enabled
         .then(|| tokio::spawn(tsumikiwin_api::schedule::run_loop(state.clone(), || async { vec![Arc::new(winauth::current_user())] })));
+    let watcher = cfg
+        .autostart
+        .enabled
+        .then(|| tokio::spawn(tsumikiwin_api::restarts::run_loop(state.clone(), || async { vec![Arc::new(winauth::current_user())] })));
     let app = router(state.clone()).into_make_service_with_connect_info::<SocketAddr>();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.context("待受ポートを開けません")?;
     let addr = listener.local_addr()?;
@@ -130,7 +134,7 @@ pub async fn start(o: &Options) -> Result<Running> {
             })
             .await;
         sweep.abort();
-        if let Some(s) = scheduler {
+        for s in [scheduler, watcher].into_iter().flatten() {
             s.abort();
         }
         st.sessions.clear();

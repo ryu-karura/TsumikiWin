@@ -8,7 +8,7 @@ use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use tsumikiwin_shared::JOB_HISTORY_MAX;
+use tsumikiwin_shared::{restart::Restarts, JOB_HISTORY_MAX};
 
 /// エクスポートしたファイル 1 件。
 #[derive(Debug, Clone, Serialize)]
@@ -156,6 +156,7 @@ CREATE TABLE IF NOT EXISTS container_link (
   PRIMARY KEY (engine, elevated, source, target, port));
 CREATE TABLE IF NOT EXISTS container_autostart (name TEXT PRIMARY KEY, position INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS autostart_delay (name TEXT PRIMARY KEY, sec INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS restart_state (name TEXT PRIMARY KEY, json TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS schedule (id INTEGER PRIMARY KEY AUTOINCREMENT, json TEXT NOT NULL, next_run INTEGER);
 CREATE TABLE IF NOT EXISTS schedule_run (
   id INTEGER PRIMARY KEY AUTOINCREMENT, schedule_id INTEGER NOT NULL, started_at INTEGER NOT NULL, finished_at INTEGER NOT NULL,
@@ -467,6 +468,24 @@ impl Store {
             tx.execute("DELETE FROM autostart_delay", [])?;
             for (n, sec) in delays.iter().filter(|(_, s)| **s > 0) {
                 tx.execute("INSERT INTO autostart_delay (name, sec) VALUES (?1,?2)", params![n, sec])?;
+            }
+            tx.commit()
+        })
+    }
+
+    /// 「自動」のコンテナの、最後に見た再起動の状態。
+    pub fn restarts(&self, scope: &str) -> HashMap<String, Restarts> {
+        let rows: Vec<(String, String)> = self.read(scope, |c, _| {
+            c.prepare("SELECT name, json FROM restart_state")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()
+        });
+        rows.into_iter().filter_map(|(n, j)| Some((n, serde_json::from_str(&j).ok()?))).collect()
+    }
+    pub fn set_restarts(&self, scope: &str, all: &HashMap<String, Restarts>) -> Result<()> {
+        self.with(scope, |c, _| {
+            let tx = c.transaction()?;
+            tx.execute("DELETE FROM restart_state", [])?;
+            for (n, r) in all {
+                tx.execute("INSERT INTO restart_state (name, json) VALUES (?1, ?2)", params![n, serde_json::json!(r).to_string()])?;
             }
             tx.commit()
         })

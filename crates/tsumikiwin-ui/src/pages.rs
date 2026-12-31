@@ -11,6 +11,7 @@ use std::collections::HashSet;
 use std::time::Duration;
 use tsumikiwin_shared::ports::PublishedPort;
 use tsumikiwin_shared::remote as remote_state;
+use tsumikiwin_shared::restart::Restarts;
 use tsumikiwin_shared::runs::{same_image_first, RunInput};
 use tsumikiwin_shared::template::parse_template;
 
@@ -1032,6 +1033,10 @@ impl Autostart {
     fn is_auto(&self, name: &str) -> bool {
         self.data.with(|d| d["containers"].as_array().is_some_and(|a| a.iter().any(|v| v.as_str() == Some(name))))
     }
+    /// 最後に確認した、異常終了したときの再起動。
+    fn restarts(&self, name: &str) -> Option<Restarts> {
+        self.data.with(|d| serde_json::from_value(d["restarts"].get(name)?.clone()).ok())
+    }
     fn delay(&self, name: &str) -> u64 {
         self.data.with(|d| d["delays"][name].as_u64().unwrap_or(0))
     }
@@ -1233,13 +1238,19 @@ pub fn Settings(
                                 let state_text = row.as_ref().map(|r| r["summary"]["State"].as_str().unwrap_or("").to_string()).unwrap_or_else(|| "見つかりません".into());
                                 let image = row.as_ref().map(|r| r["summary"]["Image"].as_str().unwrap_or("").to_string()).unwrap_or_default();
                                 let (up, down, rm) = (name.clone(), name.clone(), name.clone());
-                                let (dn, dn2) = (name.clone(), name.clone());
+                                let (dn, dn2, rn) = (name.clone(), name.clone(), name.clone());
                                 view! {
                                     <li class="startrow" class:auto=pos.is_some() data-name=name.clone()>
                                         <span class="order">{match pos { Some(i) => format!("{}", i + 1), None => "—".into() }}</span>
                                         <div class="cinfo">
                                             <b>{name.clone()}</b>
                                             <span class="muted sm">{if exists { image } else { "自動起動に登録されていますが、コンテナがありません".into() }}</span>
+                                            {(exists && pos.is_some()).then_some(move || auto.restarts(&rn).map(|r| {
+                                                let count = r.text().map(|t| format!("・{t}")).unwrap_or_default();
+                                                let mark = if r.gave_up() { "⚠ " } else { "" };
+                                                view! { <span class="rst sm" class:muted=!r.gave_up() class:mbad=r.gave_up()
+                                                    title="異常終了したときの再起動ポリシーと、最後に確認した回数">{format!("{mark}再起動ポリシー {}{count}", r.policy)}</span> }
+                                            }))}
                                         </div>
                                         <span class="badge" class:run=running class:warn=!exists>{state_text}</span>
                                         <div class="rowact">

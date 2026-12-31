@@ -2,7 +2,8 @@
 
 - 環境：wslc 3.0.5.0 / Windows 11 Pro 10.0.26300（2026-12-17 採取）
 - 方法：`tools/collect-wslc-facts.ps1`。通常権限（`-WithContainer` あり・なし）と管理者権限（`-WithContainer` なし）で実行
-- 7 章だけは、wslc 3.1.0.0 を、タスク スケジューラから起動して 2026-12-31 に確かめた（1 台の PC）
+- 7 章は、wslc 3.1.0.0 を、タスク スケジューラから起動して 2026-12-31 に確かめた（1 台の PC）
+- 8 章は、同じ PC の wslc 3.1.0.0 で、使い捨てのコンテナ（`alpine:3.22`）を使って 2026-12-31 に確かめた
 - 未確認の項目は `PLAN.md` 2 章。採取し直して結果が変わったら、該当する行を書き換える（追記で重ねない）
 
 ## 1. 権限とセッション（V-01）
@@ -83,3 +84,15 @@
 - 管理者のユーザーの S4U のトークンは昇格している（`RunLevel` が `Limited` でも）。`TokenElevationType` は既定（1）で、UAC の対のトークンは無い。このままでは、普段のコンテナが一覧に出ない
 - そのトークンから `CreateRestrictedToken` の `LUA_TOKEN` で複製を作り、整合性レベルを「中」にすると、普段のコンテナが一覧に出る（サインイン中に、セッション 0 から確認）
 - ユーザーのプロセスがすべて終わっても、プロファイルは 1 時間以上読み込まれたままだった（原因は未特定）
+
+## 8. 再起動ポリシー
+
+- `container run --restart` のポリシーは、`wslc` 自身が実行する。TsumikiWin や `wslc.exe` が動いていなくてよい
+- `on-failure:3` で終了コード 3 のコンテナは、3 回再起動した後、`exited` のまま止まる。`RestartCount` は 3
+- `always` は、終了コード 0 で終わっても再起動を繰り返す（17 秒で 5 回）
+- `no` は、異常終了しても再起動しない
+- `unless-stopped` のコンテナへの `stop` と、`on-failure`（回数の指定なし）のコンテナへの `kill` では、再起動しない
+- `stop` で止めたコンテナの終了コードは、時間内に終わらなければ 137、終了の合図を受けて自分で終われば 0 など。終了コードだけでは、異常終了と見分けられない
+- `inspect` の `RestartCount` は、`start` と `restart` で 0 に戻る。`HostConfig.RestartPolicy` は `{"MaximumRetryCount", "Name"}`
+- `container update` は無い。ポリシーを変えるには、作り直しが要る
+- `system events --since --until --format json` は、過去のイベントも出す。`die` には `exitCode`、`stop` と `kill` で止めたときは `die` の前に `kill` が付く
