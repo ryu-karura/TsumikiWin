@@ -381,8 +381,14 @@ async fn registry_password_not_leaked_in_response() {
 async fn metrics_are_collected_in_background() {
     let a = app_with(ApiConfig { secure_cookie: false, metrics_interval: Duration::from_millis(80), ..Default::default() });
     let (sid, _) = login(&a, "rt", false).await;
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    let r = call(&a, "GET", "/api/metrics", Some(&sid), None, None).await;
+    let mut r = call(&a, "GET", "/api/metrics", Some(&sid), None, None).await;
+    for _ in 0..200 {
+        if r.body["samples"].as_array().is_some_and(|s| !s.is_empty()) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        r = call(&a, "GET", "/api/metrics", Some(&sid), None, None).await;
+    }
     assert_eq!(r.status, StatusCode::OK);
     let samples = r.body["samples"].as_array().unwrap();
     assert!(!samples.is_empty(), "収集されていない: {}", r.body);
@@ -632,7 +638,8 @@ async fn autostart_settings_and_run() {
     // 対象が無ければ実行できない
     assert_eq!(call(&a, "POST", "/api/autostart/run", Some(&sid), Some(&csrf), None).await.status, StatusCode::BAD_REQUEST);
     // CSRF なしは拒否、`-` 始まりは拒否
-    let body = json!({"containers": ["db", "web", "gone"]});
+    // 重複は除き、順番は保つ
+    let body = json!({"containers": ["db", "web", "db", "gone"]});
     assert_eq!(call(&a, "PUT", "/api/autostart", Some(&sid), None, Some(body.clone())).await.status, StatusCode::FORBIDDEN);
     let bad = call(&a, "PUT", "/api/autostart", Some(&sid), Some(&csrf), Some(json!({"containers": ["--rm"]}))).await;
     assert_eq!(bad.status, StatusCode::BAD_REQUEST);
@@ -651,6 +658,9 @@ async fn autostart_settings_and_run() {
     assert_eq!(r.body["report"]["trigger"], "manual");
     let g = call(&a, "GET", "/api/autostart", Some(&sid), None, None).await;
     assert_eq!(g.body["last"]["items"].as_array().unwrap().len(), 3);
+    // 保存し直すと、前の一覧は残らない
+    call(&a, "PUT", "/api/autostart", Some(&sid), Some(&csrf), Some(json!({"containers": ["web"]}))).await;
+    assert_eq!(call(&a, "GET", "/api/autostart", Some(&sid), None, None).await.body["containers"], json!(["web"]));
 
     // 設定はユーザーごと
     let (sid2, _) = login(&a, "other", false).await;
@@ -941,18 +951,11 @@ async fn configure_recreates_and_restores_on_failure() {
     assert!(r.body["error"].as_str().unwrap().contains("元の設定で作り直しました"), "{:?}", r.body);
     let log = actions(&a, &sid).await;
     assert!(log[log.len() - 2].contains("container create") && log[log.len() - 2].contains("nginx"), "{log:?}");
-}
 
-#[tokio::test]
-async fn configure_does_not_log_env_values() {
-    let a = app();
-    let (sid, csrf) = login(&a, "rt", false).await;
-    for body in [json!({ "networks": ["backend"] }), json!({ "patch": { "memory": "1g" } })] {
-        let r = call(&a, "POST", "/api/containers/web/configure", Some(&sid), Some(&csrf), Some(body)).await;
-        assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
-    }
+    // ネットワークだけの変更も含めて、環境変数の値を記録に残さない
+    assert_eq!(post(json!({ "networks": ["backend"] })).await.status, StatusCode::OK);
     let log = call(&a, "GET", "/api/console", Some(&sid), None, None).await.body.to_string();
-    assert!(log.contains("container create") && !log.contains("himitsu"), "{log}");
+    assert!(log.contains("network disconnect") && !log.contains("himitsu"), "{log}");
 }
 
 #[tokio::test]

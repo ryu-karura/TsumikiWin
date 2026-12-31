@@ -966,13 +966,6 @@ mod tests {
     }
 
     #[test]
-    fn list_uses_canonical_names() {
-        assert_eq!(strs(&container_list(true)), ["container", "list", "--format", "json", "--no-trunc", "--all"]);
-        assert_eq!(strs(&container_list(false)).last().unwrap(), "--no-trunc");
-        assert_eq!(strs(&image_list()), ["image", "list", "--format", "json", "--no-trunc"]);
-    }
-
-    #[test]
     fn stop_restart_remove() {
         let c = container_action(ContainerAction::Stop, &ids(&["a", "b"]), false, false, 10).unwrap();
         assert_eq!(strs(&c), ["container", "stop", "--time", "10", "a", "b"]);

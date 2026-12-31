@@ -15,3 +15,6 @@ pub mod schedule;
 pub mod secrets;
 pub mod stats;
 pub mod template;
+
+/// ジョブの履歴を残す件数（接続とコマンドの組ごと）。画面に出す件数も同じ。
+pub const JOB_HISTORY_MAX: usize = 100;

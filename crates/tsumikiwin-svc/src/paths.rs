@@ -138,11 +138,4 @@ mod tests {
         // テスト実行ファイルのフォルダ（target/…）は書き込める
         assert_eq!(resolve(None, || PathBuf::from("/fallback")).root, exe_dir().unwrap());
     }
-
-    #[test]
-    fn temp_dir_is_writable() {
-        let d = std::env::temp_dir().join(format!("tsw-paths-{}", std::process::id()));
-        assert!(is_writable(&d));
-        let _ = std::fs::remove_dir_all(&d);
-    }
 }

@@ -970,6 +970,7 @@ pub fn Jobs() -> impl IntoView {
             </For>
         </tbody></table>
         <h3>"履歴"</h3>
+        <p class="muted sm" id="jobs-limit">{format!("新しいものから {} 件を残し、古いものは自動で削除します。", tsumikiwin_shared::JOB_HISTORY_MAX)}</p>
         <table><thead><tr><th>"種別"</th><th>"対象"</th><th>"結果"</th><th>"終了コード"</th><th></th></tr></thead><tbody>
             <For each=move || list("history") key=|j| j["id"].as_str().unwrap_or("").to_string() let(j)>
                 {

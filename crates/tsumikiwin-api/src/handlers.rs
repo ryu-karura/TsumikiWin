@@ -843,7 +843,7 @@ pub async fn registry_logout(State(state): St, Authed(s): Authed, Json(b): Json<
 
 pub async fn jobs_list(State(state): St, Authed(s): Authed) -> R<Json<Value>> {
     state.store.ready(&s.scope()).map_err(internal)?;
-    Ok(Json(json!({ "running": state.jobs.list(&s.scope()), "history": state.store.jobs(&s.scope(), 100) })))
+    Ok(Json(json!({ "running": state.jobs.list(&s.scope()), "history": state.store.jobs(&s.scope()) })))
 }
 pub async fn job_cancel(State(state): St, Authed(s): Authed, axum::extract::Path(id): axum::extract::Path<String>) -> R {
     if state.jobs.cancel(&id, &s.scope()) {

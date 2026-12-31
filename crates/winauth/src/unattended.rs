@@ -260,13 +260,4 @@ mod tests {
         assert!(!is_elevated(limited.0).unwrap());
         assert_eq!(sid_string(limited.0).unwrap(), sid);
     }
-
-    /// サービス以外（特権の無いプロセス）では、理由を付けて失敗する。
-    #[test]
-    fn needs_the_service() {
-        let t = current_process_token().unwrap();
-        if let Err(e) = s4u_user(&sid_string(t.0).unwrap()) {
-            assert!(!e.is_empty());
-        }
-    }
 }

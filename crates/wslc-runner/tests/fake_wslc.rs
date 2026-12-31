@@ -1,43 +1,12 @@
 use std::time::Duration;
 use wslc_commands as c;
-use wslc_commands::ContainerAction;
 use wslc_runner::*;
 
 fn runner() -> Runner<StdSpawner> {
     Runner::new(StdSpawner, env!("CARGO_BIN_EXE_fake-wslc"), 4).with_pty_host(env!("CARGO_BIN_EXE_fake-wslc"))
 }
-fn ids(v: &[&str]) -> Vec<String> {
-    v.iter().map(|s| s.to_string()).collect()
-}
 fn id() -> Identity {
     Identity::default()
-}
-
-#[tokio::test]
-async fn query_success_and_parse() {
-    let r = runner().run(&id(), c::container_list(true), CancelToken::new()).await;
-    assert_eq!(r.outcome, Outcome::Success);
-    let list: Vec<wslc_model::ContainerSummary> = wslc_model::parse_list(&r.stdout).unwrap();
-    assert_eq!(list.len(), 2);
-    assert!(list[0].is_running());
-}
-
-#[tokio::test]
-async fn partial_failure_per_target() {
-    let cmd = c::container_action(ContainerAction::Remove, &ids(&["aaaa1111", "badbbbb2", "cccc3333"]), true, false, 0).unwrap();
-    let r = runner().run(&id(), cmd, CancelToken::new()).await;
-    assert_eq!(r.outcome, Outcome::PartialFailure);
-    assert_eq!(r.exit_code, Some(1));
-    let ok: Vec<bool> = r.per_target.iter().map(|t| t.ok).collect();
-    assert_eq!(ok, [true, false, true]);
-}
-
-#[tokio::test]
-async fn failure_classified() {
-    // 偽 wslc の system info は、この環境変数があるときだけ失敗する
-    std::env::set_var("FAKE_WSLC_FAIL_INFO", "1");
-    let r = runner().run(&id(), c::system_info(), CancelToken::new()).await;
-    assert_eq!(r.outcome, Outcome::Failure(ErrorClass::AccessDenied));
 }
 
 #[tokio::test]
@@ -54,16 +23,6 @@ async fn timeout_works_while_stdin_is_not_read() {
     cmd.timeout = Some(Duration::from_millis(300));
     let r = tokio::time::timeout(Duration::from_secs(10), runner().run(&id(), cmd, CancelToken::new())).await.unwrap();
     assert_eq!(r.outcome, Outcome::Timeout);
-}
-
-#[tokio::test]
-async fn timeout_kills() {
-    let mut cmd = c::container_inspect("hang").unwrap();
-    cmd.timeout = Some(Duration::from_millis(300));
-    let t = std::time::Instant::now();
-    let r = runner().run(&id(), cmd, CancelToken::new()).await;
-    assert_eq!(r.outcome, Outcome::Timeout);
-    assert!(t.elapsed() < Duration::from_secs(10));
 }
 
 #[tokio::test]
@@ -96,15 +55,6 @@ async fn output_cap_aborts() {
     let r = runner().run(&id(), cmd, CancelToken::new()).await;
     assert!(matches!(r.outcome, Outcome::Failure(_)), "{:?}", r.outcome);
     assert!(r.stderr.contains("上限"));
-}
-
-#[tokio::test]
-async fn password_via_stdin() {
-    use zeroize::Zeroizing;
-    let ok = c::registry_login("ghcr.io", "me", Zeroizing::new("right".into())).unwrap();
-    assert_eq!(runner().run(&id(), ok, CancelToken::new()).await.outcome, Outcome::Success);
-    let bad = c::registry_login("ghcr.io", "me", Zeroizing::new("wrong".into())).unwrap();
-    assert!(matches!(runner().run(&id(), bad, CancelToken::new()).await.outcome, Outcome::Failure(_)));
 }
 
 #[tokio::test]

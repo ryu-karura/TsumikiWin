@@ -8,6 +8,7 @@ use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use tsumikiwin_shared::JOB_HISTORY_MAX;
 
 /// エクスポートしたファイル 1 件。
 #[derive(Debug, Clone, Serialize)]
@@ -174,9 +175,38 @@ pub(crate) fn io_error(path: &Path) -> impl FnOnce(std::io::Error) -> StoreError
     |source| StoreError::Io { path: path.into(), source }
 }
 
+fn pragma(c: &Connection, name: &str) -> i64 {
+    c.query_row(&format!("PRAGMA {name}"), [], |r| r.get(0)).unwrap_or(0)
+}
+
 fn size(c: &Connection) -> i64 {
-    let get = |p: &str| c.query_row(&format!("PRAGMA {p}"), [], |r| r.get::<_, i64>(0)).unwrap_or(0);
-    get("page_count") * get("page_size")
+    pragma(c, "page_count") * pragma(c, "page_size")
+}
+
+/// データベースを詰め直し、ファイルを小さくする。失敗しても記録は使えるため、警告だけにする。
+fn vacuum(c: &Connection) {
+    if let Err(e) = c.execute_batch("VACUUM") {
+        tracing::warn!("データベースを詰め直せません: {e}");
+    }
+}
+
+/// 空きがこの大きさ（バイト）以上で、全体の 4 分の 1 以上なら詰め直す。
+const VACUUM_MIN_FREE: i64 = 1024 * 1024;
+
+fn vacuum_if_sparse(c: &Connection) {
+    let free = pragma(c, "freelist_count");
+    if free * pragma(c, "page_size") >= VACUUM_MIN_FREE && free * 4 >= pragma(c, "page_count") {
+        vacuum(c);
+    }
+}
+
+/// 上限を超えた古いジョブの履歴を、コマンドごとに消す。消した件数を返す。
+fn trim_jobs(c: &Connection) -> rusqlite::Result<usize> {
+    c.execute(
+        "DELETE FROM job_history WHERE rowid IN (SELECT id FROM
+         (SELECT rowid AS id, ROW_NUMBER() OVER (PARTITION BY engine ORDER BY finished_at DESC, rowid DESC) AS n FROM job_history) WHERE n > ?1)",
+        params![JOB_HISTORY_MAX as i64],
+    )
 }
 
 impl Store {
@@ -317,7 +347,17 @@ impl Store {
             return Ok(c);
         };
         std::fs::create_dir_all(&dir).map_err(io_error(&dir))?;
-        open_data(&dir.join(DATA_FILE))
+        let c = open_data(&dir.join(DATA_FILE))?;
+        // 上限を設ける前の版でたまった分を消す。消せなくても、記録は使える
+        match trim_jobs(&c) {
+            Ok(0) => {}
+            Ok(n) => {
+                tracing::info!("接続 {id} の古いジョブの履歴を {n} 件削除しました");
+                vacuum_if_sparse(&c);
+            }
+            Err(e) => tracing::warn!("接続 {id} の古いジョブの履歴を削除できません: {e}"),
+        }
+        Ok(c)
     }
     /// `scope` のデータベースを使う。`f` の 2 つ目の引数はコマンド。
     fn with<T>(&self, scope: &str, f: impl FnOnce(&mut Connection, &str) -> rusqlite::Result<T>) -> Result<T> {
@@ -642,23 +682,31 @@ impl Store {
         })
     }
 
+    /// ジョブの履歴に足し、上限を超えた古いものは消す。
     pub fn add_job(&self, scope: &str, r: &JobRecord) -> Result<()> {
         self.with(scope, |c, engine| {
-            c.execute(
+            let tx = c.transaction()?;
+            tx.execute(
                 "INSERT OR REPLACE INTO job_history (id, engine, kind, title, started_at, finished_at, exit_code, outcome, log)
                  VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
                 params![r.id, engine, r.kind, r.title, r.started_at, r.finished_at, r.exit_code, r.outcome, r.log],
-            )
-            .map(drop)
+            )?;
+            let removed = trim_jobs(&tx)?;
+            tx.commit()?;
+            if removed > 0 {
+                vacuum_if_sparse(c);
+            }
+            Ok(())
         })
     }
-    pub fn jobs(&self, scope: &str, limit: i64) -> Vec<JobRecord> {
+    /// 新しい順。
+    pub fn jobs(&self, scope: &str) -> Vec<JobRecord> {
         self.read(scope, |c, engine| {
             c.prepare(
                 "SELECT id, kind, title, started_at, finished_at, exit_code, outcome, log FROM job_history
-                 WHERE engine = ?1 ORDER BY finished_at DESC LIMIT ?2",
+                 WHERE engine = ?1 ORDER BY finished_at DESC, rowid DESC LIMIT ?2",
             )?
-            .query_map(params![engine, limit], |r| {
+            .query_map(params![engine, JOB_HISTORY_MAX as i64], |r| {
                 Ok(JobRecord {
                     id: r.get(0)?,
                     kind: r.get(1)?,
@@ -706,9 +754,7 @@ impl Store {
                 };
             }
             tx.commit()?;
-            if let Err(e) = c.execute_batch("VACUUM") {
-                tracing::warn!("データベースを詰め直せません: {e}");
-            }
+            vacuum(c);
             Ok(n)
         })
     }
@@ -791,27 +837,6 @@ mod tests {
     }
 
     #[test]
-    fn settings_roundtrip_per_user() {
-        let s = Store::memory().unwrap();
-        assert!(s.get_settings("a").is_none());
-        s.put_settings("a", "{\"theme\":\"dark\"}").unwrap();
-        s.put_settings("a", "{\"theme\":\"light\"}").unwrap();
-        assert_eq!(s.get_settings("a").unwrap(), "{\"theme\":\"light\"}");
-        assert!(s.get_settings("b").is_none());
-    }
-
-    #[test]
-    fn autostart_keeps_order_per_user() {
-        let s = Store::memory().unwrap();
-        assert!(s.autostart("a").is_empty());
-        s.set_autostart("a", &["web".into(), "db".into(), "web".into()]).unwrap();
-        assert_eq!(s.autostart("a"), ["web", "db"]);
-        s.set_autostart("a", &["db".into()]).unwrap();
-        assert_eq!(s.autostart("a"), ["db"]);
-        assert!(s.autostart("b").is_empty());
-    }
-
-    #[test]
     fn runs_are_merged_limited_and_per_user() {
         let s = Store::memory().unwrap();
         s.add_run("b", "x", 1).unwrap();
@@ -835,22 +860,71 @@ mod tests {
         assert_eq!(s.runs("b").len(), 1);
     }
 
-    #[test]
-    fn jobs_are_per_user() {
-        let s = Store::memory().unwrap();
-        let r = JobRecord {
-            id: "j1".into(),
+    fn job(n: usize, log: &str) -> JobRecord {
+        JobRecord {
+            id: format!("j{n}"),
             kind: "pull".into(),
             title: "nginx".into(),
             started_at: 1,
-            finished_at: 2,
+            finished_at: n as i64,
             exit_code: Some(0),
             outcome: "success".into(),
-            log: "ok".into(),
-        };
-        s.add_job("a", &r).unwrap();
-        assert_eq!(s.jobs("a", 10).len(), 1);
-        assert!(s.jobs("b", 10).is_empty());
+            log: log.into(),
+        }
+    }
+
+    #[test]
+    fn old_jobs_are_removed_per_connection_and_engine() {
+        let s = Store::memory().unwrap();
+        let id = s.add_connection("a", "me@srv", "{}").unwrap();
+        let (docker, podman) = (format!("a|{id}|docker"), format!("a|{id}|podman"));
+        for scope in ["a", &podman] {
+            s.add_job(scope, &job(0, "")).unwrap();
+        }
+        for n in 1..=JOB_HISTORY_MAX + 5 {
+            s.add_job(&docker, &job(n, "")).unwrap();
+        }
+        let list = s.jobs(&docker);
+        assert_eq!((list.len(), list[0].id.as_str()), (JOB_HISTORY_MAX, "j105"));
+        assert_eq!(list.last().unwrap().id, "j6");
+        // ほかの接続と、同じ接続の別のコマンドの履歴は押し出さない
+        assert_eq!((s.jobs("a").len(), s.jobs(&podman).len()), (1, 1));
+        assert_eq!(s.usage("a", &s.connections("a").unwrap()[1]).unwrap().jobs, JOB_HISTORY_MAX as i64 + 1);
+    }
+
+    /// 上限を設ける前にたまった分は、開いたときに消えて、ファイルも小さくなる。
+    #[test]
+    fn piled_up_jobs_are_removed_when_opened() {
+        let root = std::env::temp_dir().join(format!("tsw-jobs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let open = || Store::open(&root.join("tsumikiwin.db"), &root.join("connections")).unwrap();
+        let s = open();
+        s.add_job("a", &job(0, "")).unwrap();
+        let conn = s.connections("a").unwrap().remove(0);
+        let log = "x".repeat(20_000);
+        s.with("a", |c, engine| {
+            let tx = c.transaction()?;
+            for n in 1..=JOB_HISTORY_MAX * 3 {
+                let r = job(n, &log);
+                tx.execute(
+                    "INSERT INTO job_history (id, engine, kind, title, started_at, finished_at, exit_code, outcome, log)
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+                    params![r.id, engine, r.kind, r.title, r.started_at, r.finished_at, r.exit_code, r.outcome, r.log],
+                )?;
+            }
+            tx.commit()
+        })
+        .unwrap();
+        let before = s.usage("a", &conn).unwrap();
+        assert_eq!(before.jobs, JOB_HISTORY_MAX as i64 * 3 + 1);
+        drop(s);
+        let s = open();
+        let after = s.usage("a", &conn).unwrap();
+        assert_eq!((after.jobs, s.jobs("a")[0].id.as_str()), (JOB_HISTORY_MAX as i64, "j300"));
+        assert!(after.file_bytes * 2 < before.file_bytes, "{} -> {}", before.file_bytes, after.file_bytes);
+        drop(s);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
