@@ -113,19 +113,19 @@ Linux の OpenSSH と、Docker Engine 29・Podman 4.9 と 5.7 で、2 つの画�
 
 - 画面アプリのリンクから、既定のブラウザーが開くこと（単体モードとサービス連携モード）
 - `container list` の `Ports` の、ポートを公開しているときの形式（`0.0.0.0:8080->80/tcp` と見なしている。複数・IPv6・範囲も）
-- `container inspect` の `PortBindings` の `HostIp` が IPv6 のときの形（`::`、`::1`、`fd00::1` と角括弧なしで入ると見なしている）
+- `container inspect` の `Ports` の `HostIp` が IPv6 のときの形（`::`、`::1`、`fd00::1` と角括弧なしで入ると見なしている）
 
 ### 作り直し
 
-- `container inspect` の項目名：`HostConfig` の `PortBindings`・`RestartPolicy`・`NanoCpus`・`Memory`・`Binds`、`Mounts`、`Config.Cmd`
+- `container inspect` の項目名：`HostConfig` の `NanoCpus`・`Memory`、`Mounts`、`Config.Cmd`
 
 ### 接続図
 
-- `container inspect` の項目名：`Config.ExposedPorts`（待ち受けポート）、`Config.Env`、`HostConfig.NetworkMode`、`NetworkSettings.Networks`
+- 複数のネットワークに参加するコンテナと、IPv6 での接続が、今の接続として正しく出ること
+- SSH 接続先の `docker`・`podman`（root 以外で動くものを含む）で、今の接続が出ること
 - `image inspect` の `Config`（`Env`・`Cmd`・`ExposedPorts`）。イメージ由来の設定を除くために使う
 - 実行中のコンテナへの `network connect` / `disconnect` がすぐ反映されること
 - 設定変更での `container create` → `network connect` → `container start` の順の動作と、失敗時に元の設定へ戻ること
-- 同じネットワークのコンテナ同士が、コンテナ名で通信できること
 - コンテナが多いときの `inspect` の所要時間
 
 ### wslc の仕様

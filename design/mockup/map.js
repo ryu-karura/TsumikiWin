@@ -1,7 +1,7 @@
 // 接続図のモック。データはすべてダミー（API・Rust には接続しない）
 // - 項目は container list / inspect、image・volume・network list から得る想定
-// - 通信（links）は wslc に情報が無い。環境変数の「コンテナ名:ポート」から推定し（by に変数名）、足りないものは利用者が登録する（by は空）
-// - 待ち受けポート（listen）はイメージの EXPOSE と公開ポートから得る想定
+// - 今の接続（links）は、コンテナの中の接続の一覧と IP アドレスから得る想定
+// - 設定にあるポート（listen）はイメージの EXPOSE と公開ポートから得る想定
 (() => {
   const images = [
     { id: 'nginx:latest', size: '192 MB' }, { id: 'myorg/api:2.1', size: '412 MB' }, { id: 'postgres:17', size: '438 MB' },
@@ -16,9 +16,9 @@
   const mount = (src, dst, ro = false) => ({ src, dst, ro });
   // nets の先頭の枠にカードを置き、2 つ目以降の枠には「参加中」の行だけを出す
   let containers = [
-    { id: 'web', image: 'nginx:latest', run: true, auto: true, nets: ['frontend'], listen: ['80'], ports: [{ host: '8080', to: '80' }], mounts: [mount('C:\\work\\site', '/usr/share/nginx/html', true)], links: [{ to: 'api', port: '3000', by: '' }], cpu: '0.5', mem: '256m', restart: 'always', env: [], cmd: '' },
-    { id: 'api', image: 'myorg/api:2.1', run: true, auto: true, nets: ['backend', 'frontend'], listen: ['3000'], ports: [{ host: '3000', to: '3000' }], mounts: [mount('uploads', '/app/uploads')], links: [{ to: 'db', port: '5432', by: 'DATABASE_URL' }], cpu: '1', mem: '512m', restart: 'always', env: env('DATABASE_URL', 'LOG_LEVEL', 'PORT'), cmd: '' },
-    { id: 'worker', image: 'myorg/api:2.1', run: true, auto: false, nets: ['backend'], listen: [], ports: [], mounts: [mount('uploads', '/app/uploads', true)], links: [{ to: 'db', port: '5432', by: 'DATABASE_URL' }], cpu: '', mem: '512m', restart: 'on-failure', env: env('DATABASE_URL', 'QUEUE'), cmd: 'node worker.js' },
+    { id: 'web', image: 'nginx:latest', run: true, auto: true, nets: ['frontend'], listen: ['80'], ports: [{ host: '8080', to: '80' }], mounts: [mount('C:\\work\\site', '/usr/share/nginx/html', true)], links: [{ to: 'api', port: '3000' }], cpu: '0.5', mem: '256m', restart: 'always', env: [], cmd: '' },
+    { id: 'api', image: 'myorg/api:2.1', run: true, auto: true, nets: ['backend', 'frontend'], listen: ['3000'], ports: [{ host: '3000', to: '3000' }], mounts: [mount('uploads', '/app/uploads')], links: [{ to: 'db', port: '5432' }], cpu: '1', mem: '512m', restart: 'always', env: env('DATABASE_URL', 'LOG_LEVEL', 'PORT'), cmd: '' },
+    { id: 'worker', image: 'myorg/api:2.1', run: true, auto: false, nets: ['backend'], listen: [], ports: [], mounts: [mount('uploads', '/app/uploads', true)], links: [{ to: 'db', port: '5432' }], cpu: '', mem: '512m', restart: 'on-failure', env: env('DATABASE_URL', 'QUEUE'), cmd: 'node worker.js' },
     { id: 'db', image: 'postgres:17', run: true, auto: true, nets: ['backend'], listen: ['5432'], ports: [], mounts: [mount('pgdata', '/var/lib/postgresql/data')], links: [], cpu: '2', mem: '1g', restart: 'always', env: env('POSTGRES_DB', 'POSTGRES_PASSWORD'), cmd: '' },
     { id: 'batch', image: 'python:3.13', run: false, exit: 1, auto: false, nets: ['bridge'], listen: [], ports: [], mounts: [mount('C:\\data\\in', '/data', true)], links: [], cpu: '', mem: '', restart: 'no', env: env('MODE'), cmd: 'python /data/run.py' },
   ];
@@ -35,14 +35,13 @@
   const tag = (c) => c.run ? '<span class="tag ok">Running</span>' : `<span class="tag warn">Exited (${c.exit})</span>`;
   const icon = (s) => s.kind === 'volume' ? '▤' : '▭';
 
-  // 通信が届くか。届くなら net に経路のネットワーク、届かないなら ng に理由
+  // 接続の両側が同じネットワークにいるか。いれば net に経路のネットワーク
   function reach(c, l) {
     const t = byId(l.to);
     if (!t) return { ng: '相手のコンテナが無い' };
     const net = c.nets.find((n) => t.nets.includes(n));
     if (!net) return { ng: '同じネットワークにいない' };
     if (!t.run) return { net, ng: '相手が停止中' };
-    if (t.listen.length && !t.listen.includes(l.port)) return { net, ng: `相手が ${l.port} で待ち受けていない` };
     return { net };
   }
   const incoming = (id) => containers.flatMap((c) => c.links.filter((l) => l.to === id).map((l) => ({ c, l })));
@@ -52,10 +51,9 @@
     const ports = c.ports.filter((p) => p.host).map((p) => `<span class="mport">localhost:<b>${esc(p.host)}</b> → ${esc(p.to)}</span>`).join('') || '<span class="mnoport">PC への公開なし</span>';
     const chips = [c.cpu && `CPU ${c.cpu}`, c.mem && `メモリ ${c.mem}`, `再起動 ${c.restart}`, c.env.length && `環境変数 ${c.env.length}`, c.auto && '⏻ 自動起動'].filter(Boolean);
     const mounts = c.mounts.map((m) => `<span class="mmount" data-store="${esc(m.src)}"><span>${esc(m.dst || '（パス未入力）')}</span>${m.ro ? '<em>読取専用</em>' : ''}</span>`).join('');
-    const bad = c.links.map((l) => [l, reach(c, l)]).filter(([, r]) => r.ng).map(([l, r]) => `<span class="mbad">⚠ ${esc(l.to)}:${esc(l.port)} に届かない（${esc(r.ng)}）</span>`).join('');
     const rel = `◈ ${esc(c.image)}　▤ ${esc(c.mounts.map((m) => m.src).join('、') || 'なし')}${c.links.length ? `　→ ${esc(c.links.map((l) => `${l.to}:${l.port}`).join('、'))}` : ''}`;
     const editing = state.before && state.before.id === c.id;
-    return node('ct', c.id, 'mcard' + (c.run ? '' : ' off'), `<span class="mmain"><span class="mname"><b>${c.id}</b>${tag(c)}${ports}${editing ? '<span class="tag run">編集中</span>' : ''}</span><span class="mchips">${chips.map((x) => `<i>${esc(x)}</i>`).join('')}</span>${bad}<span class="mrel">${rel}</span></span><span class="mmounts">${mounts}</span>`);
+    return node('ct', c.id, 'mcard' + (c.run ? '' : ' off'), `<span class="mmain"><span class="mname"><b>${c.id}</b>${tag(c)}${ports}${editing ? '<span class="tag run">編集中</span>' : ''}</span><span class="mchips">${chips.map((x) => `<i>${esc(x)}</i>`).join('')}</span><span class="mrel">${rel}</span></span><span class="mmounts">${mounts}</span>`);
   }
   function draw(keepDetail) {
     const vis = (type) => (x) => usersOf(type, x.id).length || state.unused || state.before;
@@ -102,7 +100,7 @@
         if (to) curve(a.r, at(m).m, at(to).l, at(to).m, 'store', c.mounts[i].ro, on(k));
       });
     });
-    // 通信：枠の左の余白に、相手の待ち受けポートへ向かう矢印を描く。線は相手とポートごとに 1 列にまとめる
+    // 今の接続：枠の左の余白に、相手のポートへ向かう矢印を描く。線は相手とポートごとに 1 列にまとめる
     map.querySelectorAll('.mnet[data-net]').forEach((frame) => {
       const net = frame.dataset.net, groups = new Map();
       shown().forEach((c) => c.links.forEach((l) => {
@@ -159,18 +157,18 @@
     const head = (ic, kind, extra, btns) => `<div class="panelhead"><span>${ic} ${esc(id)}　<span class="muted sm">${kind}</span> ${extra}</span><span>${btns.map((b) => `<span class="btn${b === '削除' ? ' danger' : ''}">${b}</span>`).join(' ')} ${type === 'ct' ? '<button type="button" class="btn primary" data-do="edit">✎ 設定を変更</button> ' : ''}<button type="button" class="btn ghost" data-do="close">✕ 選択を解除</button></span></div>`;
     if (type === 'ct') {
       const c = byId(id), peers = containers.filter((o) => o !== c && o.run && c.nets.some((n) => o.nets.includes(n))).map((o) => o.id);
-      const why = (l) => l.by ? `環境変数 ${esc(l.by)} から推定` : '手動で登録';
-      const out = c.links.map((l) => { const r = reach(c, l); return `→ <b>${esc(l.to)}:${esc(l.port)}</b> <span class="muted">${r.ng ? `<span class="mbad">⚠ ${esc(r.ng)}</span>` : esc(r.net) + ' 経由'}・${why(l)}</span>`; }).join('<br>');
-      const inn = incoming(id).map(({ c: s, l }) => `← <b>${s.id}</b> が ${esc(l.port)} へ <span class="muted">${why(l)}</span>`).join('<br>');
+      const out = c.links.map((l) => { const r = reach(c, l); return r.ng ? '' : `→ <b>${esc(l.to)}:${esc(l.port)}</b> <span class="muted">${esc(r.net)} 経由</span>`; }).filter(Boolean);
+      const inn = incoming(id).map(({ c: s, l }) => `← <b>${s.id}</b> が ${esc(l.port)} へ`);
+      const inner = c.listen.filter((p) => !c.ports.some((x) => x.to === p));
       el.innerHTML = head('▣', 'コンテナ', tag(c), [c.run ? '■ 停止' : '▶ 起動', 'ログ']) + '<div class="mcols">' +
-        `<div><h3>通信</h3>${kv([['待ち受け', c.listen.map((p) => `<code>${esc(p)}</code>`).join(' ') || '不明・なし'], ['接続先', out || 'なし'], ['接続元', inn || 'なし'], ['この PC から', c.ports.map((p) => `localhost:${esc(p.host)} → ${esc(p.to)}`).join('<br>') || '接続できない（公開なし）'], ['ネットワーク', c.nets.map(esc).join('、') || 'なし'], ['通信できる相手', c.run ? peers.join('、') || 'なし' : 'なし（停止中）']])}</div>` +
+        `<div><h3>ポートと接続</h3>${kv([['PC に公開', c.ports.map((p) => `localhost:${esc(p.host)} → ${esc(p.to)}`).join('<br>') || 'なし'], ['ネットワーク内', inner.map((p) => `<code>${esc(p)}</code>`).join(' ') || 'なし'], ['今の接続', [...out, ...inn].join('<br>') || 'なし'], ['ネットワーク', c.nets.map(esc).join('、') || 'なし'], ['通信できる相手', c.run ? peers.join('、') || 'なし' : 'なし（停止中）']])}</div>` +
         `<div><h3>イメージと保存先</h3>${kv([['元のイメージ', esc(c.image)], ...c.mounts.map((m) => [esc(m.dst), `← ${esc(m.src)}${m.ro ? '（読取専用）' : ''}`])])}</div>` +
         `<div><h3>設定</h3>${kv([['CPU / メモリ', `${esc(c.cpu) || '上限なし'} / ${esc(c.mem) || '上限なし'}`], ['再起動', c.restart], ['自動起動', c.auto ? '自動' : '手動'], ['環境変数', c.env.map((e) => `<code>${esc(e.k)}</code>`).join(' ') || 'なし'], ['起動コマンド', c.cmd ? `<code>${esc(c.cmd)}</code>` : 'イメージの既定']])}</div></div>`;
     } else if (type === 'image') {
       el.innerHTML = head('◈', 'イメージ', '', ['＋ このイメージで実行', '削除']) + kv([['使用中のコンテナ', used.map((c) => c.id).join('、') || 'なし（削除しても影響するコンテナはない）'], ['サイズ', images.find((i) => i.id === id).size]]);
     } else if (type === 'net') {
       const links = used.flatMap((c) => c.links.filter((l) => reach(c, l).net === id && !reach(c, l).ng).map((l) => `${c.id} → <b>${esc(l.to)}:${esc(l.port)}</b>`));
-      el.innerHTML = head('⌘', 'ネットワーク', '', ['削除']) + kv([['参加中', used.map((c) => c.id).join('、') || 'なし'], ['通信', links.join('<br>') || 'なし'], ['参加の変更', 'コンテナを選び「設定を変更」から付け外しする']]);
+      el.innerHTML = head('⌘', 'ネットワーク', '', ['削除']) + kv([['参加中', used.map((c) => c.id).join('、') || 'なし'], ['今の接続', links.join('<br>') || 'なし'], ['参加の変更', 'コンテナを選び「設定を変更」から付け外しする']]);
     } else {
       const s = stores.find((x) => x.id === id);
       el.innerHTML = head(icon(s), s.kind === 'volume' ? 'ボリューム' : 'この PC のフォルダ', '', s.kind === 'volume' ? ['エクスポート', '削除'] : []) + kv([['使用中のコンテナ', used.map((c) => { const m = c.mounts.find((x) => x.src === id); return `${c.id} の <code>${esc(m.dst)}</code>${m.ro ? '（読取専用）' : '（読み書き）'}`; }).join('<br>') || 'なし'], ...(used.length > 1 ? [['注意', `${used.map((c) => c.id).join('、')} が同じ中身を共有している`]] : [])]);
@@ -188,7 +186,6 @@
       <div class="fgrid">
         <fieldset><legend>参加するネットワーク ${now}</legend><div class="fchecks">${networks.map((n) => `<label class="check"><input type="checkbox" data-net="${esc(n.id)}"${c.nets.includes(n.id) ? ' checked' : ''}> ${esc(n.id)}</label>`).join('')}</div>
           <legend class="sub">自動起動 ${now}</legend><label class="check"><input type="checkbox" data-f="auto"${c.auto ? ' checked' : ''}> 自動で起動する</label></fieldset>
-        <fieldset><legend>接続先のコンテナとポート <em class="fnow">図の表示だけ</em></legend>${rows('links', c.links, (l, i) => l.by ? `<span class="fauto"><b>${esc(l.to)}:${esc(l.port)}</b><small>${esc(l.by)} から推定</small></span>` : `<select data-f="links.${i}.to" aria-label="接続先">${opts(containers.filter((o) => o !== c).map((o) => o.id), l.to)}</select>${inp(`links.${i}.port`, l.port, 'ポート')}`, '接続先を登録')}</fieldset>
         <fieldset><legend>この PC に公開するポート ${re}</legend>${rows('ports', c.ports, (p, i) => `${inp(`ports.${i}.host`, p.host, 'PC 側')}<span>→</span>${inp(`ports.${i}.to`, p.to, 'コンテナ側')}`, 'ポートを追加')}</fieldset>
         <fieldset class="wide"><legend>保存先 ${re}</legend>${rows('mounts', c.mounts, (m, i) => `<select data-f="mounts.${i}.src" aria-label="保存先">${opts(stores.map((s) => s.id), m.src)}</select><span>→</span>${inp(`mounts.${i}.dst`, m.dst, 'コンテナ内のパス')}<label class="check"><input type="checkbox" data-f="mounts.${i}.ro"${m.ro ? ' checked' : ''}> 読取専用</label>`, '保存先を追加')}</fieldset>
         <fieldset><legend>環境変数 ${re}</legend>${rows('env', c.env, (e, i) => `${inp(`env.${i}.k`, e.k, '名前')}${inp(`env.${i}.v`, e.v, '値は変更しない', '値')}`, '環境変数を追加')}</fieldset>
@@ -203,7 +200,6 @@
     const j = (l, f) => l.map(f).join('、');
     add('ネットワーク', j([...a.nets].sort(), String), j([...b.nets].sort(), String), true);
     add('自動起動', a.auto ? '自動' : '手動', b.auto ? '自動' : '手動', true);
-    add('接続先の表示', j(a.links, (l) => `${l.to}:${l.port}`), j(b.links, (l) => `${l.to}:${l.port}`), true);
     add('イメージ', a.image, b.image);
     add('公開ポート', j(a.ports, (p) => `${p.host}→${p.to}`), j(b.ports, (p) => `${p.host}→${p.to}`));
     const m = (x) => `${x.src}→${x.dst}${x.ro ? '（読取専用）' : ''}`;
@@ -222,7 +218,6 @@
       if (p.host && c.ports.findIndex((x) => x.host === p.host) !== i) out.push(`PC のポート ${p.host} が重複している`);
     });
     if (c.mounts.some((m) => !m.dst.startsWith('/'))) out.push('保存先のコンテナ内のパスは / から始める');
-    if (c.links.some((l) => !port(l.port))) out.push('接続先のポートは 1〜65535 の数字で入力する');
     if (c.env.some((e) => !e.k.trim())) out.push('環境変数の名前が空');
     return [...new Set(out)];
   }
@@ -239,7 +234,7 @@
       b.nets.filter((n) => !a.nets.includes(n)).forEach((n) => steps.push(`ネットワーク ${n} に接続する`));
       a.nets.filter((n) => !b.nets.includes(n)).forEach((n) => steps.push(`ネットワーク ${n} から切断する`));
     }
-    if (ch.some((x) => x.name === '自動起動' || x.name === '接続先の表示')) steps.push('TsumikiWin の設定を保存する');
+    if (ch.some((x) => x.name === '自動起動')) steps.push('TsumikiWin の設定を保存する');
     dialog(`${b.id} の変更を確認`, `<table class="t"><thead><tr><th>項目</th><th>変更前</th><th>変更後</th></tr></thead><tbody>${ch.map((x) => `<tr><td>${x.name}</td><td class="muted">${esc(x.from)}</td><td><b>${esc(x.to)}</b></td></tr>`).join('')}</tbody></table>
       <h3>行うこと</h3><ol>${steps.map((s) => `<li>${esc(s)}</li>`).join('')}</ol>
       ${re ? '<div class="fwarn"><b>コンテナを作り直します。</b>作業中は停止します。コンテナの中だけにあるデータは失われます。ボリュームと PC のフォルダの中身は残ります。</div>' : ''}`, re ? '作り直して反映' : '反映', () => {
@@ -300,10 +295,10 @@
     else if (act === 'edit') { state.before = clone(c); draw(); reveal(document.querySelector('.mcard.sel')); }
     else if (act === 'cancel') { containers = containers.map((x) => x.id === state.before.id ? state.before : x); state.before = null; draw(); }
     else if (act === 'review') review();
-    else if (add) { c[add].push({ links: { to: containers.find((o) => o !== c).id, port: '', by: '' }, ports: { host: '', to: c.listen[0] || '' }, mounts: mount(stores[0].id, ''), env: { k: '', v: '' } }[add]); draw(); }
+    else if (add) { c[add].push({ ports: { host: '', to: c.listen[0] || '' }, mounts: mount(stores[0].id, ''), env: { k: '', v: '' } }[add]); draw(); }
     else if (del) {
-      const [name, i] = del.split('.'), gone = c[name].splice(+i, 1)[0];
-      if (name === 'env') c.links = c.links.filter((l) => !l.by || l.by !== gone.k); // 推定の元が無くなる
+      const [name, i] = del.split('.');
+      c[name].splice(+i, 1);
       draw();
     }
   });

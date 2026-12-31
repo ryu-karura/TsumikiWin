@@ -912,7 +912,7 @@ async fn actions(a: &axum::Router, sid: &str) -> Vec<String> {
 #[tokio::test]
 async fn map_shows_relations_without_env_values() {
     let a = app();
-    let (sid, csrf) = login(&a, "rt", false).await;
+    let (sid, _) = login(&a, "rt", false).await;
     let m = call(&a, "GET", "/api/map", Some(&sid), None, None).await;
     assert_eq!(m.status, StatusCode::OK, "{:?}", m.body);
     let (web, db) = (&m.body["containers"][0], &m.body["containers"][1]);
@@ -921,7 +921,9 @@ async fn map_shows_relations_without_env_values() {
     assert_eq!(web["ports"], json!([{ "host": "8080", "to": "80" }]));
     let secret = json!({ "src": "tsw-secret-db_password", "dst": "/run/secrets/db_password", "ro": true });
     assert_eq!(web["mounts"], json!([{ "src": "C:\\work\\site", "dst": "/usr/share/nginx/html", "ro": true }, secret]));
-    assert_eq!(web["links"], json!([{ "to": "db", "port": 5432, "by": "DATABASE_URL" }]));
+    // 環境変数に相手の名前とポートがあっても、つながっていなければ出さない
+    assert_eq!((&web["links"], &db["links"]), (&json!([]), &json!([])));
+    assert_eq!((&web["unread"], &db["unread"]), (&json!(false), &json!(false)));
     assert_eq!(db["listen"], json!(["5432"]));
     assert_eq!(db["mem"], "512m");
     assert_eq!((&db["restart"], &db["restarts"]["count"]), (&json!("on-failure:3"), &json!(3)));
@@ -931,16 +933,6 @@ async fn map_shows_relations_without_env_values() {
     // コンテナごとの inspect はコンソールに記録しない
     let c = call(&a, "GET", "/api/console", Some(&sid), None, None).await;
     assert!(!c.body.to_string().contains("inspect"));
-
-    let put = |to: &str, port: u32| json!({ "container": "web", "links": [{ "to": to, "port": port }] });
-    assert_eq!(call(&a, "PUT", "/api/map/links", Some(&sid), None, Some(put("db", 1))).await.status, StatusCode::FORBIDDEN);
-    assert_eq!(call(&a, "PUT", "/api/map/links", Some(&sid), Some(&csrf), Some(put("db", 0))).await.status, StatusCode::BAD_REQUEST);
-    assert_eq!(call(&a, "PUT", "/api/map/links", Some(&sid), Some(&csrf), Some(put("db", 9000))).await.status, StatusCode::OK);
-    let m = call(&a, "GET", "/api/map", Some(&sid), None, None).await;
-    assert_eq!(m.body["containers"][0]["links"][1], json!({ "to": "db", "port": 9000, "by": "" }));
-    let (other, _) = login(&a, "bob", false).await;
-    let m = call(&a, "GET", "/api/map", Some(&other), None, None).await;
-    assert_eq!(m.body["containers"][0]["links"].as_array().unwrap().len(), 1);
 }
 
 #[tokio::test]

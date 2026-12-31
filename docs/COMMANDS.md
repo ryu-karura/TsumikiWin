@@ -22,8 +22,7 @@
 ### 接続図（`map`）
 | 表示・操作 | API | 使うコマンド |
 |---|---|---|
-| 図の表示 | `GET /map` | `container_list`、`image_list`、`network_list`、`volume_list`、コンテナごとの `container_inspect`、イメージごとの `image_inspect` |
-| 通信の登録 | `PUT /map/links` | なし（データベース） |
+| 図の表示 | `GET /map` | `container_list`、`image_list`、`network_list`、`volume_list`、コンテナごとの `container_inspect`、イメージごとの `image_inspect`、起動中のコンテナごとの `container_sockets` |
 | ネットワークの接続・切断 | `POST /containers/{id}/configure` | `container_inspect`、`network_connect` |
 | 設定の変更（作り直し） | `POST /containers/{id}/configure` | `container_inspect`、`image_inspect`、`container_action`（stop → remove → start）、`container_run`（create）、`network_connect` |
 
@@ -134,6 +133,7 @@
 | `container_logs` | `wslc container logs --follow --timestamps --tail 1000 ID` | `docker container logs --follow --timestamps --tail 1000 ID` | `podman container logs --follow --timestamps --tail 1000 ID` | 同じ |
 | `container_exec` | `wslc container exec --interactive --tty ID /bin/sh` | `docker container exec --interactive --tty ID /bin/sh` | `podman container exec --interactive --tty ID /bin/sh` | 同じ |
 | `container_exec_line` | `wslc container exec ID /bin/sh -c LINE` | `docker container exec ID /bin/sh -c LINE` | `podman container exec ID /bin/sh -c LINE` | 同じ |
+| `container_sockets` | `wslc container exec ID cat /proc/net/tcp /proc/net/tcp6` | `docker container exec ID cat /proc/net/tcp /proc/net/tcp6` | `podman container exec ID cat /proc/net/tcp /proc/net/tcp6` | 同じ。IPv6 が無効なら `tcp6` が無く終了コードは 1 になるが、読めた分を使う |
 | `container_export` | `wslc container export --output /FILE ID` | `docker container export --output /FILE ID` | `podman container export --output /FILE ID` | 同じ |
 | `container_cp` | `wslc container cp -- SRC DST` | `docker container cp -- SRC DST` | `podman container cp -- SRC DST` | 同じ |
 | `container_run` | `wslc container run --detach --name NAME --publish 8080:80 --volume VOL:/data --env K=V --restart always --rm --gpus all --cpus 1.5 --memory 512m IMAGE CMD` | `docker container run --detach --name NAME --publish 8080:80 --volume VOL:/data --env K=V --restart always --rm --gpus all --cpus 1.5 --memory 512m IMAGE CMD` | `podman container run --network bridge --detach --name NAME --publish 8080:80 --volume VOL:/data --env K=V --restart always --rm --device nvidia.com/gpu=all --cpus 1.5 --memory 512m IMAGE CMD` | podman はネットワークを指定し、GPU の指定が違う |

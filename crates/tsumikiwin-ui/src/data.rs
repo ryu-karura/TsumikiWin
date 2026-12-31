@@ -8,8 +8,12 @@ use serde_json::{json, Value};
 use tsumikiwin_shared::stats::fmt_bytes;
 
 /// 記録の種類（API の値、表示名）。
-const KINDS: [(&str, &str); 4] =
-    [("jobs", "ジョブの履歴"), ("runs", "実行設定の履歴"), ("exports", "エクスポートの記録"), ("links", "接続図の通信")];
+const KINDS: [(&str, &str); 4] = [
+    ("jobs", "ジョブの履歴"),
+    ("runs", "実行設定の履歴"),
+    ("exports", "エクスポートの記録"),
+    ("links", "接続図に登録した通信（0.15.0 まで）"),
+];
 
 fn count(g: &Value, kind: &str) -> i64 {
     g[kind].as_i64().unwrap_or(0)
@@ -27,7 +31,7 @@ fn title(g: &Value) -> String {
 #[component]
 fn RemoveDialog(group: Value, on_close: impl Fn(Option<Notice>) + 'static + Copy + Send + Sync) -> impl IntoView {
     let registered = group["registered"] == true;
-    // 通信は、利用者が図に登録した設定なので、最初は選ばない
+    // 登録した通信は今は使わないが、利用者が入力したものなので、最初は選ばない
     let picks = KINDS.map(|(k, l)| {
         let n = count(&group, k);
         (k, l, n, RwSignal::new(n > 0 && k != "links"))

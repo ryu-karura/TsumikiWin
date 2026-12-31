@@ -2,7 +2,6 @@
 //!
 //! 接続ごとの関数の `scope` は `Session::scope` の値。この PC なら SID、SSH 接続先なら `<SID>|<接続の ID>|<コマンド>`。
 
-use crate::map::Link;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
@@ -607,38 +606,19 @@ impl Store {
 
     // ---------- 接続ごとの記録 ----------
 
-    /// 接続図に利用者が登録した通信（コンテナ名 → 接続先）。管理者モードは別のコンテナのため、`elevated` で分ける。
-    pub fn links(&self, scope: &str, elevated: bool) -> HashMap<String, Vec<Link>> {
+    /// 0.15.0 までに接続図へ登録した通信のポート。今は使わず、利用者が削除するまで残すだけ。
+    #[cfg(test)]
+    pub(crate) fn link_ports(&self, scope: &str, elevated: bool) -> Vec<u16> {
         self.read(scope, |c, engine| {
-            let mut out: HashMap<String, Vec<Link>> = HashMap::new();
-            let sql = "SELECT source, target, port FROM container_link WHERE engine = ?1 AND elevated = ?2 ORDER BY source, target, port";
-            let mut st = c.prepare(sql)?;
-            let rows = st.query_map(params![engine, elevated], |r| {
-                Ok((r.get::<_, String>(0)?, Link { to: r.get(1)?, port: r.get(2)?, by: String::new() }))
-            })?;
-            for row in rows {
-                let (source, link) = row?;
-                out.entry(source).or_default().push(link);
-            }
-            Ok(out)
+            let mut st = c.prepare("SELECT port FROM container_link WHERE engine = ?1 AND elevated = ?2 ORDER BY source, target, port")?;
+            let rows = st.query_map(params![engine, elevated], |r| r.get(0))?;
+            rows.collect()
         })
     }
-    /// 1 つのコンテナの登録を置き換える。
-    pub fn set_links(&self, scope: &str, elevated: bool, source: &str, links: &[Link]) -> Result<()> {
-        self.with(scope, |c, engine| {
-            let tx = c.transaction()?;
-            tx.execute(
-                "DELETE FROM container_link WHERE engine = ?1 AND elevated = ?2 AND source = ?3",
-                params![engine, elevated, source],
-            )?;
-            for l in links {
-                tx.execute(
-                    "INSERT OR IGNORE INTO container_link (engine, elevated, source, target, port) VALUES (?1,?2,?3,?4,?5)",
-                    params![engine, elevated, source, l.to, l.port],
-                )?;
-            }
-            tx.commit()
-        })
+    #[cfg(test)]
+    fn add_link(&self, scope: &str, elevated: bool) {
+        let sql = "INSERT INTO container_link (engine, elevated, source, target, port) VALUES (?1,?2,'web','db',5432)";
+        self.with(scope, |c, engine| c.execute(sql, params![engine, elevated])).unwrap();
     }
 
     /// 実行設定の履歴に足す。同じ内容は 1 件にまとめて日時だけ更新し、古いものは消す。
@@ -949,17 +929,16 @@ mod tests {
     #[test]
     fn data_is_counted_and_removed_per_connection() {
         let s = Store::memory().unwrap();
-        let link = Link { to: "db".into(), port: 5432, by: String::new() };
         let id = s.add_connection("S-1", "me@srv", "{}").unwrap();
         let (docker, podman) = (format!("S-1|{id}|docker"), format!("S-1|{id}|podman"));
         s.add_run("S-1", "{}", 5000).unwrap();
         s.add_run(&docker, "{}", 6000).unwrap();
         s.add_run(&podman, "{}", 7000).unwrap();
         s.add_export(&podman, "volume", &ExportRecord { path: "/a".into(), target: "b".into(), created_at: 9000 }).unwrap();
-        s.set_links(&podman, false, "web", std::slice::from_ref(&link)).unwrap();
-        s.set_links(&podman, true, "web", std::slice::from_ref(&link)).unwrap();
+        s.add_link(&podman, false);
+        s.add_link(&podman, true);
         // コマンドごとに分かれ、量は接続ごとに数える
-        assert_eq!((s.runs(&docker).len(), s.runs(&podman).len(), s.links(&docker, false).len()), (1, 1, 0));
+        assert_eq!((s.runs(&docker).len(), s.runs(&podman).len(), s.link_ports(&docker, false).len()), (1, 1, 0));
         let list = s.connections("S-1").unwrap();
         let u = s.usage("S-1", &list[1]).unwrap();
         assert_eq!((u.jobs, u.runs, u.exports, u.links, u.last_used), (0, 2, 1, 2, 9));

@@ -491,8 +491,11 @@ await step("接続図は積み木で出て、選ぶ・変えることができ�
   await page.click("a.navitem:has-text('接続図')");
   await page.waitForSelector(".btag[data-key='ct|web']");
   assert.equal(await page.locator(".btag:not(.guest)").count(), 2);
-  assert.match(await page.locator(".btag[data-key='ct|web']").first().innerText(), /localhost:8080 → 80[\s\S]*db:5432 に届かない（相手が停止中）/);
-  await page.waitForFunction(() => document.querySelectorAll("#map-stage .bfloor .link").length === 1);
+  assert.match(await page.locator(".btag[data-key='ct|web']").first().innerText(), /localhost:8080 → 80/);
+  assert.match(await page.locator(".btag[data-key='ct|db']").first().innerText(), /ネットワーク内 5432/);
+  // 環境変数に相手の名前があっても、つながっていなければ線は出ない
+  await page.waitForFunction(() => document.querySelectorAll("#map-stage .bfloor .keep").length > 0);
+  assert.equal(await page.locator("#map-stage .bfloor .link").count(), 0);
   await page.locator(".btag[data-key='ct|web']").first().click();
   assert.match(await page.locator("#map-detail").innerText(), /設定を変更/);
   // 編集中は、板のクリックでネットワークを付け外しできる。図にもすぐ反映する
@@ -516,17 +519,17 @@ await step("接続図は積み木で出て、選ぶ・変えることができ�
   await page.click("a.navitem:has-text('ホーム')");
 });
 
-await step("接続図の線の図につながりと通信先のポートが出る", async () => {
+await step("接続図の線の図に、つながりと公開ポートが出る", async () => {
   await page.click("a.navitem:has-text('接続図')");
   await page.waitForSelector(".mcard[data-key='ct|web']");
   assert.equal(await page.locator(".mcard").count(), 2);
   assert.match(await page.locator(".mcard[data-key='ct|web']").innerText(), /localhost:8080 → 80/);
-  // db は停止中なので web からは届かない。web は実行中なので db の設定から推定した線が出る
-  assert.match(await page.locator(".mcard[data-key='ct|web']").innerText(), /db:5432 に届かない（相手が停止中）/);
-  await page.waitForFunction(() => document.querySelectorAll("#map-wires .link").length === 1);
-  assert.equal(await page.locator("#map-wires .store").count(), 4);
+  assert.match(await page.locator(".mcard[data-key='ct|db']").innerText(), /ネットワーク内 5432\s*PC への公開なし/);
+  await page.waitForFunction(() => document.querySelectorAll("#map-wires .store").length === 4);
+  assert.equal(await page.locator("#map-wires .link").count(), 0);
+  assert.ok(!(await page.locator("#map-canvas").innerText()).includes("確認できない"));
   await page.click(".mcard[data-key='ct|db']");
-  assert.match(await page.locator("#map-detail").innerText(), /web:80.*HOOK から推定/s);
+  assert.match(await page.locator("#map-live").innerText(), /なし（停止中）/);
   assert.match(await page.locator("#map-restarts").innerText(), /on-failure:3\s*3 回再起動した後、中止/);
   assert.match(await page.locator(".mcard[data-key='ct|db']").innerText(), /⚠ 再起動を中止/);
   assert.ok(!(await page.content()).includes("himitsu"), "環境変数の値は画面に出さない");
@@ -571,16 +574,27 @@ await step("接続図で設定を変え、確認してから反映できる", as
   assert.match(create, /DATABASE_URL=\*\*\*/);
 });
 
-await step("接続図で接続先を登録できる", async () => {
-  await page.click("#map-edit");
-  await page.click("#map-links button:has-text('接続先を登録')");
-  await page.selectOption("#map-links select", "db");
-  await page.fill("#map-links input", "9000");
-  await page.click("#map-review");
-  await page.click("#map-apply");
-  await page.waitForFunction(() => document.querySelector("#map-detail")?.textContent.includes("→ db:9000"));
-  const m = await (await ctx.request.get(`${origin}/api/map`)).json();
-  assert.equal(m.containers[0].links.length, 2);
+await step("今つながっている接続だけが、相手のポートへの矢印になる", async () => {
+  // 実物の図に、db を動かして web からつないだ状態を重ねる
+  const live = await (await ctx.request.get(`${origin}/api/map`)).json();
+  const [web, db] = live.containers;
+  Object.assign(db, { running: true, state: "running", unread: true });
+  web.links = [{ to: "db", port: 5432, net: "backend" }];
+  await page.route("**/api/map", (r) => r.fulfill({ json: live }));
+  const reopen = async () => { await page.click("a.navitem:has-text('ホーム')"); await page.click("a.navitem:has-text('接続図')"); };
+  await reopen();
+  await page.waitForFunction(() => document.querySelectorAll("#map-wires .link").length === 1);
+  assert.deepEqual(await page.locator("#map-wires .sock.used text").allTextContents(), ["5432"]);
+  assert.match(await page.locator(".mcard[data-key='ct|db']").innerText(), /接続を確認できない/);
+  await page.click(".mcard[data-key='ct|web']");
+  assert.match(await page.locator("#map-live").innerText(), /→ db:5432 backend 経由/);
+  if (process.env.SHOT_DIR) await page.locator("main").screenshot({ path: `${process.env.SHOT_DIR}/map-live.png` });
+  await page.click("#map-blocks");
+  await page.waitForFunction(() => document.querySelectorAll("#map-stage .bfloor .link").length === 1);
+  assert.deepEqual(await page.locator("#map-stage .bport").allTextContents(), ["5432"]);
+  await page.unroute("**/api/map");
+  await reopen();
+  await page.waitForFunction(() => document.querySelectorAll("#map-stage .bfloor .link").length === 0);
 });
 
 await step("狭い画面でも接続図が横にはみ出さない", async () => {

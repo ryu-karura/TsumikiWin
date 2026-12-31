@@ -32,7 +32,7 @@
 | `image list` | `Containers, CreatedAt, CreatedSince, Digest, ID, Repository, SharedSize, Size, Tag, UniqueSize`。`ID` は `sha256:...`、`Digest` は `<none>` のことがある。`Size` は `8.46MB` のような表示用の文字列 |
 | `volume list` | `Driver` は `guest`、多くの項目は `N/A`。`Labels` は `k=v,k2=v2` |
 | `network list` | IPv4 / IPv6 の項目はあるが、サブネットは無い |
-| `container inspect` | 配列。`Config, HostConfig, Id, Image, Mounts, Name("/名前"), NetworkSettings.Networks.<net>.IPAddress, State{Running,Status,ExitCode,StartedAt,FinishedAt,Health}`。`--format json` は 1 行、指定なしは字下げつき |
+| `container inspect` | 配列。`Config, HostConfig, Id, Image, Mounts, Name("/名前"), Ports, NetworkSettings.Networks.<net>.IPAddress, State{Running,Status,ExitCode,StartedAt,FinishedAt,Health}`。`--format json` は 1 行、指定なしは字下げつき。公開ポートは最上位の `Ports`（`{"3000/tcp":[{"HostIp":"0.0.0.0","HostPort":"3000"}]}`）にあり、`HostConfig.PortBindings` と `NetworkSettings.Ports` は無い（3.1.0.0）。`Config.ExposedPorts` も無く、`EXPOSE` は `image inspect` の `Config.ExposedPorts` で分かる |
 | `container stats` | 1 コンテナ 1 行。`BlockIO, CPUPerc("0.00%"), ID, MemPerc, MemUsage("2.492MiB / 14.02GiB"), Name, NetIO, PIDs`。`PIDs` だけ数値 |
 
 `container list`・`image list`・`container stats` の実データは `wslc-model` などの回帰テストに入れてある。
@@ -96,3 +96,13 @@
 - `inspect` の `RestartCount` は、`start` と `restart` で 0 に戻る。`HostConfig.RestartPolicy` は `{"MaximumRetryCount", "Name"}`
 - `container update` は無い。ポリシーを変えるには、作り直しが要る
 - `system events --since --until --format json` は、過去のイベントも出す。`die` には `exitCode`、`stop` と `kill` で止めたときは `die` の前に `kill` が付く
+
+## 9. コンテナの間の接続
+
+3.1.0.0 で、同じネットワークの 2 つのコンテナで確かめた。
+
+- `container exec <ID> cat /proc/net/tcp /proc/net/tcp6` で、待ち受け（状態 `0A`）と接続中（`01`）が読める。1 コンテナで約 0.2 秒
+- 接続中は、接続を始めた側にも受けた側にも出る。相手の IP アドレスは、相手の `inspect` の `IPAddress` と同じ。受けた側は `tcp6` に IPv4 射影アドレスで出ることがある
+- 切断すると `01` から消える。始めた側には、しばらく `06`（終了待ち）が残る
+- 利用者が作ったネットワークのコンテナには、`127.0.0.11` の待ち受けが 1 つある（名前解決用とみられる）
+- 同じネットワークのコンテナには、コンテナ名で接続できる

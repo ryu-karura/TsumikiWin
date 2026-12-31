@@ -1,6 +1,6 @@
 //! 積み木の図：机の上に広げた立体の積み木で、接続図を描く。場所と線の通り道は `layout` が決める。
 //!
-//! 板＝ネットワーク、積み木＝コンテナ（色と形＝イメージ）、丸太・フォルダ＝保存先、紫の線＝通信、木の線＝保存。
+//! 板＝ネットワーク、積み木＝コンテナ（色と形＝イメージ）、丸太・フォルダ＝保存先、紫の線＝今の接続、木の線＝保存。
 //! 図形は 1 つの SVG、文字の札（キーボードでも選べるボタン）はその上に重ねる。
 
 use super::*;
@@ -159,7 +159,9 @@ pub(super) fn Blocks(cx: Ctx, shown: Memo<Data>, zoom: RwSignal<Option<f64>>, fi
                     name: c.name.clone(),
                     running: c.running,
                     nets: c.nets.clone(),
-                    links: c.links.iter().map(|l| Link { by: String::new(), ..l.clone() }).collect(),
+                    links: c.links.clone(),
+                    // 公開の有無だけを使う
+                    ports: c.ports.iter().take(1).map(|_| Port::default()).collect(),
                     mounts: c.mounts.iter().map(|m| Mount { dst: String::new(), ..m.clone() }).collect(),
                     ..Default::default()
                 })
@@ -217,7 +219,7 @@ pub(super) fn Blocks(cx: Ctx, shown: Memo<Data>, zoom: RwSignal<Option<f64>>, fi
     view! {
         {move || shelf(cx, shown)}
         <div class="btabs" id="map-tabs" role="tablist" aria-label="ネットワーク">
-            {move || shown.with(|d| tabs.with(|t| t.iter().enumerate().map(|(i, g)| tab(cx, shown, d, g, active, i, choose)).collect_view()))}
+            {move || tabs.with(|t| t.iter().enumerate().map(|(i, g)| tab(cx, shown, g, active, i, choose)).collect_view())}
         </div>
         <div class="bdesk">
             <div class="bzoom">
@@ -259,7 +261,7 @@ fn holds(d: &Data, g: &Group, key: &Key) -> bool {
 }
 
 /// つながるネットワークの組を開くタブ。
-fn tab(cx: Ctx, shown: Memo<Data>, d: &Data, g: &Group, active: Memo<usize>, i: usize, choose: impl Fn(usize) + 'static) -> impl IntoView {
+fn tab(cx: Ctx, shown: Memo<Data>, g: &Group, active: Memo<usize>, i: usize, choose: impl Fn(usize) + 'static) -> impl IntoView {
     let names: Vec<String> = g.nets.iter().map(|n| short(n)).collect();
     let label = match names.len() {
         0 => "ネットワークなし".to_string(),
@@ -268,8 +270,6 @@ fn tab(cx: Ctx, shown: Memo<Data>, d: &Data, g: &Group, active: Memo<usize>, i: 
     };
     let title =
         if g.nets.is_empty() { "どのネットワークにも参加していないコンテナ".to_string() } else { g.nets.join("、") };
-    let inside = |c: &&Ct| g.containers.contains(&c.name);
-    let bad = d.containers.iter().filter(inside).any(|c| c.links.iter().any(|l| !l.port.is_empty() && d.reach(c, l).is_err()));
     let group = g.clone();
     // 選んだイメージや保存先を使うコンテナが、ほかのタブにもあることを示す
     let hit = move || active.get() != i && cx.sel.get().is_some_and(|k| shown.with(|d| holds(d, &group, &k)));
@@ -277,7 +277,6 @@ fn tab(cx: Ctx, shown: Memo<Data>, d: &Data, g: &Group, active: Memo<usize>, i: 
         <button type="button" role="tab" class="btab" class:on=move || active.get() == i class:hit=hit title=title
             aria-selected=move || (active.get() == i).to_string() on:click=move |_| choose(i)>
             <b>{label}</b><small>{format!("{} 個", g.containers.len())}</small>
-            {bad.then(|| view! { <span class="mbad" title="届かない接続先があります">"⚠"</span> })}
         </button>
     }
 }
@@ -419,14 +418,14 @@ fn block_tag(cx: Ctx, shown: Memo<Data>, d: &Data, v: &View, b: &Block, c: &Ct) 
     let lines = if guest {
         view! { <span>"も参加中"</span> }.into_any()
     } else {
-        let url = |p: &Port| tsumikiwin_shared::remote::port_label(&p.host);
-        let bad = c.links.iter().filter(|l| !l.port.is_empty()).filter_map(|l| {
-            d.reach(c, l).err().map(|e| view! { <span class="mbad">{format!("⚠ {}:{} に届かない（{e}）", l.to, l.port)}</span> })
-        });
+        let (public, inner) = port_lines(c);
+        let none = (public.is_empty() && inner.is_none()).then(|| view! { <span>"ポートの設定なし"</span> });
         view! {
             <span>{short(&c.image)}</span>
-            {c.ports.iter().map(|p| view! { <span class="burl">{format!("{} → {}", url(p), p.to)}</span> }).collect_view()}
-            {bad.collect_view()}
+            {none}
+            {public.into_iter().map(|t| view! { <span class="burl">{t}</span> }).collect_view()}
+            {inner.map(|t| view! { <span>{t}</span> })}
+            {c.unread.then(|| view! { <span>{UNREAD}</span> })}
         }
         .into_any()
     };

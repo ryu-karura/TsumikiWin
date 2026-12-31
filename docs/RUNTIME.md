@@ -131,7 +131,7 @@ TsumikiWin のものではなく、WSL が起動する。TsumikiWin は直接止
 |---|---|---|---|
 | `<ルート>\config.toml` | 共通 | 利用者（手で作る） | 設定 |
 | `<ルート>\data\tsumikiwin.db` | 共通 | サーバー | 接続の台帳、画面の設定、テンプレート、サインインしていない間の動作の登録（5.2 節） |
-| `<ルート>\data\connections\<ID>\data.db` | この PC の接続は `wslc`。SSH の接続は `docker`・`podman` | サーバー | ジョブ、履歴、接続図の通信。`wslc` だけ、自動起動とスケジュールも |
+| `<ルート>\data\connections\<ID>\data.db` | この PC の接続は `wslc`。SSH の接続は `docker`・`podman` | サーバー | ジョブ、履歴。`wslc` だけ、自動起動とスケジュールも |
 | `<ルート>\data\tls\` | 共通（サービスだけ） | サーバー | 自己署名証明書 |
 | `<ルート>\data\update\`、`update-check.json` | 共通 | サーバー | 更新 |
 | `<ルート>\logs\app\` | 共通 | サーバー、画面アプリ | アプリログ、監査 |

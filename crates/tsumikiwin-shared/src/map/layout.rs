@@ -106,23 +106,9 @@ pub fn groups(d: &Data) -> Vec<Group> {
     out
 }
 
-/// 接続される側ほど大きい。左から右へ通信が流れるように並べるのに使う。
+/// PC に公開しているコンテナを先に置く。今の接続では並びを変えない（更新のたびに積み木が動かないように）。
 fn levels(d: &Data) -> BTreeMap<&str, usize> {
-    let mut lv: BTreeMap<&str, usize> = d.containers.iter().map(|c| (c.name.as_str(), 0)).collect();
-    // 互いに接続し合うと終わらないため、回数を限る
-    for _ in 0..d.containers.len().min(6) {
-        for c in &d.containers {
-            for l in &c.links {
-                let next = lv[c.name.as_str()] + 1;
-                if l.to != c.name && next <= 6 {
-                    if let Some(v) = lv.get_mut(l.to.as_str()) {
-                        *v = (*v).max(next);
-                    }
-                }
-            }
-        }
-    }
-    lv
+    d.containers.iter().map(|c| (c.name.as_str(), usize::from(c.ports.is_empty()))).collect()
 }
 
 pub fn layout(d: &Data) -> Scene {
@@ -131,7 +117,7 @@ pub fn layout(d: &Data) -> Scene {
     order.sort_by_key(|&i| (lv[d.containers[i].name.as_str()], i));
     let joined = |i: usize, net: &str| d.containers[i].nets.iter().any(|n| n == net);
 
-    // 使っているネットワークを、通信の上流から並べる
+    // 使っているネットワークを、PC に公開しているコンテナが多い順に並べる
     let mut nets: Vec<String> = vec![];
     for &i in &order {
         for n in &d.containers[i].nets {
@@ -405,12 +391,14 @@ fn route(d: &Data, s: &mut Scene) {
             }
         }
     }
-    let mut groups: Vec<(&str, &str)> = vec![];
+    let mut groups: Vec<(&str, u16)> = vec![];
     for c in &d.containers {
         for l in &c.links {
-            let Ok(net) = d.reach(c, l) else { continue };
-            let (Some(from), Some(to)) = (block(&c.name, Some(&net)), block(&l.to, Some(&net))) else { continue };
-            let key = (l.to.as_str(), l.port.as_str());
+            if !d.joined(c, l) {
+                continue;
+            }
+            let (Some(from), Some(to)) = (block(&c.name, Some(&l.net)), block(&l.to, Some(&l.net))) else { continue };
+            let key = (l.to.as_str(), l.port);
             let g = groups.iter().position(|x| *x == key).unwrap_or_else(|| {
                 groups.push(key);
                 groups.len() - 1
@@ -419,7 +407,13 @@ fn route(d: &Data, s: &mut Scene) {
                 continue;
             }
             if let Some(points) = f.path(from, to, g + 1) {
-                paths.push(Path { from: c.name.clone(), to: l.to.clone(), via: Some((net, l.port.clone())), ro: false, points });
+                paths.push(Path {
+                    from: c.name.clone(),
+                    to: l.to.clone(),
+                    via: Some((l.net.clone(), l.port.to_string())),
+                    ro: false,
+                    points,
+                });
             }
         }
     }
@@ -452,10 +446,11 @@ mod tests {
     fn shared_container_sits_on_the_seam() {
         let d: Data = serde_json::from_value(json!({ "containers": [
             { "name": "db", "running": true, "nets": ["back"], "mounts": [{ "src": "data", "dst": "/d", "ro": false }] },
-            { "name": "api", "running": true, "nets": ["back", "front"], "links": [{ "to": "db", "port": 5432, "by": "" }],
+            { "name": "api", "running": true, "nets": ["back", "front"], "links": [{ "to": "db", "port": 5432, "net": "back" }],
               "mounts": [{ "src": "up", "dst": "/u", "ro": false }] },
-            { "name": "web", "running": true, "nets": ["front"], "links": [{ "to": "api", "port": 3000, "by": "" }] },
-            { "name": "worker", "running": true, "nets": ["back"], "links": [{ "to": "db", "port": 5432, "by": "" }],
+            { "name": "web", "running": true, "nets": ["front"], "ports": [{ "host": "80", "to": "80" }],
+              "links": [{ "to": "api", "port": 3000, "net": "front" }, { "to": "db", "port": 5432, "net": "back" }] },
+            { "name": "worker", "running": true, "nets": ["back"], "links": [{ "to": "db", "port": 5432, "net": "back" }],
               "mounts": [{ "src": "up", "dst": "/u", "ro": true }] },
             { "name": "alone" },
         ]}))
@@ -494,7 +489,8 @@ mod tests {
         let containers: Vec<_> = (0..40)
             .map(|i| {
                 let nets: Vec<String> = (0..6).filter(|n| (i + n) % 5 == 0 || i % 6 == *n).map(|n| format!("n{n}")).collect();
-                json!({ "name": name(i), "running": true, "nets": nets, "links": [{ "to": name((i * 7 + 3) % 40), "port": 80, "by": "" }],
+                let links: Vec<_> = nets.iter().map(|n| json!({ "to": name((i * 7 + 3) % 40), "port": 80, "net": n })).collect();
+                json!({ "name": name(i), "running": true, "nets": nets, "links": links,
                     "mounts": [{ "src": format!("v{}", i % 9), "dst": "/d", "ro": false }] })
             })
             .collect();

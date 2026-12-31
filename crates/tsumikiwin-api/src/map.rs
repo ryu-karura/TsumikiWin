@@ -1,7 +1,7 @@
-//! 接続図：コンテナとイメージ・ネットワーク・保存先・通信のつながりの取得と、設定の変更。
+//! 接続図：コンテナのポートと、イメージ・ネットワーク・保存先・ほかのコンテナとのつながりの取得と、設定の変更。
 //!
 //! - 環境変数の値は画面に送らない。名前だけを返し、変更しないものは反映のときに `inspect` から引き継ぐ
-//! - 通信の向きは wslc から取れない。環境変数の `コンテナ名:ポート` からの推定と、利用者の登録で示す
+//! - コンテナの間の線は、今つながっている接続だけ（`sockets`）。推定はしない
 //! - 項目ごとの `inspect` は件数が多いため、画面下のコンソールには記録しない（一覧の取得は記録する）
 
 use crate::handlers::{audit, exec, op_response};
@@ -9,13 +9,14 @@ use crate::http::{ApiError, Authed};
 use crate::recreate::{from_inspect, strings};
 use crate::secrets::listed;
 use crate::session::Session;
+use crate::sockets::{self, Node, Table};
 use crate::AppState;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use futures_util::future::join_all;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -24,16 +25,6 @@ use wslc_model::{parse_inspect, parse_list, ContainerSummary, ImageSummary, Name
 use wslc_runner::{CancelToken, CommandResult, WslcCommand};
 
 type R<T = Response> = Result<T, ApiError>;
-
-/// コンテナから、ほかのコンテナのポートへの通信。
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct Link {
-    pub to: String,
-    pub port: u16,
-    /// 推定の元の環境変数名。空なら利用者の登録
-    #[serde(default)]
-    pub by: String,
-}
 
 // ---------- inspect の読み取り ----------
 
@@ -93,7 +84,7 @@ fn lost_settings(v: &Value, image: Option<&Value>) -> Vec<&'static str> {
     lost
 }
 
-/// 待ち受けポート（`80`、`53/udp`）。コンテナ・イメージの EXPOSE と、公開ポートから集める。
+/// 設定にあるポート（`80`、`53/udp`）。コンテナ・イメージの EXPOSE と、公開ポートから集める。
 fn listen_ports(v: &Value, image: Option<&Value>, spec: &RunSpec) -> Vec<String> {
     let mut out = BTreeSet::new();
     for o in [Some(v), image].into_iter().flatten().filter_map(|x| x["Config"]["ExposedPorts"].as_object()) {
@@ -123,28 +114,6 @@ fn short_memory(s: &str) -> String {
         Ok(n) if n > 0 && n % (1 << 20) == 0 => format!("{}m", n >> 20),
         _ => s.to_string(),
     }
-}
-
-/// 環境変数の値にある `コンテナ名:ポート` を、そのコンテナへの通信とみなす。
-fn infer_links(own: &str, env: &[String], names: &[String]) -> Vec<Link> {
-    let part = |ch: char| ch.is_ascii_alphanumeric() || "_.-".contains(ch);
-    let mut out: Vec<Link> = vec![];
-    for (key, value) in env.iter().filter_map(|e| e.split_once('=')) {
-        for (i, _) in value.match_indices(':') {
-            let head = &value[..i];
-            let host = &head[head.rfind(|ch| !part(ch)).map(|p| p + head[p..].chars().next().map_or(1, char::len_utf8)).unwrap_or(0)..];
-            let digits: String = value[i + 1..].chars().take_while(char::is_ascii_digit).collect();
-            // 後ろに文字が続くもの（パスワードの一部など）は数字だけのポートとみなさない
-            if value[i + 1 + digits.len()..].chars().next().is_some_and(part) {
-                continue;
-            }
-            let Ok(port) = digits.parse::<u16>() else { continue };
-            if port > 0 && host != own && names.iter().any(|n| n == host) && !out.iter().any(|l| l.to == host && l.port == port) {
-                out.push(Link { to: host.into(), port, by: key.into() });
-            }
-        }
-    }
-    out
 }
 
 // ---------- 取得 ----------
@@ -191,28 +160,27 @@ fn image_key(images: &[ImageSummary], id: &str, text: &str) -> String {
         .unwrap_or_else(|| text.to_string())
 }
 
-fn container_json(
-    x: &ContainerSummary,
-    v: Option<&Value>,
-    image: Option<&Value>,
-    images: &[ImageSummary],
-    names: &[String],
-    saved: &[Link],
-) -> Value {
-    let name = x.name();
+/// 起動中のコンテナの接続の一覧。`host` などで自分の IP アドレスが無いものは、相手を見分けられないので調べない。
+async fn table(state: &AppState, s: &Session, x: &ContainerSummary, v: Option<&Value>) -> Option<Table> {
+    if !x.is_running() || sockets::addresses(v?).is_empty() {
+        return None;
+    }
+    // `tcp6` が無いと終了コードは 1 になるが、読めた分は使える
+    sockets::parse(&quiet(state, s, c::container_sockets(&x.id).ok()?).await?.stdout)
+}
+
+fn container_json(x: &ContainerSummary, v: Option<&Value>, image: Option<&Value>, images: &[ImageSummary]) -> Value {
     let mut out = json!({
-        "id": x.id, "name": name, "running": x.is_running(), "state": x.state,
+        "id": x.id, "name": x.name(), "running": x.is_running(), "state": x.state,
         "image": image_key(images, v.and_then(|v| v["Image"].as_str()).unwrap_or(""), &x.image),
         "nets": x.networks.split(',').map(str::trim).filter(|n| !n.is_empty()).collect::<Vec<_>>(),
         "editable": false, "listen": [], "ports": [], "mounts": [], "env": [], "command": [],
         "cpu": "", "mem": "", "restart": "no", "restarts": {}, "lost": [],
-        "links": saved,
+        "links": [], "unread": x.is_running(),
     });
     // 一覧の取得の後に消えたコンテナなど、詳細が取れないものは一覧の情報だけで表示する
     let Some(v) = v else { return out };
     let spec = without_image_defaults(from_inspect(v).0, image);
-    let mut links = infer_links(&name, &spec.env, names);
-    links.extend(saved.iter().filter(|l| !links.iter().any(|i| i.to == l.to && i.port == l.port)).cloned().collect::<Vec<_>>());
     let nets = network_names(v);
     if !nets.is_empty() {
         out["nets"] = json!(nets);
@@ -234,7 +202,6 @@ fn container_json(
     out["restart"] = json!(spec.restart.unwrap_or_else(|| "no".into()));
     out["restarts"] = json!(crate::restarts::from_inspect(v));
     out["lost"] = json!(lost_settings(v, image));
-    out["links"] = json!(links);
     out
 }
 
@@ -259,19 +226,33 @@ pub async fn get(State(state): State<Arc<AppState>>, Authed(s): Authed) -> R {
         .flatten()
         .collect();
 
-    let names: Vec<String> = containers.iter().map(ContainerSummary::name).collect();
-    let mut saved = {
-        state.store.ready(&s.scope()).map_err(crate::handlers::internal)?;
-        state.store.links(&s.scope(), s.user.elevated)
-    };
-    let list: Vec<Value> = containers
+    let tables = join_all(containers.iter().zip(&details).map(|(x, v)| table(&state, &s, x, v.as_ref()))).await;
+
+    let mut list: Vec<Value> = containers
         .iter()
         .zip(&details)
         .map(|(x, v)| {
             let image = v.as_ref().and_then(|v| configs.get(&image_of(v)));
-            container_json(x, v.as_ref(), image, &images, &names, &saved.remove(&x.name()).unwrap_or_default())
+            container_json(x, v.as_ref(), image, &images)
         })
         .collect();
+    let nodes: Vec<Node> = containers
+        .iter()
+        .zip(&details)
+        .zip(tables)
+        .zip(&list)
+        .map(|(((x, v), table), shown)| Node {
+            name: x.name(),
+            addrs: v.as_ref().filter(|_| x.is_running()).map(sockets::addresses).unwrap_or_default(),
+            declared: strings(&shown["listen"]),
+            table,
+        })
+        .collect();
+    let mut links = sockets::links(&nodes);
+    for (out, n) in list.iter_mut().zip(&nodes) {
+        out["links"] = json!(links.remove(&n.name).unwrap_or_default());
+        out["unread"] = json!(out["running"] == true && n.table.is_none());
+    }
     let used = |r: &str| list.iter().any(|x| x["image"] == *r);
     Ok(Json(json!({
         "containers": list,
@@ -282,33 +263,6 @@ pub async fn get(State(state): State<Arc<AppState>>, Authed(s): Authed) -> R {
         "volumes": volumes.iter().map(|v| json!({ "id": v.name, "note": "" })).collect::<Vec<_>>(),
     }))
     .into_response())
-}
-
-#[derive(Deserialize)]
-pub struct LinksBody {
-    container: String,
-    links: Vec<Link>,
-}
-
-/// 利用者が登録した通信を、コンテナごとに置き換える（推定したものは保存しない）。
-pub async fn put_links(State(state): State<Arc<AppState>>, Authed(s): Authed, Json(b): Json<LinksBody>) -> R {
-    c::check_name("コンテナ名", &b.container)?;
-    if b.links.len() > 100 {
-        return Err(ApiError::bad("登録できる接続先は、コンテナごとに 100 件までです"));
-    }
-    for l in &b.links {
-        c::check_name("接続先のコンテナ名", &l.to)?;
-        if l.port == 0 {
-            return Err(ApiError::bad("接続先のポートは 1〜65535 で指定してください"));
-        }
-    }
-    let links: Vec<Link> = b.links.into_iter().filter(|l| l.by.is_empty()).collect();
-    state
-        .store
-        .set_links(&s.scope(), s.user.elevated, &b.container, &links)
-        .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    audit(&state, &s, "map links", &b.container, "success");
-    Ok(Json(json!({ "ok": true })).into_response())
 }
 
 // ---------- 設定の変更 ----------
@@ -557,26 +511,6 @@ mod tests {
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()
-    }
-
-    #[test]
-    fn links_from_env() {
-        let names = s(&["api", "db", "my-db"]);
-        let l = infer_links(
-            "api",
-            &s(&[
-                "DATABASE_URL=postgres://u:5432@db:5432/app",
-                "A=my-db:6379",
-                "SELF=api:3000",
-                "B=xdb:1",
-                "C=db:54a",
-                "D=日本db:80",
-                "E=db:99999",
-            ]),
-            &names,
-        );
-        let got: Vec<_> = l.iter().map(|l| (l.to.as_str(), l.port, l.by.as_str())).collect();
-        assert_eq!(got, [("db", 5432, "DATABASE_URL"), ("my-db", 6379, "A"), ("db", 80, "D")]);
     }
 
     #[test]
