@@ -394,7 +394,7 @@ mod tests {
         // 同じ相手の登録が複数あれば、先のもの
         let (dev, orphan) = (list[1].id, list[4].id);
         assert!(list[1].json.contains("\"dev\""));
-        let titles = |scope: &str| s.jobs(scope, 9).into_iter().map(|j| j.title).collect::<Vec<_>>();
+        let titles = |scope: &str| s.jobs(scope).into_iter().map(|j| j.title).collect::<Vec<_>>();
         assert_eq!(titles("S-1"), ["nginx"]);
         assert_eq!(titles(&format!("S-1|{dev}|docker")), ["a"]);
         assert_eq!(titles(&format!("S-1|{dev}|podman")), ["b"]);
@@ -442,7 +442,7 @@ mod tests {
         std::fs::rename(backup, d.db()).unwrap();
         // `connections` を移し忘れても、消さない
         let s = d.open().unwrap();
-        assert_eq!(s.jobs("S-1", 9).len(), 1);
+        assert_eq!(s.jobs("S-1").len(), 1);
         assert!(d.0.join("connections.old0").exists());
     }
 
@@ -460,7 +460,7 @@ mod tests {
         std::fs::remove_file(d.0.join("connections.new")).unwrap();
         // 途中で終わった作業フォルダが残っていても、やり直す
         std::fs::create_dir_all(d.0.join("connections.new/1")).unwrap();
-        assert_eq!(d.open().unwrap().jobs("S-10", 9).len(), 1);
+        assert_eq!(d.open().unwrap().jobs("S-10").len(), 1);
     }
 
     #[test]

@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::broadcast;
+use tsumikiwin_shared::JOB_HISTORY_MAX;
 use wslc_commands::Redactor;
 use wslc_runner::{StreamEvent, WslcCommand};
 
@@ -103,6 +104,17 @@ impl JobStore {
     /// 終わったジョブを一覧から外す（履歴を消したとき）。実行中のものは残す。`id` は SSH 接続先の台帳の ID で、`None` はこの PC。
     pub fn forget_finished(&self, sid: &str, id: Option<i64>) {
         self.jobs.lock().unwrap().retain(|_, j| !in_connection(&j.owner_sid, sid, id) || j.state == JobState::Running);
+    }
+
+    /// 履歴と同じ件数を超えた、古い終わったジョブを一覧から外す。実行中のものは数えず、残す。
+    fn trim_finished(&self, scope: &str) {
+        let mut m = self.jobs.lock().unwrap();
+        let mut done: Vec<_> =
+            m.values().filter(|j| j.owner_sid == scope && j.state != JobState::Running).map(|j| (j.started_at, j.id.clone())).collect();
+        done.sort_by(|a, b| b.cmp(a));
+        for (_, id) in done.iter().skip(JOB_HISTORY_MAX) {
+            m.remove(id);
+        }
     }
 
     /// その接続に実行中のジョブがあるか。
@@ -223,6 +235,7 @@ pub fn start_then(
         if let Err(e) = state2.store.add_job(&s2.scope(), &rec) {
             tracing::warn!("ジョブ履歴の保存に失敗: {e}");
         }
+        state2.jobs.trim_finished(&s2.scope());
     });
     id
 }
