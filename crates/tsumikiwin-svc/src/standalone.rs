@@ -101,7 +101,7 @@ pub async fn start(o: &Options) -> Result<Running> {
         let st = state.clone();
         tokio::spawn(async move {
             let me = winauth::current_user();
-            tsumikiwin_api::autostart::run_for(&st, &me.sid, &me.account, &me.identity, tsumikiwin_api::autostart::Trigger::AppStart).await;
+            tsumikiwin_api::autostart::run_for(&st, &me, tsumikiwin_api::autostart::Trigger::AppStart).await;
         });
     }
     let scheduler = cfg

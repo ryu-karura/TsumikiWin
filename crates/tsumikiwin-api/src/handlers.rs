@@ -42,6 +42,7 @@ fn record(state: &AppState, s: &Session, action: &str, target: &str, result: &st
         target: target.into(),
         result: result.into(),
         remote,
+        s4u: false,
     });
 }
 
@@ -145,6 +146,7 @@ pub async fn login(State(state): St, parts: axum::http::request::Parts, Json(b):
             target: "".into(),
             result: "locked".into(),
             remote: None,
+            s4u: false,
         });
         return Err(ApiError::new(
             StatusCode::TOO_MANY_REQUESTS,
@@ -171,6 +173,7 @@ pub async fn login(State(state): St, parts: axum::http::request::Parts, Json(b):
                 target: "".into(),
                 result: e.to_string(),
                 remote: None,
+                s4u: false,
             });
             let code = match e {
                 AuthError::InvalidCredentials => StatusCode::UNAUTHORIZED,
@@ -196,6 +199,7 @@ fn open_session(state: &std::sync::Arc<AppState>, user: winauth::UserContext, ac
         target: s.user.wslc_session.clone(),
         result: "success".into(),
         remote: None,
+        s4u: false,
     });
     session_response(state, &s)
 }
@@ -261,6 +265,7 @@ pub async fn login_current(State(state): St, parts: axum::http::request::Parts) 
                 target: "".into(),
                 result: e.to_string(),
                 remote: None,
+                s4u: false,
             });
             let (code, msg) = match e {
                 AuthError::NotAllowed => (
@@ -287,6 +292,7 @@ pub async fn logout(State(state): St, Authed(s): Authed) -> R {
         target: "".into(),
         result: "success".into(),
         remote: None,
+        s4u: false,
     });
     state.sessions.remove(&s.id);
     let mut res = Json(json!({ "ok": true })).into_response();
@@ -978,7 +984,7 @@ pub async fn autostart_run(State(state): St, Authed(s): Authed) -> R {
     if state.store.autostart(&s.user.sid).is_empty() {
         return Err(ApiError::bad("自動起動するコンテナがありません。一覧で「自動」に切り替えてください"));
     }
-    match crate::autostart::run_for(&state, &s.user.sid, &s.user.account, &s.user.identity, crate::autostart::Trigger::Manual).await {
+    match crate::autostart::run_for(&state, &s.user, crate::autostart::Trigger::Manual).await {
         Some(r) => Ok(Json(json!({ "ok": r.failed() == 0, "report": r })).into_response()),
         None => Err(ApiError::new(StatusCode::CONFLICT, "自動起動を実行中です。終わってから再度お試しください")),
     }
@@ -1024,6 +1030,7 @@ pub async fn launch(State(state): St, axum::extract::Query(q): axum::extract::Qu
             target: "".into(),
             result: "bad token".into(),
             remote: None,
+            s4u: false,
         });
         return StatusCode::FORBIDDEN.into_response();
     }

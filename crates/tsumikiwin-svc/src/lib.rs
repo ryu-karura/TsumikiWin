@@ -92,8 +92,14 @@ impl AuditSink for Fanout {
     }
 }
 
-/// Windows へのサインイン（端末セッション ID）の通知。サービスのときだけ SCM から届く。
-pub type LogonEvents = tokio::sync::mpsc::UnboundedReceiver<u32>;
+/// Windows へのサインインとサインアウト（端末セッション ID）。
+#[derive(Debug, Clone, Copy)]
+pub enum SessionEvent {
+    Logon(u32),
+    Logoff(u32),
+}
+/// サインインとサインアウトの通知。サービスのときだけ SCM から届く。
+pub type LogonEvents = tokio::sync::mpsc::UnboundedReceiver<SessionEvent>;
 
 /// データベースを開く。以前の形なら移行する。失敗したら、記録が空に見える状態では動かさずに起動を中止する。
 pub(crate) fn open_store(paths: &paths::Paths) -> Result<Arc<Store>> {
@@ -104,7 +110,7 @@ pub(crate) fn open_store(paths: &paths::Paths) -> Result<Arc<Store>> {
 }
 
 /// サービス本体。`shutdown` が完了したら新規受付を止めて終了する。
-/// `logons` はサービスのとき、Windows へのサインインを受け取ってコンテナの自動起動に使う。
+/// `logons` はサービスのとき、Windows へのサインインとサインアウトを受け取ってコンテナの自動起動に使う。
 pub async fn run(
     o: Options,
     shutdown: impl Future<Output = ()> + Send + 'static,
@@ -183,6 +189,10 @@ pub async fn run(
         }
     });
 
+    #[cfg(windows)]
+    if o.service {
+        state.unattended.provide(Arc::new(S4u));
+    }
     spawn_autostart(&state, &cfg, &o, logons);
     let scheduler = spawn_schedule(&state, &cfg, &o);
 
@@ -211,7 +221,7 @@ fn autostart_when(cfg: &Config, o: &Options) -> Option<&'static str> {
         return None;
     }
     if o.service {
-        Some("サービスの起動時と、Windows へのサインイン時（サインインしたユーザー本人の権限で実行）")
+        Some("サービスの起動時と、Windows へのサインイン時（本人の権限で実行）。「サインインしていない間も動かす」が有効なら、サインインしていなくても動き、サインアウト時にも実行")
     } else if o.no_auth {
         Some("起動時（開発用 --no-auth。現在のユーザーで実行）")
     } else {
@@ -224,7 +234,7 @@ fn schedule_when(cfg: &Config, o: &Options) -> Option<&'static str> {
     if !cfg.schedule.enabled {
         None
     } else if o.service {
-        Some("サービスの稼働中で、あなたが Windows にサインインしている間（画面のロック中も含む。本人の権限で実行）")
+        Some("サービスの稼働中で、あなたが Windows にサインインしている間（画面のロック中も含む。本人の権限で実行）。「設定」の「サインインしていない間も動かす」が有効なら、サインアウト後と PC の起動後も")
     } else if o.no_auth {
         Some("起動している間（開発用 --no-auth。現在のユーザーで実行）")
     } else {
@@ -269,35 +279,58 @@ fn signed_in_users() -> Vec<Arc<winauth::UserContext>> {
 }
 
 /// コンテナの自動起動を始める。実行は必ずそのユーザー本人のトークンで行う（`docs/SPEC.md` 5 章）。
-/// - サービス：起動時にサインイン済みのユーザー、以後は Windows へのサインインごと（`WTSQueryUserToken`）
+/// - サービス：起動時にサインイン済みのユーザー、以後は Windows へのサインインごと（`WTSQueryUserToken`）。
+///   サインインしていない間も動かす人は、サインインしていなくても行い、サインアウトの後にも行う（`docs/RUNTIME.md` 5.4 節）
 /// - `--no-auth`：現在のユーザー
 /// - それ以外（`--console` の Windows 認証・`--dev-auth`）：自動では行わない
 fn spawn_autostart(state: &Arc<AppState>, cfg: &Config, o: &Options, logons: Option<LogonEvents>) {
     use tsumikiwin_api::autostart::{run_for, Trigger};
+    #[cfg(windows)]
+    use tsumikiwin_api::unattended::autostart;
     if !cfg.autostart.enabled {
         tracing::info!("コンテナの自動起動は設定で無効です（[autostart] enabled = false）");
         return;
     }
     if o.no_auth {
         let state = state.clone();
-        let me = standalone_user();
-        tokio::spawn(async move {
-            let id = wslc_runner::Identity { account: me.clone(), token: 0, profile_dir: None, remote: None };
-            run_for(&state, &format!("noauth-{me}"), &me, &id, Trigger::AppStart).await;
-        });
+        tokio::spawn(async move { run_for(&state, &no_auth_user(), Trigger::AppStart).await });
         return;
     }
     #[cfg(windows)]
     if o.service {
         let state = state.clone();
         tokio::spawn(async move {
+            // サインアウトの通知の時点ではトークンを取れないため、誰の端末セッションかを覚えておく
+            let mut owners = std::collections::HashMap::<u32, String>::new();
+            let mut users = std::collections::BTreeMap::<String, Option<Arc<winauth::UserContext>>>::new();
+            for sid in state.store.unattended_users() {
+                users.insert(sid, None);
+            }
             for id in tokio::task::spawn_blocking(winauth::windows::signed_in_sessions).await.unwrap_or_default() {
-                autostart_session(&state, id, Trigger::ServiceStart).await;
+                if let Some(u) = signed_in_user(id).await {
+                    owners.insert(id, u.sid.clone());
+                    users.insert(u.sid.clone(), Some(u));
+                }
+            }
+            for (sid, u) in users {
+                let state = state.clone();
+                tokio::spawn(async move { autostart(&state, &sid, u, Trigger::ServiceStart).await });
             }
             let Some(mut rx) = logons else { return };
-            while let Some(id) = rx.recv().await {
-                let state = state.clone();
-                tokio::spawn(async move { autostart_session(&state, id, Trigger::Logon).await });
+            while let Some(ev) = rx.recv().await {
+                match ev {
+                    SessionEvent::Logon(id) => {
+                        let Some(u) = signed_in_user(id).await else { continue };
+                        owners.insert(id, u.sid.clone());
+                        let state = state.clone();
+                        tokio::spawn(async move { autostart(&state, &u.sid.clone(), Some(u), Trigger::Logon).await });
+                    }
+                    SessionEvent::Logoff(id) => {
+                        let Some(sid) = owners.remove(&id) else { continue };
+                        let state = state.clone();
+                        tokio::spawn(async move { autostart_after_logoff(&state, &sid).await });
+                    }
+                }
             }
         });
         return;
@@ -305,22 +338,45 @@ fn spawn_autostart(state: &Arc<AppState>, cfg: &Config, o: &Options, logons: Opt
     let _ = (state, logons);
 }
 
-/// 端末セッションにサインインしているユーザー本人のトークンで自動起動する（サービスのみ）。
+/// 端末セッションにサインインしているユーザー本人（サービスのみ）。
 #[cfg(windows)]
-async fn autostart_session(state: &Arc<AppState>, session_id: u32, trigger: tsumikiwin_api::autostart::Trigger) {
-    let ctx = match tokio::task::spawn_blocking(move || winauth::windows::session_user(session_id)).await {
-        Ok(Ok(ctx)) => ctx,
-        Ok(Err(e)) => {
-            tracing::warn!("端末セッション {session_id} のユーザーを確認できません: {e}");
-            return;
-        }
-        Err(e) => {
-            tracing::warn!("端末セッション {session_id} の確認に失敗しました: {e}");
-            return;
-        }
-    };
-    // ctx（トークン）は実行が終わるまで保持し、終わったら解放する
-    tsumikiwin_api::autostart::run_for(state, &ctx.sid, &ctx.account, &ctx.identity, trigger).await;
+async fn signed_in_user(session_id: u32) -> Option<Arc<winauth::UserContext>> {
+    match tokio::task::spawn_blocking(move || winauth::windows::session_user(session_id)).await {
+        Ok(Ok(ctx)) => return Some(Arc::new(ctx)),
+        Ok(Err(e)) => tracing::warn!("端末セッション {session_id} のユーザーを確認できません: {e}"),
+        Err(e) => tracing::warn!("端末セッション {session_id} の確認に失敗しました: {e}"),
+    }
+    None
+}
+
+/// サインアウトで止まったコンテナを起動し直す。サインインしていない間も動かす人だけ。
+#[cfg(windows)]
+async fn autostart_after_logoff(state: &Arc<AppState>, sid: &str) {
+    use tsumikiwin_api::{autostart::Trigger, unattended};
+    if !unattended::is_enabled(state, sid) {
+        return;
+    }
+    // 本人のプロセスが終わるのを待つ
+    tokio::time::sleep(Duration::from_secs(15)).await;
+    // 実行中のものは、止まる前の状態を見ているかもしれないため、終わってからやり直す
+    while state.autostart.is_running(sid) {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    unattended::autostart(state, sid, None, Trigger::Logoff).await;
+}
+
+/// サインインしていないユーザー本人のトークン（`winauth::unattended::s4u_user`）。
+#[cfg(windows)]
+struct S4u;
+#[cfg(windows)]
+impl tsumikiwin_api::unattended::UnattendedLogon for S4u {
+    fn check(&self, sid: &str) -> Result<(), String> {
+        winauth::unattended::local_account(sid).map(drop)
+    }
+    fn logon(&self, sid: &str) -> tsumikiwin_api::BoxFuture<'_, Result<winauth::UserContext, String>> {
+        let sid = sid.to_string();
+        Box::pin(async move { tokio::task::spawn_blocking(move || winauth::unattended::s4u_user(&sid)).await.map_err(|e| e.to_string())? })
+    }
 }
 
 /// `--no-auth` の条件（開発専用）。サービスとして動くとき、開発用認証と併用するとき、

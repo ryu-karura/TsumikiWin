@@ -28,7 +28,7 @@
 - `check_no_auth`：`--no-auth` の起動条件（サービス・`--dev-auth` 併用・非ループバックで拒否）。条件を緩めない
 - `LocalOnlyAuth`：パスワード認証を拒否し、現在のユーザー（非昇格）だけを返す。実行は `StdSpawner`。`Identity.token` は 0
 - 仕様は `docs/SPEC.md` 5 章
-- コンテナの自動起動（`spawn_autostart`）は本人のトークンだけで行う：サービスは `winauth::windows::session_user`（`WTSQueryUserToken`、非昇格）、単体・`--no-auth` は現在のユーザー。スケジュール実行（`spawn_schedule`）も同じ。経路を変えたら `docs/SPEC.md` 5.3 節を直す
+- コンテナの自動起動（`spawn_autostart`）は本人のトークンだけで行う：サービスは `winauth::windows::session_user`（`WTSQueryUserToken`、非昇格）、単体・`--no-auth` は現在のユーザー。サービスで「サインインしていない間も動かす」を有効にした人は `winauth::unattended::s4u_user`（S4U、昇格を外す。`docs/RUNTIME.md` 5 章）。スケジュール実行（`spawn_schedule`）も同じ。経路を変えたら `docs/SPEC.md` 5.3 節と `docs/RUNTIME.md` 5 章を直す
 
 ## 保存先
 

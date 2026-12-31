@@ -480,7 +480,7 @@ mod tests {
         let s = d.open().unwrap();
         assert!(s.ready("S-1").is_err() && s.ready("S-2").is_ok());
         s.add_schedule("S-2", "{}", Some(1)).unwrap();
-        assert!(s.schedule_due(5));
+        assert!(!s.schedule_due(5).is_empty());
         drop(s);
         Connection::open(d.db()).unwrap().execute_batch("PRAGMA user_version = 9").unwrap();
         assert!(matches!(d.open(), Err(StoreError::Newer(_))));

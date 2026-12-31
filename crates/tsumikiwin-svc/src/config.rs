@@ -15,6 +15,7 @@ pub struct Config {
     pub autostart: Autostart,
     pub schedule: Schedule,
     pub ssh: Ssh,
+    pub unattended: Unattended,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -86,6 +87,19 @@ pub struct Ssh {
     pub enabled: bool,
 }
 impl Default for Ssh {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
+}
+
+/// サインインしていない間の動作（サービスだけ。画面でユーザーごとに有効にする。`docs/RUNTIME.md` 5 章）。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct Unattended {
+    /// false にすると、誰も有効にできず、有効にした分も動かない
+    pub enabled: bool,
+}
+impl Default for Unattended {
     fn default() -> Self {
         Self { enabled: true }
     }
@@ -181,6 +195,7 @@ impl Config {
             allow_admin_mode: self.auth.allow_admin_mode,
             secure_cookie: true,
             ssh_enabled: self.ssh.enabled,
+            unattended_enabled: self.unattended.enabled,
             max_parallel_per_user: self.wslc.max_parallel_per_user,
             stop_timeout_sec: 10,
             autostart_retry: self.autostart.retry_sec.iter().map(|&s| Duration::from_secs(s)).collect(),
@@ -233,7 +248,9 @@ mod tests {
         let c: Config = toml::from_str("[autostart]\nenabled = false\n").unwrap();
         assert!(!c.autostart.enabled && c.schedule.enabled && c.ssh.enabled);
         let c: Config = toml::from_str("[ssh]\nenabled = false\n").unwrap();
-        assert!(!c.api_config().ssh_enabled);
+        assert!(!c.api_config().ssh_enabled && c.api_config().unattended_enabled);
+        let c: Config = toml::from_str("[unattended]\nenabled = false\n").unwrap();
+        assert!(!c.api_config().unattended_enabled);
         let c = Config::default();
         assert_eq!(c.api_config().autostart_retry.len(), 2);
         assert_eq!(c.server.bind, "127.0.0.1:47800");

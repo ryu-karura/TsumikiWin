@@ -8,6 +8,8 @@ use wslc_runner::Identity;
 use zeroize::Zeroizing;
 
 #[cfg(windows)]
+pub mod unattended;
+#[cfg(windows)]
 pub mod windows;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -48,6 +50,8 @@ pub struct UserContext {
     pub is_admin: bool,
     /// サービスの操作と更新をしてよいか（`docs/SPEC.md` 5.2 節）。wslc の実行の権限には関係しない
     pub can_manage: bool,
+    /// サインインしていない間のために、サービスがパスワードなしで作ったトークンか（監査に残す）
+    pub s4u: bool,
     /// 表示用 wslc セッション名（P3）
     pub wslc_session: String,
     /// wslc 実行に使う識別（トークン生ハンドル値）
@@ -66,7 +70,7 @@ impl UserContext {
         guard: Box<dyn Any + Send + Sync>,
     ) -> Self {
         let wslc_session = if elevated { format!("wslc-cli-admin-{user_part}") } else { format!("wslc-cli-{user_part}") };
-        Self { sid, account, elevated, is_admin, can_manage: elevated, wslc_session, identity, _guard: guard }
+        Self { sid, account, elevated, is_admin, can_manage: elevated, s4u: false, wslc_session, identity, _guard: guard }
     }
 }
 

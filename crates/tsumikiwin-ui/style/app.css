@@ -124,6 +124,8 @@ code.cmd { display:block; background:var(--bg); padding:6px 8px; border-radius:6
 .sechead { display:flex; justify-content:space-between; align-items:flex-start; gap:12px; margin-bottom:12px; }
 .sechead h2 { font-size:16px; margin:0 0 2px; } .sechead p { margin:0; }
 .when { display:flex; gap:12px; align-items:flex-start; background:var(--accent2); border-radius:9px; padding:10px 14px; margin-bottom:12px; font-size:12px; color:#2d4a74; }
+.unattended { display:flex; gap:14px; align-items:flex-start; border:1px solid var(--line); border-radius:9px; padding:10px 14px; margin-bottom:12px; }
+.unattended .grow { flex:1; min-width:0; overflow-wrap:anywhere; } .unattended p { margin:4px 0 0; } .unattended .msg { margin:8px 0 0; } .unattended .seg { flex:none; }
 .when b { display:block; font-size:12px; } .whenicon { width:28px; height:28px; flex:none; border-radius:8px; background:#fff; display:grid; place-items:center; color:var(--accent); font-weight:700; }
 .minis { display:grid; grid-template-columns:1fr 1fr 2.2fr; gap:10px; margin-bottom:12px; }
 .mini { border:1px solid var(--edge); border-radius:9px; padding:8px 12px; min-width:0; }

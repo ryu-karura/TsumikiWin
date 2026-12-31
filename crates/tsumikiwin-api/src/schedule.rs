@@ -374,7 +374,8 @@ fn tail(s: &str) -> String {
     }
 }
 
-/// 予定を確かめ続ける。`users` は、いま実行できるユーザー本人（トークン）を返す。予定があるときだけ呼ぶ。
+/// 予定を確かめ続ける。`users` は、サインイン中のユーザー本人（トークン）を返す。予定があるときだけ呼ぶ。
+/// サインインしていない間も動かす人の分は、`unattended` で作る。
 pub async fn run_loop<F, U>(state: Arc<AppState>, users: U)
 where
     F: Future<Output = Vec<Arc<UserContext>>> + Send,
@@ -385,40 +386,78 @@ where
     }
     tokio::time::sleep(FIRST_TICK).await;
     loop {
-        if state.store.schedule_due(now()) {
-            let mut seen = std::collections::HashSet::new();
-            for u in users().await {
-                // 同じユーザーが複数の端末セッションを持つことがある
-                if seen.insert(u.sid.clone()) {
-                    tick(&state, &u, now());
-                }
-            }
+        if !state.store.schedule_due(now()).is_empty() {
+            run_due(&state, &users().await).await;
         }
         tokio::time::sleep(TICK).await;
     }
 }
 
+/// 予定の時刻を過ぎたスケジュールを、本人のトークンで始める。`signed_in` はサインイン中のユーザー。
+pub async fn run_due(state: &Arc<AppState>, signed_in: &[Arc<UserContext>]) {
+    for sid in state.store.schedule_due(now()) {
+        let own = signed_in.iter().find(|u| u.sid == sid).cloned();
+        match crate::unattended::user_for(state, &sid, own).await {
+            Ok(Some(u)) => {
+                if u.s4u {
+                    state.unattended.record(&sid, true, "スケジュールの実行：権限の用意に成功");
+                }
+                tick(state, &u, now());
+            }
+            Ok(None) => {}
+            Err(e) => fail_due(state, &sid, now(), &e),
+        }
+    }
+}
+
 /// `user` の、予定の時刻を過ぎたスケジュールを始める（完了は待たない）。
 pub fn tick(state: &Arc<AppState>, user: &Arc<UserContext>, now: i64) {
-    for row in state.store.schedules(&user.sid) {
+    for (row, spec, late) in claim_due(state, &user.sid, now) {
+        let trigger = if late { "過ぎた予定の実行" } else { "予定" };
+        if let Err(Refused::Running) = launch(state, user, &row, &spec, trigger) {
+            record_unrun(state, &user.sid, &row, &spec, now, "skipped", "前回の実行が終わっていないため、見送りました");
+        }
+    }
+}
+
+/// 本人のトークンを用意できず、予定の時刻に実行できなかったことを記録する。
+fn fail_due(state: &AppState, sid: &str, now: i64, message: &str) {
+    for (row, spec, _) in claim_due(state, sid, now) {
+        record_unrun(state, sid, &row, &spec, now, "failure", message);
+        state.audit.record(AuditEvent {
+            event_id: 1100,
+            user: sid.into(),
+            action: "schedule run".into(),
+            target: spec.name,
+            result: format!("failure: {message}"),
+            remote: None,
+            s4u: true,
+        });
+    }
+}
+
+/// 予定の時刻を過ぎたものを引き受けて次回に進め、実行するもの（と、遅れているか）を返す。
+fn claim_due(state: &AppState, sid: &str, now: i64) -> Vec<(ScheduleRow, Spec, bool)> {
+    let mut out = vec![];
+    for row in state.store.schedules(sid) {
         let Some(due) = row.next_run.filter(|t| *t <= now) else { continue };
         let spec = match serde_json::from_str::<Spec>(&row.json) {
             Ok(s) => s,
             Err(e) => {
                 tracing::warn!("スケジュール {} の内容を読めないため、予定を止めます: {e}", row.id);
-                let _ = state.store.claim_schedule(&user.sid, &row, None);
+                let _ = state.store.claim_schedule(sid, &row, None);
                 continue;
             }
         };
         let late = now - due > LATE_SEC;
         // 起動直後の埋め合わせは、自動起動（対象のコンテナを起動中かもしれない）が終わるのを待つ
-        if late && spec.catch_up && state.autostart.is_running(&user.sid) {
+        if late && spec.catch_up && state.autostart.is_running(sid) {
             continue;
         }
         let tz = TimeZone::system();
         let at = |t: i64| Timestamp::from_second(t).ok().map(|t| t.to_zoned_datetime(tz.clone()));
         let next = at(due).zip(at(now)).and_then(|(due, now)| spec.when.next(&due, &now)).map(|t| t.timestamp().as_second());
-        match state.store.claim_schedule(&user.sid, &row, next) {
+        match state.store.claim_schedule(sid, &row, next) {
             Ok(true) => {}
             Ok(false) => continue,
             Err(e) => {
@@ -427,23 +466,22 @@ pub fn tick(state: &Arc<AppState>, user: &Arc<UserContext>, now: i64) {
             }
         }
         if late && !spec.catch_up {
-            skip(state, &user.sid, &row, &spec, now, "予定の時刻に動いていなかったため、見送りました");
+            record_unrun(state, sid, &row, &spec, now, "skipped", "予定の時刻に動いていなかったため、見送りました");
             continue;
         }
-        let trigger = if late { "過ぎた予定の実行" } else { "予定" };
-        if let Err(Refused::Running) = launch(state, user, &row, &spec, trigger) {
-            skip(state, &user.sid, &row, &spec, now, "前回の実行が終わっていないため、見送りました");
-        }
+        out.push((row, spec, late));
     }
+    out
 }
 
-fn skip(state: &AppState, sid: &str, row: &ScheduleRow, spec: &Spec, now: i64, message: &str) {
+/// 実行しなかった予定を記録する。
+fn record_unrun(state: &AppState, sid: &str, row: &ScheduleRow, spec: &Spec, now: i64, outcome: &str, message: &str) {
     tracing::warn!("スケジュール「{}」：{message}", spec.name);
     let r = ScheduleRun {
         started_at: now,
         finished_at: now,
         trigger: "予定".into(),
-        outcome: "skipped".into(),
+        outcome: outcome.into(),
         message: message.into(),
         items: json!([]),
     };
@@ -547,6 +585,7 @@ async fn run(state: &Arc<AppState>, user: &UserContext, id: i64, spec: &Spec, tr
         target: spec.name.clone(),
         result: outcome.into(),
         remote: None,
+        s4u: user.s4u,
     });
     rec.finished_at = now();
     rec.outcome = outcome.into();

@@ -15,6 +15,7 @@ pub mod schedule;
 mod secrets;
 pub mod session;
 pub mod store;
+pub mod unattended;
 pub mod update;
 mod ws;
 
@@ -76,6 +77,8 @@ pub struct AuditEvent {
     pub result: String,
     /// 操作の対象にした SSH 接続先。この PC が対象なら無し
     pub remote: Option<AuditRemote>,
+    /// サインインしていない間のために、パスワードなしで作ったトークンで行ったか
+    pub s4u: bool,
 }
 /// 監査に残す SSH 接続先。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,10 +90,13 @@ pub struct AuditRemote {
 impl std::fmt::Display for AuditEvent {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "user={} action={} target={} result={}", self.user, self.action, self.target, self.result)?;
-        match &self.remote {
-            Some(r) => write!(f, " host={} engine={}", r.host, r.engine.name()),
-            None => Ok(()),
+        if let Some(r) = &self.remote {
+            write!(f, " host={} engine={}", r.host, r.engine.name())?;
         }
+        if self.s4u {
+            f.write_str(" logon=s4u")?;
+        }
+        Ok(())
     }
 }
 pub trait AuditSink: Send + Sync {
@@ -103,7 +109,8 @@ impl AuditSink for TracingAudit {
         use tracing::field::display;
         let host = ev.remote.as_ref().map(|r| display(&r.host));
         let engine = ev.remote.as_ref().map(|r| display(r.engine.name()));
-        tracing::info!(target: "audit", event_id = ev.event_id, user = %ev.user, action = %ev.action, target = %ev.target, result = %ev.result, host, engine);
+        let logon = ev.s4u.then_some("s4u");
+        tracing::info!(target: "audit", event_id = ev.event_id, user = %ev.user, action = %ev.action, target = %ev.target, result = %ev.result, host, engine, logon);
     }
 }
 
@@ -133,6 +140,8 @@ pub struct ApiConfig {
     pub other_user: bool,
     /// SSH で接続した先の docker・podman を操作できるか
     pub ssh_enabled: bool,
+    /// サインインしていない間の動作を、利用者が有効にできるか（`config.toml`）
+    pub unattended_enabled: bool,
 }
 impl Default for ApiConfig {
     fn default() -> Self {
@@ -153,6 +162,7 @@ impl Default for ApiConfig {
             schedule_when: None,
             other_user: true,
             ssh_enabled: true,
+            unattended_enabled: true,
         }
     }
 }
@@ -273,6 +283,7 @@ pub struct AppState {
     pub metrics: metrics::MetricsStore,
     pub autostart: autostart::AutostartState,
     pub schedule: schedule::ScheduleState,
+    pub unattended: unattended::UnattendedState,
     pub console: console::ConsoleStore,
     pub configuring: map::Configuring,
     pub assets: Option<Arc<dyn StaticAssets>>,
@@ -318,6 +329,7 @@ impl AppState {
             metrics: Default::default(),
             autostart: Default::default(),
             schedule: Default::default(),
+            unattended: Default::default(),
             console: Default::default(),
             configuring: Default::default(),
             cfg,
@@ -395,6 +407,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/autostart", get(h::autostart_get).put(h::autostart_put))
         .route("/autostart/container", axum::routing::put(h::autostart_set_one))
         .route("/autostart/run", post(h::autostart_run))
+        .route("/unattended", get(unattended::get).put(unattended::put))
         .route("/schedules", get(schedule::list).post(schedule::create))
         .route("/schedules/{id}", axum::routing::put(schedule::update).delete(schedule::remove))
         .route("/schedules/{id}/run", post(schedule::run_now))

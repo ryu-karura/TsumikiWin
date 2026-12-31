@@ -105,6 +105,7 @@
 | 稼働状態のランプと版（30 秒ごと） | `GET /system/info`、`GET /system/version` | `system_info`、`version` |
 | 自動起動の設定 | `GET /autostart`、`PUT /autostart`、`PUT /autostart/container` | なし（データベース） |
 | 自動起動（今すぐ実行と、起動時の実行） | `POST /autostart/run` | `container_action`（start） |
+| サインインしていない間の動作（`RUNTIME.md` 5 章） | `GET /unattended`、`PUT /unattended` | 有効にするときだけ `container_list`（確認） |
 | 画面の設定 | `GET /settings/user`、`PUT /settings/user`、`PATCH /settings/user` | なし（データベース） |
 | 保存データの一覧・削除 | `GET /data`、`DELETE /data` | なし（データベース） |
 | wslc の設定ファイルの編集 | `GET /settings/wslc`、`PUT /settings/wslc` | なし（未実装。501 を返す） |
