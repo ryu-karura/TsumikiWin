@@ -108,6 +108,12 @@ await step("設定でコンテナを自動起動にでき、起動順を変え�
   assert.deepEqual((await r.json()).containers, ["web", "db"]);
 });
 
+await step("単体モードでは、サインインしていない間の動作を有効にできず、理由が出る", async () => {
+  await page.waitForSelector("#unattended-reason");
+  assert.match(await page.locator("#unattended-reason").innerText(), /サービス/);
+  assert.equal(await page.locator("#unattended .seg button:has-text('有効')").isDisabled(), true);
+});
+
 await step("自動起動を今すぐ実行すると結果が出る", async () => {
   await page.click("#autostart-run");
   await page.waitForSelector("#autostart-last");

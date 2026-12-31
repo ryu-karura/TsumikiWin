@@ -28,7 +28,7 @@ use windows::Win32::UI::Shell::{GetUserProfileDirectoryW, LoadUserProfileW, Unlo
 use wslc_runner::Identity;
 use zeroize::Zeroize;
 
-struct Token(HANDLE);
+pub(crate) struct Token(pub(crate) HANDLE);
 unsafe impl Send for Token {}
 unsafe impl Sync for Token {}
 impl Drop for Token {
@@ -42,9 +42,9 @@ impl Drop for Token {
 }
 
 /// UserContext が保持し、drop でプロファイルのアンロードとトークンの解放を行う（S3）。
-struct Guard {
-    token: Token,
-    profile: HANDLE,
+pub(crate) struct Guard {
+    pub(crate) token: Token,
+    pub(crate) profile: HANDLE,
 }
 unsafe impl Send for Guard {}
 unsafe impl Sync for Guard {}
@@ -58,11 +58,11 @@ impl Drop for Guard {
     }
 }
 
-fn wide(s: &str) -> Vec<u16> {
+pub(crate) fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
 
-fn dup(token: HANDLE, primary: bool) -> windows::core::Result<Token> {
+pub(crate) fn dup(token: HANDLE, primary: bool) -> windows::core::Result<Token> {
     let mut out = HANDLE::default();
     unsafe {
         DuplicateTokenEx(
@@ -118,14 +118,14 @@ fn linked_token(token: HANDLE) -> Option<Token> {
 
 /// トークンのユーザーがこの PC の管理者か。UAC の制限トークンなら、対の昇格トークンで調べる
 /// （制限トークンでは Administrators が無効になっているため）。
-fn is_admin_user(token: HANDLE) -> windows::core::Result<bool> {
+pub(crate) fn is_admin_user(token: HANDLE) -> windows::core::Result<bool> {
     let full = if elevation_type(token)? == TokenElevationTypeLimited { linked_token(token) } else { None };
     let imp = dup(full.as_ref().map_or(token, |t| t.0), false)?;
     let admins = builtin_admins_sid();
     Ok(is_member(imp.0, PSID(admins.as_ptr() as *mut c_void)))
 }
 
-fn sid_string(token: HANDLE) -> windows::core::Result<String> {
+pub(crate) fn sid_string(token: HANDLE) -> windows::core::Result<String> {
     let b = token_info::<TOKEN_USER>(token, TokenUser)?;
     let tu = unsafe { &*(b.as_ptr() as *const TOKEN_USER) };
     let mut p = PWSTR::null();
@@ -137,7 +137,7 @@ fn sid_string(token: HANDLE) -> windows::core::Result<String> {
     Ok(s)
 }
 
-fn profile_dir(token: HANDLE) -> Option<std::path::PathBuf> {
+pub(crate) fn profile_dir(token: HANDLE) -> Option<std::path::PathBuf> {
     let mut len = 0u32;
     unsafe {
         let _ = GetUserProfileDirectoryW(token, None, &mut len);
@@ -253,11 +253,19 @@ pub fn current_process_info() -> (bool, String) {
         return (false, String::new());
     }
     let tok = Token(t);
-    let elevated = token_info::<TOKEN_ELEVATION>(tok.0, TokenElevation)
-        .ok()
-        .and_then(|b| b.get(..4).map(|x| u32::from_ne_bytes(x.try_into().unwrap()) != 0))
-        .unwrap_or(false);
-    (elevated, sid_string(tok.0).unwrap_or_default())
+    (is_elevated(tok.0).unwrap_or(false), sid_string(tok.0).unwrap_or_default())
+}
+
+pub(crate) fn is_elevated(token: HANDLE) -> windows::core::Result<bool> {
+    let b = token_info::<TOKEN_ELEVATION>(token, TokenElevation)?;
+    Ok(u32::from_ne_bytes(b[..4].try_into().unwrap()) != 0)
+}
+
+#[cfg(test)]
+pub(crate) fn current_process_token() -> windows::core::Result<Token> {
+    let mut t = HANDLE::default();
+    unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_ACCESS_MASK(TOKEN_ALL_ACCESS.0), &mut t)? };
+    Ok(Token(t))
 }
 
 /// Windows にサインインしているユーザーの端末セッション ID（接続中・切断中）。

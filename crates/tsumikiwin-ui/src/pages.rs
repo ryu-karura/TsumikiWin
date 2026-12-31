@@ -1202,6 +1202,7 @@ pub fn Settings(
                         <span>{move || when().unwrap_or_else(|| "この起動方法では自動では実行しません（設定ファイルで無効、または開発用の起動）。「今すぐ実行」は使えます".into())}</span>
                     </div>
                 </div>
+                <crate::unattended::Unattended />
                 <Show when=move || !blocked>
                     <div class="minis">
                         <div class="mini"><span>"自動"</span><strong id="auto-count">{auto_count}</strong></div>
@@ -1302,7 +1303,7 @@ pub fn Settings(
                             <dt>"起動方法"</dt><dd>{move || start_type_label(status.get()["start_type"].as_str().unwrap_or(""))}</dd>
                         </Show>
                     </dl>
-                    <p class="sm muted">"サービスとして登録すると、画面アプリを閉じていてもコンテナの自動起動とスケジュールが動きます。どちらも、本人が Windows にサインインしている間だけ動きます（ロック中も動きます）。"</p>
+                    <p class="sm muted">"サービスとして登録すると、画面アプリを閉じていてもコンテナの自動起動とスケジュールが動きます。どちらも、本人が Windows にサインインしている間だけ動きます（ロック中も動きます）。「サインインしていない間も動かす」を有効にすると、サインアウト後も動きます。"</p>
                     <button id="open-service" on:click=move |_| on_open_service()>"サービス管理を開く →"</button>
                 </section>
                 <crate::update::UpdatePanel update=update />
@@ -1468,7 +1469,7 @@ pub fn Service() -> impl IntoView {
                 <ul class="facts">
                     <li><b>"常時動作"</b><span>"サービス本体は PC の起動時から動き、ブラウザー（https://localhost:47800/）からも使えます。この PC の Windows ユーザーがログインできます。"</span></li>
                     <li><b>"コンテナの自動起動"</b><span>"サービスの起動時と Windows へのサインイン時に、各ユーザーが「自動」にしたコンテナを本人の権限で起動します。"</span></li>
-                    <li><b>"サインインが必要な処理"</b><span>"コンテナの自動起動とスケジュールは、本人が Windows にサインインしている間だけ動きます（ロック中も動きます）。サインアウト中と、PC の起動後にまだサインインしていないときは動きません。"</span></li>
+                    <li><b>"サインインが必要な処理"</b><span>"コンテナの自動起動とスケジュールは、本人が Windows にサインインしている間だけ動きます（ロック中も動きます）。サインアウト中と、PC の起動後にまだサインインしていないときも動かすには、「設定」の「サインインしていない間も動かす」を有効にします。"</span></li>
                     <li><b>"必要な権限"</b><span>{move || if mode() == "service" { "この PC の管理者が「現在のユーザー」で接続するか、「別のユーザー」で「管理者モード」を選んでログインすると操作できます。" } else { "登録・解除・開始・停止・起動方法の変更には、管理者権限の確認（UAC）が出ます。" }}</span></li>
                     <li><b>"登録を解除しても残るもの"</b><span>"%ProgramFiles%\\TsumikiWin の設定・データ・ログ。"</span></li>
                 </ul>

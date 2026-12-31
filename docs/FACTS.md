@@ -2,6 +2,7 @@
 
 - 環境：wslc 3.0.5.0 / Windows 11 Pro 10.0.26300（2026-12-17 採取）
 - 方法：`tools/collect-wslc-facts.ps1`。通常権限（`-WithContainer` あり・なし）と管理者権限（`-WithContainer` なし）で実行
+- 7 章だけは、wslc 3.1.0.0 を、タスク スケジューラから起動して 2026-12-31 に確かめた（1 台の PC）
 - 未確認の項目は `PLAN.md` 2 章。採取し直して結果が変わったら、該当する行を書き換える（追記で重ねない）
 
 ## 1. 権限とセッション（V-01）
@@ -73,3 +74,12 @@
 - 症状：`wslc image pull` が `Get "https://registry-1.docker.io/v2/": net/http: TLS handshake timeout`（`E_FAIL`）で失敗する。Windows の `curl.exe` と通常の WSL（`wsl -e curl`）は成功する
 - 原因：Norton Safe Web が wslc セッションの VM の通信を妨害していた（利用者の報告）
 - 対処：Safe Web の一時無効化か、例外登録。Docker Hub では `registry-1.docker.io`、`auth.docker.io`、`production.cloudfront.docker.com`（利用者の報告）が必要
+
+## 7. サインインしていないユーザーでの動作
+
+- 一度もサインインしていない標準ユーザーの権限で、`image pull` に当たる取得と `container run --detach` ができる。起動したタスクが終わっても、コンテナは動き続ける（約 4 分後まで確認）。`127.0.0.1` に公開したポートにも接続できる
+- パスワードを保存しない方式（S4U）と、保存する方式で、結果は同じ
+- このとき `wslcsession.exe` と `wslrelay.exe` は、Windows セッション 0 で、そのユーザーの権限で動く。サインイン中の画面から使ったときは、そのユーザーの Windows セッションで動く
+- 管理者のユーザーの S4U のトークンは昇格している（`RunLevel` が `Limited` でも）。`TokenElevationType` は既定（1）で、UAC の対のトークンは無い。このままでは、普段のコンテナが一覧に出ない
+- そのトークンから `CreateRestrictedToken` の `LUA_TOKEN` で複製を作り、整合性レベルを「中」にすると、普段のコンテナが一覧に出る（サインイン中に、セッション 0 から確認）
+- ユーザーのプロセスがすべて終わっても、プロファイルは 1 時間以上読み込まれたままだった（原因は未特定）

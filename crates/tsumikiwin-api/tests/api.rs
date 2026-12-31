@@ -1083,9 +1083,9 @@ async fn schedule_tick_runs_due_and_handles_missed() {
         store.add_schedule(&user.sid, &s.to_string(), Some(due)).unwrap()
     };
     let (future, on_time, missed, caught) = (add(now + 60, false), add(now - 5, false), add(now - 7300, false), add(now - 7300, true));
-    assert!(store.schedule_due(now));
+    assert_eq!(store.schedule_due(now).len(), 1);
     tick(&st, &user, now);
-    assert!(!store.schedule_due(now)); // すべて次回に進んだ
+    assert!(store.schedule_due(now).is_empty()); // すべて次回に進んだ
     tick(&st, &user, now); // 2 重には実行しない
     for _ in 0..200 {
         if [on_time, caught].iter().all(|i| store.schedule_runs(&user.sid, *i, 9).iter().any(|r| r.outcome == "success")) {
@@ -1456,4 +1456,180 @@ async fn current_user_who_is_admin_manages_service_without_elevating_wslc() {
         assert_eq!(call(&a, "POST", "/api/update/apply", s, c, Some(update.clone())).await.status, StatusCode::FORBIDDEN);
         assert!(up.applied.lock().unwrap().is_empty());
     }
+}
+
+/// パスワードなしのトークン。`fail` のときは作れない。
+#[derive(Default)]
+struct FakeS4u {
+    fail: std::sync::atomic::AtomicBool,
+    calls: std::sync::atomic::AtomicUsize,
+}
+impl tsumikiwin_api::unattended::UnattendedLogon for FakeS4u {
+    fn check(&self, sid: &str) -> Result<(), String> {
+        if sid.contains("domain") {
+            Err("ローカルアカウントだけ".into())
+        } else {
+            Ok(())
+        }
+    }
+    fn logon(&self, sid: &str) -> tsumikiwin_api::BoxFuture<'_, Result<winauth::UserContext, String>> {
+        use std::sync::atomic::Ordering::SeqCst;
+        self.calls.fetch_add(1, SeqCst);
+        let r = if self.fail.load(SeqCst) { Err("権利がありません".to_string()) } else { Ok(plain_user(sid, true)) };
+        Box::pin(async move { r })
+    }
+}
+fn plain_user(sid: &str, s4u: bool) -> winauth::UserContext {
+    let identity = wslc_runner::Identity { account: "rt".into(), token: 0, profile_dir: None, remote: None };
+    let mut u = winauth::UserContext::new(sid.into(), "rt".into(), "rt", false, false, identity, Box::new(()));
+    u.s4u = s4u;
+    u
+}
+
+#[derive(Default)]
+struct AuditLog(std::sync::Mutex<Vec<String>>);
+impl tsumikiwin_api::AuditSink for AuditLog {
+    fn record(&self, ev: tsumikiwin_api::AuditEvent) {
+        self.0.lock().unwrap().push(ev.to_string());
+    }
+}
+impl AuditLog {
+    fn take(&self) -> Vec<String> {
+        std::mem::take(&mut self.0.lock().unwrap())
+    }
+}
+
+fn unattended_app(enabled: bool) -> (Arc<AppState>, axum::Router, Arc<FakeS4u>, Arc<AuditLog>) {
+    let (s4u, audit) = (Arc::new(FakeS4u::default()), Arc::new(AuditLog::default()));
+    let cfg = ApiConfig { secure_cookie: false, autostart_retry: vec![], unattended_enabled: enabled, ..Default::default() };
+    let runner = Runner::new(StdSpawner, env!("CARGO_BIN_EXE_fake-wslc"), 4);
+    let st = AppState::new(cfg, Arc::new(DevAuthenticator), Arc::new(runner), Arc::new(Store::memory().unwrap()), audit.clone(), None);
+    st.unattended.provide(s4u.clone());
+    (st.clone(), router(st), s4u, audit)
+}
+
+#[tokio::test]
+async fn unattended_is_enabled_only_after_a_successful_trial() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let (st, a, s4u, audit) = unattended_app(true);
+    let (sid, csrf) = login(&a, "rt", false).await;
+    let me = "S-1-5-21-dev-rt";
+    let path = "/api/unattended";
+    let on = || Some(json!({ "enabled": true }));
+    let g = call(&a, "GET", path, Some(&sid), None, None).await.body;
+    assert_eq!((&g["available"], &g["enabled"], &g["last"]), (&json!(true), &json!(false), &Value::Null), "初期値は無効");
+    assert_eq!(call(&a, "PUT", path, Some(&sid), None, on()).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(s4u.calls.load(SeqCst), 0);
+
+    // 試して失敗したら、登録しない
+    s4u.fail.store(true, SeqCst);
+    let r = call(&a, "PUT", path, Some(&sid), Some(&csrf), on()).await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(r.body["error"].as_str().unwrap().contains("権利がありません"), "{:?}", r.body);
+    assert!(!st.store.unattended(me));
+    assert_eq!(call(&a, "GET", path, Some(&sid), None, None).await.body["last"]["ok"], false);
+
+    s4u.fail.store(false, SeqCst);
+    audit.take();
+    assert_eq!(call(&a, "PUT", path, Some(&sid), Some(&csrf), on()).await.status, StatusCode::OK);
+    assert_eq!(st.store.unattended_users(), [me]);
+    // ほかの人の分は変わらない
+    let (other, _) = login(&a, "other", false).await;
+    assert_eq!(call(&a, "GET", path, Some(&other), None, None).await.body["enabled"], false);
+    // 管理者モードでは変えられない
+    let (asid, acsrf) = login(&a, "root-admin", true).await;
+    assert_eq!(call(&a, "GET", path, Some(&asid), None, None).await.body["available"], false);
+    assert_eq!(call(&a, "PUT", path, Some(&asid), Some(&acsrf), on()).await.status, StatusCode::CONFLICT);
+
+    assert_eq!(call(&a, "PUT", path, Some(&sid), Some(&csrf), Some(json!({ "enabled": false }))).await.status, StatusCode::OK);
+    assert!(st.store.unattended_users().is_empty());
+    let log = audit.take().join("\n");
+    assert!(log.contains("action=unattended enable") && log.contains("action=unattended disable"), "{log}");
+}
+
+#[tokio::test]
+async fn unattended_is_refused_where_it_cannot_work() {
+    let refused = |a: axum::Router, user: &'static str| async move {
+        let (sid, csrf) = login(&a, user, false).await;
+        let g = call(&a, "GET", "/api/unattended", Some(&sid), None, None).await.body;
+        assert_eq!(g["available"], false);
+        let r = call(&a, "PUT", "/api/unattended", Some(&sid), Some(&csrf), Some(json!({ "enabled": true }))).await;
+        assert_eq!(r.status, StatusCode::CONFLICT);
+        g["reason"].as_str().unwrap().to_string()
+    };
+    assert!(refused(app(), "rt").await.contains("サービス"));
+    assert!(refused(unattended_app(true).1, "domain-user").await.contains("ローカルアカウント"));
+    let (st, a, s4u, _) = unattended_app(false);
+    assert!(refused(a, "rt").await.contains("config.toml"));
+    // 有効にした後に、設定ファイルで止めたとき
+    let me = "S-1-5-21-dev-rt";
+    st.store.set_unattended(me, Some(1)).unwrap();
+    assert!(!tsumikiwin_api::unattended::is_enabled(&st, me));
+    assert!(tsumikiwin_api::unattended::user_for(&st, me, None).await.unwrap().is_none());
+    assert_eq!(s4u.calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn unattended_autostart_picks_the_right_token() {
+    use std::sync::atomic::Ordering::SeqCst;
+    use tsumikiwin_api::{autostart::Trigger, unattended::autostart};
+    let (st, _, s4u, audit) = unattended_app(true);
+    let me = "S-1-rt";
+    let signed_in = || Some(Arc::new(plain_user(me, false)));
+    st.store.set_autostart(me, &["db".into()]).unwrap();
+
+    // 無効の人：サインイン中だけ、そのトークン
+    autostart(&st, me, None, Trigger::ServiceStart).await;
+    assert!(audit.take().is_empty());
+    autostart(&st, me, signed_in(), Trigger::Logon).await;
+    assert_eq!(audit.take(), ["user=rt action=container autostart target=db result=success"]);
+    assert_eq!(s4u.calls.load(SeqCst), 0);
+
+    // 有効の人：サインイン中でも、パスワードなしのトークン
+    st.store.set_unattended(me, Some(1)).unwrap();
+    for u in [None, signed_in()] {
+        autostart(&st, me, u, Trigger::Logoff).await;
+        assert_eq!(audit.take(), ["user=rt action=container autostart target=db result=success logon=s4u"]);
+    }
+
+    // 作れないとき：サインイン中なら続ける。していなければ失敗として残す
+    s4u.fail.store(true, SeqCst);
+    autostart(&st, me, signed_in(), Trigger::Logon).await;
+    assert_eq!(audit.take(), ["user=rt action=container autostart target=db result=success"]);
+    autostart(&st, me, None, Trigger::ServiceStart).await;
+    assert_eq!(audit.take(), ["user=S-1-rt action=container autostart target= result=failure: 権利がありません logon=s4u"]);
+}
+
+#[tokio::test]
+async fn unattended_schedule_runs_or_records_the_failure() {
+    use std::sync::atomic::Ordering::SeqCst;
+    use tsumikiwin_api::schedule::run_due;
+    let (st, _, s4u, audit) = unattended_app(true);
+    let me = "S-1-rt";
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+    let add = || st.store.add_schedule(me, &schedule("stop", &["web"], "").to_string(), Some(now - 5)).unwrap();
+    let id = add();
+    // 無効で、サインインもしていなければ、予定を残したまま何もしない
+    run_due(&st, &[]).await;
+    assert_eq!(st.store.schedule_due(now), [me]);
+
+    st.store.set_unattended(me, Some(1)).unwrap();
+    s4u.fail.store(true, SeqCst);
+    run_due(&st, &[]).await;
+    let runs = st.store.schedule_runs(me, id, 9);
+    assert_eq!((runs.len(), runs[0].outcome.as_str(), runs[0].message.as_str()), (1, "failure", "権利がありません"));
+    assert!(st.store.schedule_due(now).is_empty(), "同じ予定を繰り返さない");
+    assert!(audit.take()[0].ends_with("logon=s4u"));
+
+    s4u.fail.store(false, SeqCst);
+    let id = add();
+    run_due(&st, &[]).await;
+    for _ in 0..200 {
+        if st.store.schedule_runs(me, id, 9).iter().any(|r| r.outcome == "success") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(st.store.schedule_runs(me, id, 9)[0].outcome, "success");
+    assert!(audit.take().iter().any(|l| l.contains("action=schedule run") && l.ends_with("result=success logon=s4u")));
 }

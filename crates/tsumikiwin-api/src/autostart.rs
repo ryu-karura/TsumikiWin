@@ -10,9 +10,10 @@ use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
+use winauth::UserContext;
 use wslc_commands as c;
 use wslc_model::{parse_list, ContainerSummary};
-use wslc_runner::{CancelToken, Identity, Outcome};
+use wslc_runner::{CancelToken, Outcome};
 
 /// 何をきっかけに自動起動したか。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -22,6 +23,8 @@ pub enum Trigger {
     ServiceStart,
     /// Windows へのサインイン時（サービス稼働中）
     Logon,
+    /// Windows からのサインアウト時（サインインしていない間も動かす人だけ）
+    Logoff,
     /// 画面アプリ（単体モード）・開発用コンソールの起動時
     AppStart,
     /// 設定画面の「今すぐ実行」
@@ -33,6 +36,7 @@ impl Trigger {
         match self {
             Trigger::ServiceStart => "サービス起動時",
             Trigger::Logon => "Windows サインイン時",
+            Trigger::Logoff => "Windows サインアウト時",
             Trigger::AppStart => "アプリ起動時",
             Trigger::Manual => "手動実行",
         }
@@ -83,23 +87,24 @@ fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
-fn first_line(s: &str) -> String {
+pub(crate) fn first_line(s: &str) -> String {
     let l = s.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
     l.chars().take(300).collect()
 }
 
 /// 実行して、そのユーザーの画面下のコンソールにも記録する（自動起動は通常の権限だけ）。
-async fn run_logged(state: &AppState, sid: &str, identity: &Identity, cmd: wslc_runner::WslcCommand) -> wslc_runner::CommandResult {
-    let key = crate::console::key(sid, false);
+pub(crate) async fn run_logged(state: &AppState, user: &UserContext, cmd: wslc_runner::WslcCommand) -> wslc_runner::CommandResult {
+    let key = crate::console::key(&user.sid, false);
     let seq = state.console.begin(&key, "autostart", &cmd);
-    let r = state.exec.run(identity, cmd, CancelToken::new()).await;
+    let r = state.exec.run(&user.identity, cmd, CancelToken::new()).await;
     state.console.finish_result(&key, seq, &r);
     r
 }
 
-/// `sid` のユーザーの自動起動コンテナを、本人の `identity` で順に起動する。
+/// `user` の自動起動コンテナを、本人のトークンで順に起動する。
 /// 対象が無いとき・同じユーザーで実行中のときは何もしないで `None`。
-pub async fn run_for(state: &Arc<AppState>, sid: &str, account: &str, identity: &Identity, trigger: Trigger) -> Option<Report> {
+pub async fn run_for(state: &Arc<AppState>, user: &UserContext, trigger: Trigger) -> Option<Report> {
+    let (sid, account) = (user.sid.as_str(), user.account.as_str());
     let names = state.store.autostart(sid);
     if names.is_empty() {
         return None;
@@ -112,7 +117,7 @@ pub async fn run_for(state: &Arc<AppState>, sid: &str, account: &str, identity: 
 
     // 現在の状態（取れなければ全件 start を試す）
     let known: Option<Vec<ContainerSummary>> = {
-        let r = run_logged(state, sid, identity, c::container_list(true)).await;
+        let r = run_logged(state, user, c::container_list(true)).await;
         if r.outcome.is_ok() {
             parse_list(&r.stdout).ok()
         } else {
@@ -160,7 +165,7 @@ pub async fn run_for(state: &Arc<AppState>, sid: &str, account: &str, identity: 
                     break;
                 }
             };
-            let r = run_logged(state, sid, identity, cmd).await;
+            let r = run_logged(state, user, cmd).await;
             if r.outcome.is_ok() {
                 ok = true;
                 message = "起動しました".into();
@@ -185,6 +190,7 @@ pub async fn run_for(state: &Arc<AppState>, sid: &str, account: &str, identity: 
             target: name.clone(),
             result: if ok { "success".into() } else { format!("failure: {message}") },
             remote: None,
+            s4u: user.s4u,
         });
         items.push(Item { name, ok, attempts, message });
     }

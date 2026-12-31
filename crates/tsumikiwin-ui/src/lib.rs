@@ -12,6 +12,7 @@ mod remote;
 mod schedule;
 mod secrets;
 mod terminal;
+mod unattended;
 mod update;
 
 use api::call;

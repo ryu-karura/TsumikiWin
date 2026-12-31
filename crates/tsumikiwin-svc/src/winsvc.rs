@@ -41,17 +41,20 @@ fn service_main(_args: Vec<OsString>) {
 
 fn run_service() -> Result<()> {
     let (stop_tx, stop_rx) = mpsc::channel::<()>();
-    // Windows へのサインインをコンテナの自動起動に渡す
-    let (logon_tx, logon_rx) = tokio::sync::mpsc::unbounded_channel::<u32>();
+    // Windows へのサインインとサインアウトをコンテナの自動起動に渡す
+    let (logon_tx, logon_rx) = tokio::sync::mpsc::unbounded_channel::<crate::SessionEvent>();
     let handle = service_control_handler::register(NAME, move |c| match c {
         ServiceControl::Stop | ServiceControl::Shutdown => {
             let _ = stop_tx.send(());
             ServiceControlHandlerResult::NoError
         }
         ServiceControl::SessionChange(p) => {
-            if p.reason == SessionChangeReason::SessionLogon {
-                let _ = logon_tx.send(p.notification.session_id);
-            }
+            let id = p.notification.session_id;
+            let _ = match p.reason {
+                SessionChangeReason::SessionLogon => logon_tx.send(crate::SessionEvent::Logon(id)),
+                SessionChangeReason::SessionLogoff => logon_tx.send(crate::SessionEvent::Logoff(id)),
+                _ => Ok(()),
+            };
             ServiceControlHandlerResult::NoError
         }
         ServiceControl::Interrogate => ServiceControlHandlerResult::NoError,

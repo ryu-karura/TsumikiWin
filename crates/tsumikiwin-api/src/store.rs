@@ -133,6 +133,7 @@ CREATE TABLE IF NOT EXISTS run_template (sid TEXT NOT NULL, name TEXT NOT NULL, 
 CREATE TABLE IF NOT EXISTS connection (
   id INTEGER PRIMARY KEY AUTOINCREMENT, sid TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('local', 'ssh')),
   label TEXT NOT NULL, json TEXT NOT NULL, registered INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS unattended (sid TEXT PRIMARY KEY, enabled_at INTEGER NOT NULL);
 CREATE UNIQUE INDEX IF NOT EXISTS connection_local ON connection (sid) WHERE kind = 'local';
 CREATE INDEX IF NOT EXISTS connection_sid ON connection (sid, id);
 PRAGMA user_version = 1;
@@ -258,6 +259,31 @@ impl Store {
         let found =
             c.query_row("SELECT 1 FROM connection WHERE sid = ?1 AND id = ?2 AND kind = 'ssh'", params![sid, id], |_| Ok(())).optional()?;
         found.ok_or(StoreError::NotFound)
+    }
+
+    // ---------- サインインしていない間の動作 ----------
+
+    pub fn unattended(&self, sid: &str) -> bool {
+        self.common
+            .lock()
+            .unwrap()
+            .query_row("SELECT EXISTS (SELECT 1 FROM unattended WHERE sid = ?1)", params![sid], |r| r.get(0))
+            .unwrap_or(false)
+    }
+    /// 有効にしたユーザーの SID（有効にした順）。
+    pub fn unattended_users(&self) -> Vec<String> {
+        let c = self.common.lock().unwrap();
+        let Ok(mut st) = c.prepare("SELECT sid FROM unattended ORDER BY enabled_at, sid") else { return vec![] };
+        st.query_map([], |r| r.get(0)).map(|it| it.flatten().collect()).unwrap_or_default()
+    }
+    /// `enabled_at` は有効にした時刻。`None` で無効にする。
+    pub fn set_unattended(&self, sid: &str, enabled_at: Option<i64>) -> Result<()> {
+        let c = self.common.lock().unwrap();
+        match enabled_at {
+            Some(t) => c.execute("INSERT OR REPLACE INTO unattended (sid, enabled_at) VALUES (?1, ?2)", params![sid, t])?,
+            None => c.execute("DELETE FROM unattended WHERE sid = ?1", params![sid])?,
+        };
+        Ok(())
     }
 
     // ---------- 接続ごとのデータベース ----------
@@ -438,16 +464,17 @@ impl Store {
             Ok(found)
         })
     }
-    /// 予定の時刻を過ぎたスケジュールがあるか（全ユーザー）。開けないデータベースは飛ばす。
-    pub fn schedule_due(&self, now: i64) -> bool {
+    /// 予定の時刻を過ぎたスケジュールがあるユーザーの SID。開けないデータベースは飛ばす。
+    pub fn schedule_due(&self, now: i64) -> Vec<String> {
         let sids: Vec<String> = {
             let c = self.common.lock().unwrap();
-            let Ok(mut st) = c.prepare("SELECT sid FROM connection WHERE kind = 'local'") else { return false };
+            let Ok(mut st) = c.prepare("SELECT sid FROM connection WHERE kind = 'local'") else { return vec![] };
             st.query_map([], |r| r.get(0)).map(|it| it.flatten().collect()).unwrap_or_default()
         };
-        sids.iter().any(|sid| {
+        let due = |sid: &String| {
             self.read(sid, |c, _| c.query_row("SELECT EXISTS (SELECT 1 FROM schedule WHERE next_run <= ?1)", params![now], |r| r.get(0)))
-        })
+        };
+        sids.into_iter().filter(due).collect()
     }
     /// 予定 `due` を引き受けて次回に進める。読み取った後に変更・削除されていれば `false`（実行しない）。
     pub fn claim_schedule(&self, scope: &str, row: &ScheduleRow, next_run: Option<i64>) -> Result<bool> {
