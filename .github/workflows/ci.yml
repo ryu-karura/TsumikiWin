@@ -39,7 +39,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       # 本番構成（dev-auth なし）で Windows 実装（CreateProcessAsUserW・LogonUserW・SCM）を検査
       - run: cargo clippy -p wslc-runner -p winauth -p tsumikiwin-svc --all-targets
-      - run: cargo test -p wslc-model -p wslc-commands -p wslc-runner -p tsumikiwin-api -p tsumikiwin-svc
+      - run: cargo test -p wslc-model -p wslc-commands -p wslc-runner -p winauth -p tsumikiwin-api -p tsumikiwin-svc
 
   wasm-ui:
     name: Web UI（wasm32）
@@ -53,6 +53,8 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy -p tsumikiwin-ui --target wasm32-unknown-unknown
+      # 画面に触れない部分のテスト（実行環境のターゲットで動かす）
+      - run: cargo test -p tsumikiwin-ui
       - uses: taiki-e/install-action@v2
         with:
           tool: trunk,wasm-bindgen-cli
@@ -69,6 +71,7 @@ jobs:
           toolchain: "1.100"
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy -p tsumikiwin-desktop -- -D warnings
+      - run: cargo test -p tsumikiwin-desktop
 
   deny:
     name: cargo-deny（ライセンス・脆弱性・禁止クレート）

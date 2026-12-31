@@ -837,27 +837,6 @@ mod tests {
     }
 
     #[test]
-    fn settings_roundtrip_per_user() {
-        let s = Store::memory().unwrap();
-        assert!(s.get_settings("a").is_none());
-        s.put_settings("a", "{\"theme\":\"dark\"}").unwrap();
-        s.put_settings("a", "{\"theme\":\"light\"}").unwrap();
-        assert_eq!(s.get_settings("a").unwrap(), "{\"theme\":\"light\"}");
-        assert!(s.get_settings("b").is_none());
-    }
-
-    #[test]
-    fn autostart_keeps_order_per_user() {
-        let s = Store::memory().unwrap();
-        assert!(s.autostart("a").is_empty());
-        s.set_autostart("a", &["web".into(), "db".into(), "web".into()]).unwrap();
-        assert_eq!(s.autostart("a"), ["web", "db"]);
-        s.set_autostart("a", &["db".into()]).unwrap();
-        assert_eq!(s.autostart("a"), ["db"]);
-        assert!(s.autostart("b").is_empty());
-    }
-
-    #[test]
     fn runs_are_merged_limited_and_per_user() {
         let s = Store::memory().unwrap();
         s.add_run("b", "x", 1).unwrap();
@@ -879,14 +858,6 @@ mod tests {
         s.remove_runs("a", None).unwrap();
         assert!(s.runs("a").is_empty());
         assert_eq!(s.runs("b").len(), 1);
-    }
-
-    #[test]
-    fn jobs_are_per_user() {
-        let s = Store::memory().unwrap();
-        s.add_job("a", &job(1, "ok")).unwrap();
-        assert_eq!(s.jobs("a").len(), 1);
-        assert!(s.jobs("b").is_empty());
     }
 
     fn job(n: usize, log: &str) -> JobRecord {

@@ -46,6 +46,7 @@ Web UI。Leptos 0.8 の CSR を wasm32 にビルドし（`trunk build`）、`tsu
 
 ```bash
 cargo clippy -p tsumikiwin-ui --target wasm32-unknown-unknown
+cargo test -p tsumikiwin-ui                # 画面に触れない部分のテスト
 (cd crates/tsumikiwin-ui && trunk build)   # dist/ を作り直してから tsumikiwin-svc をビルドする
 ```
 

@@ -33,6 +33,7 @@ cargo fmt --all -- --check
 cargo clippy --workspace --exclude tsumikiwin-ui --exclude tsumikiwin-desktop --all-targets --features tsumikiwin-svc/dev-auth
 cargo test  --workspace --exclude tsumikiwin-ui --exclude tsumikiwin-desktop --features tsumikiwin-svc/dev-auth
 cargo clippy -p tsumikiwin-ui --target wasm32-unknown-unknown
+cargo test  -p tsumikiwin-ui
 ```
 
 - `tsumikiwin-desktop` は Linux では GTK と WebKitGTK が無いとビルドできない。desktop と Windows 固有のコード（`#[cfg(windows)]`）は、Windows か GitHub Actions の Windows ジョブで確認する
