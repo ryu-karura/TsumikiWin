@@ -3,8 +3,9 @@
 //! - ID が `bad` で始まる対象は失敗（stderr に理由、終了コード 1）。それ以外は ID を stdout に出す
 //! - `hang` を含む引数があれば無期限に待つ
 //! - `utf16` を含む引数があれば UTF-16LE（BOM 付き）で出力する
-//! - コンテナは実行中の `web` と停止中の `db`。状態は持たない（操作しても変わらない）
+//! - コンテナは実行中の `web` と停止中の `db`（`on-failure:3` で 3 回再起動して中止した状態）。状態は持たない（操作しても変わらない）
 //! - `container exec <ID> /bin/sh -c <行>` は行をそのまま出力する。行が `exit <n>` ならその終了コードで終わる。`now` なら毎回違う値を出す
+//! - `container exec <ID> cat /proc/net/tcp …` は、80 番の待ち受けだけの一覧
 //! - `container exec --interactive --tty <ID> <シェル>` は対話端末。打った行を `exec: <行>` と返す。`err <文字>` は標準エラーにも出す。`exit <n>` で終わり、`size` は端末の大きさを出す（Windows のみ）
 //! - 最初の引数が `pty-host`・`ssh-client` なら、対話端末・SSH の補助プロセスとして動く（`wslc_runner::run_host_if_requested`）
 //! - シークレットは `db_password` があり、`web` と `db` が使う。書き込みは標準入力の長さが合うときだけ成功する
@@ -25,14 +26,14 @@ fn out(args: &[String], s: &str) {
     let _ = o.flush();
 }
 
-/// 停止中の `db`（ID `bbbb2222`）と、それ以外（実行中の `web`）。互いのポートを環境変数で指す。
+/// 停止中の `db`（ID `bbbb2222`）と、それ以外（実行中の `web`）。互いのポートを環境変数で指すが、つながってはいない。公開ポートの場所は実機 3.1.0.0 と同じ。
 fn inspect(id: &str) -> String {
     if id == "bbbb2222" || id == "db" {
         format!(
             concat!(
-                "[{{\"Id\":\"{}\",\"Name\":\"/db\",\"State\":{{\"Running\":false}},",
+                "[{{\"Id\":\"{}\",\"Name\":\"/db\",\"RestartCount\":3,\"State\":{{\"Running\":false,\"ExitCode\":1,\"StartedAt\":\"2026-01-01T00:00:00Z\"}},",
                 "\"Config\":{{\"Image\":\"postgres\",\"Env\":[\"PATH=/usr/bin\",\"HOOK=http://web:80/hook\"],\"ExposedPorts\":{{\"5432/tcp\":{{}}}}}},",
-                "\"HostConfig\":{{\"RestartPolicy\":{{\"Name\":\"always\"}},\"Memory\":536870912}},",
+                "\"HostConfig\":{{\"RestartPolicy\":{{\"Name\":\"on-failure\",\"MaximumRetryCount\":3}},\"Memory\":536870912}},",
                 "\"Mounts\":[{{\"Type\":\"volume\",\"Name\":\"data\",\"Destination\":\"/var/lib/postgresql/data\",\"RW\":true}},{{\"Type\":\"volume\",\"Name\":\"tsw-secret-db_password\",\"Destination\":\"/run/secrets/db_password\",\"RW\":false}}],",
                 "\"NetworkSettings\":{{\"Networks\":{{\"backend\":{{}}}}}}}}]\n"
             ),
@@ -43,9 +44,9 @@ fn inspect(id: &str) -> String {
             concat!(
                 "[{{\"Id\":\"{}\",\"Name\":\"/web\",\"State\":{{\"Running\":true}},",
                 "\"Config\":{{\"Image\":\"nginx\",\"Env\":[\"A=1\",\"DATABASE_URL=postgres://app:himitsu@db:5432/app\"]}},",
-                "\"HostConfig\":{{\"PortBindings\":{{\"80/tcp\":[{{\"HostPort\":\"8080\"}}]}}}},",
+                "\"HostConfig\":{{}},\"Ports\":{{\"80/tcp\":[{{\"HostIp\":\"0.0.0.0\",\"HostPort\":\"8080\"}}]}},",
                 "\"Mounts\":[{{\"Type\":\"bind\",\"Source\":\"C:\\\\work\\\\site\",\"Destination\":\"/usr/share/nginx/html\",\"RW\":false}},{{\"Type\":\"volume\",\"Name\":\"tsw-secret-db_password\",\"Destination\":\"/run/secrets/db_password\",\"RW\":false}}],",
-                "\"NetworkSettings\":{{\"Networks\":{{\"backend\":{{}},\"bridge\":{{}}}}}}}}]\n"
+                "\"NetworkSettings\":{{\"Networks\":{{\"backend\":{{\"IPAddress\":\"172.18.0.3\"}},\"bridge\":{{}}}}}}}}]\n"
             ),
             id
         )
@@ -185,6 +186,10 @@ fn main() {
             }
         }
         ["container", "exec", "--interactive", "--tty", _, sh] => shell(sh),
+        // 80 番の待ち受けだけ
+        ["container", "exec", _, "cat", "/proc/net/tcp", ..] => {
+            out(&args, "  sl  local_address rem_address   st\n   0: 00000000:0050 00000000:0000 0A\n")
+        }
         ["container", "exec", _, "/bin/sh", "-c", line] => {
             if *line == "now" {
                 let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap();

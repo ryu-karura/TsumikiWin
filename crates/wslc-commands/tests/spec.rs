@@ -44,6 +44,7 @@ fn samples() -> Vec<(&'static str, WslcCommand)> {
         ("container_logs", c::container_logs("ID", true, 1000, true).unwrap()),
         ("container_exec", c::container_exec("ID", "/bin/sh").unwrap()),
         ("container_exec_line", c::container_exec_line("ID", "LINE").unwrap()),
+        ("container_sockets", c::container_sockets("ID").unwrap()),
         ("container_export", c::container_export("ID", "/FILE").unwrap()),
         ("container_cp", c::container_cp("SRC", "DST").unwrap()),
         ("container_run", c::container_run(&run, false).unwrap()),

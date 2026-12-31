@@ -11,9 +11,11 @@ mod metrics;
 mod migrate;
 mod recreate;
 mod remote;
+pub mod restarts;
 pub mod schedule;
 mod secrets;
 pub mod session;
+mod sockets;
 pub mod store;
 pub mod unattended;
 pub mod update;
@@ -374,7 +376,6 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/containers/{id}/recreate", get(h::container_recreate_spec))
         .route("/containers/{id}/configure", post(map::configure))
         .route("/map", get(map::get))
-        .route("/map/links", axum::routing::put(map::put_links))
         .route("/templates", get(h::templates_get).put(h::templates_put).delete(h::templates_delete))
         .route("/run-history", get(h::run_history_get).delete(h::run_history_delete))
         .route("/containers/{id}/logs", get(ws::container_logs))

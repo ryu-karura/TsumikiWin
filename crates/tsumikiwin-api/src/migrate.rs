@@ -401,8 +401,8 @@ mod tests {
         assert_eq!(titles(&format!("S-1|{orphan}|docker")), ["c"]);
         assert_eq!(titles("S-10"), ["other"]);
         assert_eq!((s.runs("S-1").len(), s.exports(&format!("S-1|{dev}|docker"), "volume").len()), (1, 1));
-        assert_eq!((s.links("S-1", false)["web"][0].port, s.links("S-1", true)["web"][0].port), (1, 2));
-        assert_eq!(s.links(&format!("S-1|{dev}|podman"), false)["p"][0].port, 3);
+        assert_eq!((s.link_ports("S-1", false), s.link_ports("S-1", true)), (vec![1], vec![2]));
+        assert_eq!(s.link_ports(&format!("S-1|{dev}|podman"), false), [3]);
         assert_eq!((s.autostart("S-1"), s.autostart_delays("S-1")["web"]), (vec!["web".to_string()], 5));
         assert_eq!((s.schedules("S-1")[0].id, s.schedules("S-10")[0].id), (7, 4));
         assert_eq!(s.schedule_runs("S-1", 7, 9)[0].outcome, "interrupted");

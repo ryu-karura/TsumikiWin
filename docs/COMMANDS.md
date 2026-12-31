@@ -22,8 +22,7 @@
 ### 接続図（`map`）
 | 表示・操作 | API | 使うコマンド |
 |---|---|---|
-| 図の表示 | `GET /map` | `container_list`、`image_list`、`network_list`、`volume_list`、コンテナごとの `container_inspect`、イメージごとの `image_inspect` |
-| 通信の登録 | `PUT /map/links` | なし（データベース） |
+| 図の表示 | `GET /map` | `container_list`、`image_list`、`network_list`、`volume_list`、コンテナごとの `container_inspect`、イメージごとの `image_inspect`、起動中のコンテナごとの `container_sockets` |
 | ネットワークの接続・切断 | `POST /containers/{id}/configure` | `container_inspect`、`network_connect` |
 | 設定の変更（作り直し） | `POST /containers/{id}/configure` | `container_inspect`、`image_inspect`、`container_action`（stop → remove → start）、`container_run`（create）、`network_connect` |
 
@@ -104,7 +103,7 @@
 | ログイン・ログアウト | `POST /auth/login`、`POST /auth/current`、`GET /auth/options`、`POST /auth/logout`、`GET /auth/me` | なし |
 | 稼働状態のランプと版（30 秒ごと） | `GET /system/info`、`GET /system/version` | `system_info`、`version` |
 | 自動起動の設定 | `GET /autostart`、`PUT /autostart`、`PUT /autostart/container` | なし（データベース） |
-| 自動起動（今すぐ実行と、起動時の実行） | `POST /autostart/run` | `container_action`（start） |
+| 自動起動（今すぐ実行と、起動時の実行） | `POST /autostart/run` | `container_list`、`container_action`（start）、`container_inspect`（再起動の確認。5 分ごとにも行う。`RUNTIME.md` 6 章） |
 | サインインしていない間の動作（`RUNTIME.md` 5 章） | `GET /unattended`、`PUT /unattended` | 有効にするときだけ `container_list`（確認） |
 | 画面の設定 | `GET /settings/user`、`PUT /settings/user`、`PATCH /settings/user` | なし（データベース） |
 | 保存データの一覧・削除 | `GET /data`、`DELETE /data` | なし（データベース） |
@@ -134,6 +133,7 @@
 | `container_logs` | `wslc container logs --follow --timestamps --tail 1000 ID` | `docker container logs --follow --timestamps --tail 1000 ID` | `podman container logs --follow --timestamps --tail 1000 ID` | 同じ |
 | `container_exec` | `wslc container exec --interactive --tty ID /bin/sh` | `docker container exec --interactive --tty ID /bin/sh` | `podman container exec --interactive --tty ID /bin/sh` | 同じ |
 | `container_exec_line` | `wslc container exec ID /bin/sh -c LINE` | `docker container exec ID /bin/sh -c LINE` | `podman container exec ID /bin/sh -c LINE` | 同じ |
+| `container_sockets` | `wslc container exec ID cat /proc/net/tcp /proc/net/tcp6` | `docker container exec ID cat /proc/net/tcp /proc/net/tcp6` | `podman container exec ID cat /proc/net/tcp /proc/net/tcp6` | 同じ。IPv6 が無効なら `tcp6` が無く終了コードは 1 になるが、読めた分を使う |
 | `container_export` | `wslc container export --output /FILE ID` | `docker container export --output /FILE ID` | `podman container export --output /FILE ID` | 同じ |
 | `container_cp` | `wslc container cp -- SRC DST` | `docker container cp -- SRC DST` | `podman container cp -- SRC DST` | 同じ |
 | `container_run` | `wslc container run --detach --name NAME --publish 8080:80 --volume VOL:/data --env K=V --restart always --rm --gpus all --cpus 1.5 --memory 512m IMAGE CMD` | `docker container run --detach --name NAME --publish 8080:80 --volume VOL:/data --env K=V --restart always --rm --gpus all --cpus 1.5 --memory 512m IMAGE CMD` | `podman container run --network bridge --detach --name NAME --publish 8080:80 --volume VOL:/data --env K=V --restart always --rm --device nvidia.com/gpu=all --cpus 1.5 --memory 512m IMAGE CMD` | podman はネットワークを指定し、GPU の指定が違う |
@@ -245,6 +245,7 @@ podman だけの違い：
 | ファイル・フォルダのパス | この PC（`C:\…`） | 接続先（`/…`） | 接続先（`/…`） |
 | 権限の範囲 | ユーザーごとのセッションとストレージ | 接続先の全員で共有。ほかの人が作ったコンテナも見える | ログインしたユーザーごと。root のコンテナは、root でログインしたときだけ見える |
 | 自動起動 | 設定で「自動」にしたコンテナを TsumikiWin が起動する | Docker Engine が再起動ポリシーで起動する | `podman-restart` サービスが、再起動ポリシーが `always` のコンテナを起動する |
+| 異常終了したときの再起動 | `wslc` が再起動ポリシーで行う | Docker Engine が再起動ポリシーで行う | Podman が再起動ポリシーで行う |
 | 1 回の操作にかかる時間 | プロセスの起動だけ | SSH の接続が毎回加わる | docker と同じ |
 | 端末のログアウト後 | ― | 動き続ける | root 以外のコンテナは止まることがある（`loginctl enable-linger` で防ぐ） |
 

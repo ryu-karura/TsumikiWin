@@ -2,6 +2,7 @@
 
 use super::{secret_name, SECRET_DIR};
 use crate::remote::place;
+use crate::restart::{split, valid_max, Restarts};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -17,12 +18,12 @@ pub struct Mount {
     pub dst: String,
     pub ro: bool,
 }
-/// `port` は入力途中の文字も持つため文字列。`by` は推定の元の環境変数名（空なら利用者の登録）。
-#[derive(Clone, Default, PartialEq)]
+/// 今つながっている接続。`to` の `port` へ、ネットワーク `net` を通る。
+#[derive(Clone, Default, PartialEq, Deserialize)]
 pub struct Link {
     pub to: String,
-    pub port: String,
-    pub by: String,
+    pub port: u16,
+    pub net: String,
 }
 /// `value` が `None` なら今の値のまま。
 #[derive(Clone, Default, PartialEq, Deserialize)]
@@ -44,15 +45,18 @@ pub struct Ct {
     pub state: String,
     pub editable: bool,
     pub nets: Vec<String>,
+    /// 設定にあるポート（宣言と公開）
     pub listen: Vec<String>,
     pub ports: Vec<Port>,
     pub mounts: Vec<Mount>,
-    #[serde(deserialize_with = "links")]
     pub links: Vec<Link>,
+    /// 起動中なのに、接続の一覧を読めなかった
+    pub unread: bool,
     pub env: Vec<Env>,
     pub cpu: String,
     pub mem: String,
     pub restart: String,
+    pub restarts: Restarts,
     pub command: Vec<String>,
     pub lost: Vec<String>,
     #[serde(skip)]
@@ -71,11 +75,6 @@ pub struct Data {
     pub images: Vec<Item>,
     pub networks: Vec<Item>,
     pub volumes: Vec<Item>,
-}
-
-pub fn links<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Link>, D::Error> {
-    let text = |v: &Value| v.as_str().unwrap_or("").to_string();
-    Ok(Vec::<Value>::deserialize(d)?.iter().map(|v| Link { to: text(&v["to"]), port: v["port"].to_string(), by: text(&v["by"]) }).collect())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -160,17 +159,13 @@ impl Data {
         }
         out
     }
-    /// 通信が届くか。`Ok` は経由するネットワーク、`Err` は届かない理由。
-    pub fn reach(&self, c: &Ct, l: &Link) -> Result<String, String> {
-        let t = self.get(&l.to).ok_or("相手のコンテナが無い")?;
-        let net = c.nets.iter().find(|n| t.nets.contains(n)).ok_or("同じネットワークにいない")?;
-        if !t.running {
-            return Err("相手が停止中".into());
-        }
-        Ok(net.clone())
+    /// 接続の両側が、図の中でも同じネットワークにいるか（編集中は、参加の変更を反映する）。
+    pub fn joined(&self, c: &Ct, l: &Link) -> bool {
+        c.nets.contains(&l.net) && self.get(&l.to).is_some_and(|t| t.nets.contains(&l.net))
     }
+    /// `name` への接続と、始めた側のコンテナ。
     pub fn incoming(&self, name: &str) -> Vec<(&Ct, &Link)> {
-        self.containers.iter().flat_map(|c| c.links.iter().filter(|l| l.to == name).map(move |l| (c, l))).collect()
+        self.containers.iter().flat_map(|c| c.links.iter().filter(|l| l.to == name && self.joined(c, l)).map(move |l| (c, l))).collect()
     }
     /// 選んだものとつながっている要素。
     pub fn related(&self, sel: &Key) -> BTreeSet<String> {
@@ -181,19 +176,28 @@ impl Data {
             out.insert(attr(Kind::Image, &c.image));
             out.extend(c.nets.iter().map(|n| attr(Kind::Net, n)));
             out.extend(c.mounts.iter().map(|m| attr(Kind::Store, &m.src)));
-            out.extend(c.links.iter().map(|l| attr(Kind::Container, &l.to)));
+            out.extend(c.links.iter().filter(|l| self.joined(c, l)).map(|l| attr(Kind::Container, &l.to)));
             out.extend(self.incoming(&c.name).iter().map(|(s, _)| attr(Kind::Container, &s.name)));
         }
         out
     }
 }
 
-/// 待ち受けポートの一覧。通信先になっているのに一覧に無いポートも足す。
+impl Ct {
+    /// 同じネットワークのコンテナ向けの、PC に公開していないポート。
+    pub fn internal(&self) -> Vec<&str> {
+        let published = |p: &str| self.ports.iter().any(|x| x.to.trim_end_matches("/tcp") == p);
+        self.listen.iter().map(String::as_str).filter(|p| !published(p)).collect()
+    }
+}
+
+/// 図に番号を出すポートの一覧。接続があるのに設定に無いポートも足す。
 pub fn sockets(d: &Data, c: &Ct) -> Vec<String> {
     let mut v = c.listen.clone();
     for (_, l) in d.incoming(&c.name) {
-        if !l.port.is_empty() && !v.contains(&l.port) {
-            v.push(l.port.clone());
+        let port = l.port.to_string();
+        if !v.contains(&port) {
+            v.push(port);
         }
     }
     v
@@ -212,7 +216,6 @@ pub struct Change {
 pub fn changes(a: &Ct, b: &Ct) -> Vec<Change> {
     let join = |v: Vec<String>| v.join("、");
     let sorted = |v: &[String]| join(v.iter().cloned().collect::<BTreeSet<_>>().into_iter().collect());
-    let links = |c: &Ct| join(c.links.iter().map(|l| format!("{}:{}", l.to, l.port)).collect());
     let ports = |c: &Ct| join(c.ports.iter().map(|p| format!("{} → {}", p.host, p.to)).collect());
     let mounts = |c: &Ct| {
         join(c.mounts.iter().map(|m| format!("{} → {}{}", short(&m.src), m.dst, if m.ro { "（読取専用）" } else { "" })).collect())
@@ -222,7 +225,6 @@ pub fn changes(a: &Ct, b: &Ct) -> Vec<Change> {
     let rows = [
         ("ネットワーク", sorted(&a.nets), sorted(&b.nets), true),
         ("自動起動", auto(a), auto(b), true),
-        ("接続先の表示", links(a), links(b), true),
         ("イメージ", a.image.clone(), b.image.clone(), false),
         ("公開ポート", ports(a), ports(b), false),
         ("保存先", mounts(a), mounts(b), false),
@@ -280,8 +282,8 @@ pub fn problems(d: &Data, a: &Ct, c: &Ct) -> Vec<String> {
             out.insert(format!("保存先のボリュームか、{}のフォルダを入力してください", place()));
         }
     }
-    if c.links.iter().any(|l| l.to.is_empty() || !valid_port(&l.port)) {
-        out.insert("接続先はコンテナと、1〜65535 のポートを入力してください".into());
+    if c.restart != a.restart && !valid_max(split(&c.restart).1) {
+        out.insert("再起動の上限は、1 以上の回数を入力してください（空なら制限なし）".into());
     }
     if c.env.iter().any(|e| e.name.trim().is_empty() || e.name.contains('=')) {
         out.insert("環境変数の名前を入力してください（= は使えません）".into());
@@ -348,7 +350,7 @@ pub fn steps(a: &Ct, b: &Ct) -> Vec<String> {
         out.extend(b.nets.iter().filter(|n| !a.nets.contains(n)).map(|n| format!("ネットワーク {n} に接続する")));
         out.extend(a.nets.iter().filter(|n| !b.nets.contains(n)).map(|n| format!("ネットワーク {n} から切断する")));
     }
-    if ch.iter().any(|c| matches!(c.name, "自動起動" | "接続先の表示")) {
+    if ch.iter().any(|c| c.name == "自動起動") {
         out.push("TsumikiWin の設定を保存する".into());
     }
     out

@@ -20,6 +20,7 @@ use tsumikiwin_shared::map::Env;
 use tsumikiwin_shared::map::*;
 use tsumikiwin_shared::ports::PublishedPort;
 use tsumikiwin_shared::remote as remote_state;
+use tsumikiwin_shared::restart;
 use tsumikiwin_shared::secrets::{secret_name, SECRET_DIR};
 use wasm_bindgen::JsCast;
 use web_sys::Element;
@@ -93,7 +94,7 @@ fn draw_wires(d: &Data, sel: Option<&Key>) {
             }
         }
     }
-    // 通信：枠の左の余白に、相手の待ち受けポートへ向かう矢印を描く。線は相手とポートごとに 1 列にまとめる
+    // 今の接続：枠の左の余白に、相手のポートへ向かう矢印を描く。線は相手とポートごとに 1 列にまとめる
     let related = sel.map(|s| d.related(s));
     for frame in elements(&map, ".mnet[data-net]") {
         let net = frame.get_attribute("data-net").unwrap_or_default();
@@ -105,8 +106,8 @@ fn draw_wires(d: &Data, sel: Option<&Key>) {
         };
         let mut groups: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
         for c in &d.containers {
-            for l in c.links.iter().filter(|l| d.reach(c, l).as_ref() == Ok(&net)) {
-                groups.entry((l.to.clone(), l.port.clone())).or_default().push(c.name.clone());
+            for l in c.links.iter().filter(|l| l.net == net && d.joined(c, l)) {
+                groups.entry((l.to.clone(), l.port.to_string())).or_default().push(c.name.clone());
             }
         }
         for (lane, ((to, port), from)) in groups.iter().enumerate() {
@@ -142,7 +143,7 @@ fn draw_wires(d: &Data, sel: Option<&Key>) {
             let guest = spot(&c.name).is_some_and(|e| !e.class_list().contains("mcard"));
             for (i, p) in ports.iter().enumerate() {
                 let used = groups.contains_key(&(c.name.clone(), p.clone()));
-                // 「参加中」の行は 1 行分の高さしか無いので、通信先のポート（無ければ先頭）だけを出す
+                // 「参加中」の行は 1 行分の高さしか無いので、接続のあるポート（無ければ先頭）だけを出す
                 if guest && !used && (i > 0 || groups.keys().any(|(t, _)| *t == c.name)) {
                     continue;
                 }
@@ -272,7 +273,7 @@ impl Ctx {
     }
 }
 
-/// 反映する。コンテナ → 自動起動・接続先の順。コンテナを変更できなければ、編集中のまま理由を返す。
+/// 反映する。コンテナ → 自動起動の順。コンテナを変更できなければ、編集中のまま理由を返す。
 async fn save(cx: Ctx, a: Ct, b: Ct) -> Result<(), String> {
     let mut errors = vec![];
     if let Some(body) = configure_body(&a, &b) {
@@ -288,14 +289,6 @@ async fn save(cx: Ctx, a: Ct, b: Ct) -> Result<(), String> {
         let r = call("PUT", "/autostart/container", Some(json!({ "container": b.name, "enabled": b.auto }))).await;
         if !r.ok() {
             errors.push(format!("自動起動を保存できません: {}", r.message()));
-        }
-    }
-    if a.links != b.links {
-        let own: Vec<Value> =
-            b.links.iter().filter(|l| l.by.is_empty()).map(|l| json!({ "to": l.to, "port": l.port.parse::<u16>().unwrap_or(0) })).collect();
-        let r = call("PUT", "/map/links", Some(json!({ "container": b.name, "links": own }))).await;
-        if !r.ok() {
-            errors.push(format!("接続先を保存できません: {}", r.message()));
         }
     }
     let ok = errors.is_empty();
@@ -410,7 +403,7 @@ pub fn Map() -> impl IntoView {
     let editing = Memo::new(move |_| cx.edit.with(Option::is_some));
     view! {
         <div class="heading">
-            <div><h1>"接続図"</h1><p>"コンテナが、どのイメージから作られ、どのコンテナのどのポートへ通信し、どこに保存しているか"</p></div>
+            <div><h1>"接続図"</h1><p>"コンテナが、どのポートを公開し、今どのコンテナとつながり、どのイメージから作られ、どこに保存しているか"</p></div>
             <button class="primary" disabled=move || editing.get() on:click=move |_| cx.run.set(Some(String::new()))>"+ コンテナ実行"</button>
         </div>
         <NoticeBar n=cx.notice />
@@ -426,7 +419,7 @@ pub fn Map() -> impl IntoView {
             <Show when=move || wires.get() fallback=blocks_legend>
                 <div class="mlegend">
                     <span><i></i>"イメージから作成"</span><span><i class="s"></i>"保存（読み書き）"</span><span><i class="r"></i>"保存（読取専用）"</span>
-                    <span title=GUESS><i class="l"></i>"通信（推定・登録）"</span><span><i class="n"></i>"同じ枠＝通信できる範囲"</span>
+                    <span title=LIVE><i class="l"></i>"今の接続"</span><span><i class="n"></i>"同じ枠＝通信できる範囲"</span>
                 </div>
             </Show>
         </div>
@@ -457,13 +450,21 @@ pub fn Map() -> impl IntoView {
     }
 }
 
-/// 通信の線についての説明。
-const GUESS: &str = "コンテナの間の通信の記録を取れないため、環境変数の「コンテナ名:ポート」からの推定と、登録した接続先を表示しています";
+/// 接続の線についての説明。
+const LIVE: &str = "図を更新した時点（30 秒ごと）でつながっている TCP の接続です。すぐ終わる通信や UDP は出ません";
+const UNREAD: &str = "接続を確認できない";
+
+/// 図の中のコンテナに出すポート：PC に公開しているものと、ネットワーク内だけのもの。
+fn port_lines(c: &Ct) -> (Vec<String>, Option<String>) {
+    let public = c.ports.iter().map(|p| format!("{} → {}", tsumikiwin_shared::remote::port_label(&p.host), p.to)).collect();
+    let inner = c.internal();
+    (public, (!inner.is_empty()).then(|| format!("ネットワーク内 {}", inner.join("、"))))
+}
 
 fn blocks_legend() -> impl IntoView {
     view! {
         <div class="mlegend">
-            <span><i class="n"></i>"板＝通信できる範囲"</span><span title=GUESS><i class="l"></i>"通信（推定・登録）"</span>
+            <span><i class="n"></i>"板＝通信できる範囲"</span><span title=LIVE><i class="l"></i>"今の接続"</span>
             <span><i class="w"></i>"保存"</span><span><i class="w r"></i>"保存（読取専用）"</span>
         </div>
     }
@@ -597,28 +598,23 @@ fn state_badge(c: &Ct) -> impl IntoView {
 }
 
 fn card(cx: Ctx, shown: Memo<Data>, d: &Data, c: &Ct) -> impl IntoView {
-    let ports = if c.ports.is_empty() {
-        view! { <span class="mnoport">"PC への公開なし"</span> }.into_any()
-    } else {
-        let url = |p: &Port| tsumikiwin_shared::remote::port_label(&p.host);
-        c.ports.iter().map(|p| view! { <span class="mport">{format!("{} → {}", url(p), p.to)}</span> }).collect_view().into_any()
+    let (public, inner) = port_lines(c);
+    let none = public.is_empty().then(|| if inner.is_some() { "PC への公開なし" } else { "ポートの設定なし" });
+    let ports = view! {
+        {public.into_iter().map(|t| view! { <span class="mport">{t}</span> }).collect_view()}
+        {inner.map(|t| view! { <span class="mport in">{t}</span> })}
+        {none.map(|t| view! { <span class="mnoport">{t}</span> })}
     };
     let limit = |label: &str, v: &str| (!v.is_empty()).then(|| format!("{label} {v}"));
     let chips = [
         limit("CPU", &c.cpu),
         limit("メモリ", &c.mem),
         limit("再起動", &c.restart),
+        c.restarts.gave_up().then(|| "⚠ 再起動を中止".to_string()),
         (!c.env.is_empty()).then(|| format!("環境変数 {}", c.env.len())),
         c.auto.then(|| "⏻ 自動起動".to_string()),
+        c.unread.then(|| UNREAD.to_string()),
     ];
-    let bad = c
-        .links
-        .iter()
-        .filter(|l| !l.port.is_empty())
-        .filter_map(|l| {
-            d.reach(c, l).err().map(|e| view! { <span class="mbad">{format!("⚠ {}:{} に届かない（{e}）", l.to, l.port)}</span> })
-        })
-        .collect_view();
     let stores: Vec<String> = c.mounts.iter().map(|m| short(&m.src)).collect();
     let mut rel = format!("◈ {}　▤ {}", short(&c.image), if stores.is_empty() { "なし".into() } else { stores.join("、") });
     if !c.links.is_empty() {
@@ -636,7 +632,6 @@ fn card(cx: Ctx, shown: Memo<Data>, d: &Data, c: &Ct) -> impl IntoView {
             <span class="mmain">
                 <span class="mname"><b>{c.name.clone()}</b>{state_badge(c)}{ports}{editing.then(|| view! { <span class="badge warn">"編集中"</span> })}</span>
                 <span class="mchips">{chips.into_iter().flatten().map(|t| view! { <i>{t}</i> }).collect_view()}</span>
-                {bad}
                 <span class="mrel">{rel}</span>
             </span>
             <span class="mmounts">{c.mounts.iter().map(|m| view! {
@@ -696,14 +691,12 @@ fn detail(cx: Ctx, d: &Data, k: Kind, id: &str) -> AnyView {
         Kind::Net => {
             let links = users
                 .iter()
-                .flat_map(|c| {
-                    c.links.iter().filter(|l| d.reach(c, l).as_deref() == Ok(id)).map(|l| format!("{} → {}:{}", c.name, l.to, l.port))
-                })
+                .flat_map(|c| c.links.iter().filter(|l| l.net == id && d.joined(c, l)).map(|l| format!("{} → {}:{}", c.name, l.to, l.port)))
                 .collect::<Vec<_>>();
             let links = if links.is_empty() { vec!["なし".into()] } else { links };
             let buttons = delete("ネットワーク", "DELETE", "/networks", json!({ "names": [id] })).into_any();
             view! { {head("⌘", "ネットワーク", buttons)}
-            {rows(vec![text("参加中", names), ("通信".into(), lines(links)), text("参加の変更", "コンテナを選び、「設定を変更」から付け外しします".into())])} }
+            {rows(vec![text("参加中", names), ("今の接続".into(), lines(links)), text("参加の変更", "コンテナを選び、「設定を変更」から付け外しします".into())])} }
             .into_any()
         }
         Kind::Store => {
@@ -752,29 +745,14 @@ fn detail(cx: Ctx, d: &Data, k: Kind, id: &str) -> AnyView {
 }
 
 fn container_detail(cx: Ctx, d: &Data, c: &Ct) -> AnyView {
-    let why = |l: &Link| if l.by.is_empty() { "登録した接続先".to_string() } else { format!("環境変数 {} から推定", l.by) };
     let div = |v: Vec<AnyView>, none: &'static str| if v.is_empty() { none.into_any() } else { v.into_any() };
-    let outgoing = c
-        .links
-        .iter()
-        .map(|l| {
-            let to = format!("→ {}:{}", l.to, l.port);
-            match d.reach(c, l) {
-                Ok(net) => view! { <div><b>{to}</b>" "<span class="muted">{format!("{net} 経由・{}", why(l))}</span></div> }.into_any(),
-                Err(e) => {
-                    view! { <div><b>{to}</b>" "<span class="mbad">{format!("⚠ {e}")}</span>" "<span class="muted">{why(l)}</span></div> }
-                        .into_any()
-                }
-            }
-        })
-        .collect();
-    let incoming = d
-        .incoming(&c.name)
-        .into_iter()
-        .map(|(s, l)| {
-            view! { <div>"← "<b>{s.name.clone()}</b>{format!(" が {} へ ", l.port)}<span class="muted">{why(l)}</span></div> }.into_any()
-        })
-        .collect();
+    let outgoing = c.links.iter().filter(|l| d.joined(c, l)).map(|l| {
+        view! { <div>"→ "<b>{format!("{}:{}", l.to, l.port)}</b>" "<span class="muted">{format!("{} 経由", l.net)}</span></div> }.into_any()
+    });
+    let incoming = d.incoming(&c.name).into_iter().map(|(s, l)| {
+        view! { <div>"← "<b>{s.name.clone()}</b>{format!(" が {} へ ", l.port)}<span class="muted">{format!("{} 経由", l.net)}</span></div> }.into_any()
+    });
+    let live: Vec<AnyView> = outgoing.chain(incoming).collect();
     let peers = d.containers.iter().filter(|o| o.name != c.name && o.running && c.running && o.nets.iter().any(|n| c.nets.contains(n)));
     let peers = or_none(peers.map(|o| o.name.clone()).collect(), if c.running { "なし" } else { "なし（停止中）" });
     let ports = c
@@ -797,6 +775,14 @@ fn container_detail(cx: Ctx, d: &Data, c: &Ct) -> AnyView {
         cx.edit.set(Some((me.clone(), me.clone())));
         cx.form.update(|n| *n += 1);
     };
+    let inner: Vec<String> = c.internal().into_iter().map(String::from).collect();
+    let none = if c.unread {
+        UNREAD
+    } else if c.running {
+        "なし"
+    } else {
+        "なし（停止中）"
+    };
     let locked = (!c.editable).then_some("host・none・共有のネットワークを使うか、詳細を取得できないコンテナは、ここから変更できません");
     view! {
         <div class="panelhead"><span>{format!("▣ {}", c.name)}" "<span class="muted sm">"コンテナ "</span>{state_badge(c)}</span>
@@ -807,11 +793,10 @@ fn container_detail(cx: Ctx, d: &Data, c: &Ct) -> AnyView {
                 <button class="ghost" on:click=move |_| cx.sel.set(None)>"✕ 選択を解除"</button>
             </span></div>
         <div class="mcols">
-            <div><h3>"通信"</h3><dl class="kv">
-                <dt>"待ち受け"</dt><dd>{if c.listen.is_empty() { "不明・なし".into_any() } else { codes(c.listen.clone()) }}</dd>
-                <dt>"接続先"</dt><dd>{div(outgoing, "なし")}</dd>
-                <dt>"接続元"</dt><dd>{div(incoming, "なし")}</dd>
-                <dt>{if remote_state::is_remote() { "公開ポート" } else { "この PC から" }}</dt><dd>{div(ports, "接続できない（公開なし）")}</dd>
+            <div><h3>"ポートと接続"</h3><dl class="kv">
+                <dt>{format!("{}に公開", if remote_state::is_remote() { "接続先" } else { "PC " })}</dt><dd>{div(ports, "なし")}</dd>
+                <dt title="イメージかコンテナが宣言したポート（EXPOSE）。同じネットワークのコンテナ向け">"ネットワーク内"</dt><dd>{if inner.is_empty() { "なし".into_any() } else { codes(inner) }}</dd>
+                <dt title=LIVE>"今の接続"</dt><dd id="map-live">{div(live, none)}</dd>
                 <dt>"ネットワーク"</dt><dd>{or_none(c.nets.clone(), "なし")}</dd>
                 <dt>"通信できる相手"</dt><dd>{peers}</dd></dl></div>
             <div><h3>"イメージと保存先"</h3><dl class="kv">
@@ -819,7 +804,7 @@ fn container_detail(cx: Ctx, d: &Data, c: &Ct) -> AnyView {
                 {c.mounts.iter().map(|m| view! { <dt>{m.dst.clone()}</dt><dd>{format!("← {}{}", short(&m.src), if m.ro { "（読取専用）" } else { "" })}</dd> }).collect_view()}</dl></div>
             <div><h3>"設定"</h3><dl class="kv">
                 <dt>"CPU / メモリ"</dt><dd>{format!("{} / {}", limit(&c.cpu), limit(&c.mem))}</dd>
-                <dt>"再起動"</dt><dd>{c.restart.clone()}</dd>
+                <dt>"再起動"</dt><dd id="map-restarts">{c.restart.clone()}{c.restarts.text().map(|t| view! { <div class:mbad=c.restarts.gave_up()>{t}</div> })}</dd>
                 <dt>"自動起動"</dt><dd>{if c.auto { "自動" } else { "手動" }}</dd>
                 <dt>"環境変数"</dt><dd>{if c.env.is_empty() { "なし".into_any() } else { codes(c.env.iter().map(|e| e.name.clone()).collect()) }}</dd>
                 <dt>"起動コマンド"</dt><dd>{if c.command.is_empty() { "イメージの既定".into_any() } else { codes(vec![c.command.join(" ")]) }}</dd></dl></div>
@@ -859,12 +844,12 @@ fn row(cx: Ctx, fields: impl IntoView, remove: impl Fn(&mut Ct) + 'static) -> im
 #[component]
 fn EditForm(cx: Ctx) -> impl IntoView {
     let add = move |label: &'static str, f: fn(&mut Ct)| view! { <button type="button" class="ghost" on:click=move |_| cx.change_form(f)>{format!("＋ {label}")}</button> };
+    let policy = Memo::new(move |_| cx.edit.with(|e| e.as_ref().map(|(_, b)| b.restart.clone()).unwrap_or_default()));
     let body = move || {
         cx.form.track();
         let (a, c) = cx.edit.get_untracked()?;
         let d = cx.data.get_untracked();
         let ids = |k: Kind| d.items(k).into_iter().map(|i| i.id).collect::<Vec<_>>();
-        let others: Vec<String> = d.containers.iter().map(|o| o.name.clone()).filter(|n| *n != c.name).collect();
         let now = || view! { <em class="fnow">"すぐ反映"</em> };
         let re = || view! { <em class="fre">"作り直し"</em> };
         let nets = ids(Kind::Net)
@@ -872,22 +857,6 @@ fn EditForm(cx: Ctx) -> impl IntoView {
             .map(|n| {
                 let (on, net) = (c.nets.contains(&n), n.clone());
                 view! { <label class="check"><input type="checkbox" data-net=n.clone() prop:checked=on on:change=move |_| cx.toggle_net(&net) />" "{n}</label> }
-            })
-            .collect_view();
-        let links = c
-            .links
-            .iter()
-            .cloned()
-            .enumerate()
-            .map(|(i, l)| {
-                if !l.by.is_empty() {
-                    return view! { <div class="frow"><span class="fauto"><b>{format!("{}:{}", l.to, l.port)}</b><small>{format!("{} から推定", l.by)}</small></span></div> }.into_any();
-                }
-                let fields = view! {
-                    {pick(others.clone(), l.to, "接続先のコンテナ", cx, move |c, v| c.links[i].to = v)}
-                    {field(l.port, "ポート", "接続先のポート", cx, move |c, v| c.links[i].port = v.trim().into())}
-                };
-                row(cx, fields, move |c| { c.links.remove(i); }).into_any()
             })
             .collect_view();
         let ports = c
@@ -927,7 +896,6 @@ fn EditForm(cx: Ctx) -> impl IntoView {
             .enumerate()
             .map(|(i, e)| {
                 let known = !e.new;
-                let name = e.name.clone();
                 let fields = view! {
                     <input prop:value=e.name.clone() placeholder="名前" aria-label="環境変数の名前" autocomplete="off" readonly=known
                         on:input=move |ev| { let v = event_target_value(&ev); cx.change(|c| c.env[i].name = v.trim().into()); } />
@@ -936,8 +904,6 @@ fn EditForm(cx: Ctx) -> impl IntoView {
                 };
                 row(cx, fields, move |c| {
                     c.env.remove(i);
-                    // 推定の元が無くなる接続先も外す
-                    c.links.retain(|l| l.by.is_empty() || l.by != name);
                 })
             })
             .collect_view();
@@ -950,15 +916,18 @@ fn EditForm(cx: Ctx) -> impl IntoView {
                     <h4>"自動起動"{now()}</h4>
                     <label class="check"><input id="map-auto" type="checkbox" prop:checked=auto disabled=move || !cx.auto_ok.get()
                         on:change=move |e| { let v = event_target_checked(&e); cx.change(|c| c.auto = v); } />" 自動で起動する"</label></fieldset>
-                <fieldset id="map-links"><legend>"接続先のコンテナとポート"<em class="fnow">"図の表示だけ"</em></legend>{links}
-                    {add("接続先を登録", |c| c.links.push(Link::default()))}</fieldset>
                 <fieldset id="map-ports"><legend>{remote_state::place()}"に公開するポート"{re()}</legend>{ports}
                     {add("ポートを追加", |c| { let to = c.listen.first().cloned().unwrap_or_default(); c.ports.push(Port { host: String::new(), to }); })}</fieldset>
                 <fieldset id="map-mounts"><legend>"保存先"{re()}</legend>{mounts}{add("保存先を追加", |c| c.mounts.push(Mount::default()))}</fieldset>
                 <fieldset id="map-env"><legend>"環境変数"{re()}</legend>{env}{add("環境変数を追加", |c| c.env.push(Env { new: true, ..Default::default() }))}</fieldset>
                 <fieldset><legend>"イメージ・上限・起動"{re()}</legend><div class="fpair">
                     <label>"イメージ"{pick(ids(Kind::Image), c.image.clone(), "イメージ", cx, |c, v| c.image = v)}</label>
-                    <label>"再起動"{pick(["no", "always", "on-failure", "unless-stopped"].map(String::from).to_vec(), c.restart.clone(), "再起動", cx, |c, v| c.restart = v)}</label>
+                    <label>"再起動"{pick(restart::POLICIES.map(String::from).to_vec(), restart::split(&c.restart).0.into(), "再起動", cx, |c, v| c.restart = restart::join(&v, ""))}</label>
+                    <label title="on-failure のとき、この回数まで再起動しても異常終了するなら中止します">"再起動の上限（回）"
+                        <input id="map-restart-max" inputmode="numeric" placeholder="制限なし" autocomplete="off"
+                            prop:value=move || policy.with(|p| restart::split(p).1.to_string())
+                            disabled=move || policy.with(|p| restart::split(p).0 != restart::ON_FAILURE)
+                            on:input=move |e| { let v = event_target_value(&e); cx.change(|c| c.restart = restart::join(restart::ON_FAILURE, &v)); } /></label>
                     <label>"CPU 数"{field(c.cpu.clone(), "上限なし", "CPU 数", cx, |c, v| c.cpu = v.trim().into())}</label>
                     <label>"メモリ"{field(c.mem.clone(), "上限なし（例: 512m）", "メモリ", cx, |c, v| c.mem = v.trim().into())}</label>
                     <label class="full">"起動コマンド（引数を 1 行に 1 つ。空ならイメージの既定）"
@@ -1090,8 +1059,8 @@ mod tests {
     fn data() -> Data {
         serde_json::from_value(json!({
             "containers": [
-                { "name": "web", "running": true, "nets": ["back", "bridge"], "image": "nginx", "ports": [{ "host": "8080", "to": "80" }],
-                  "links": [{ "to": "db", "port": 5432, "by": "URL" }], "env": [{ "name": "URL" }] },
+                { "name": "web", "running": true, "nets": ["back", "bridge"], "image": "nginx", "ports": [{ "host": "8080", "to": "80" }], "listen": ["80", "9000"],
+                  "links": [{ "to": "db", "port": 5432, "net": "back" }], "env": [{ "name": "URL" }] },
                 { "name": "db", "running": true, "nets": ["back"], "listen": ["5432"], "mounts": [{ "src": "data", "dst": "/d", "ro": false }] },
             ],
             "networks": [{ "id": "bridge", "note": "bridge" }]
@@ -1102,11 +1071,13 @@ mod tests {
     #[test]
     fn relations() {
         let mut d = data();
-        assert_eq!(d.reach(&d.containers[0], &d.containers[0].links[0]).as_deref(), Ok("back"));
+        assert_eq!((d.containers[0].internal(), d.containers[1].internal()), (vec!["9000"], vec!["5432"]));
+        assert_eq!(d.incoming("db").len(), 1);
         assert_eq!(d.items(Kind::Net).len(), 2);
         assert!(d.related(&(Kind::Container, "db".into())).contains("ct|web"));
-        d.containers[1].running = false;
-        assert!(d.reach(&d.containers[0], &d.containers[0].links[0]).is_err());
+        // 編集でネットワークから外すと、線も消える
+        d.containers[0].nets.remove(0);
+        assert!(d.incoming("db").is_empty() && !d.related(&(Kind::Container, "db".into())).contains("ct|web"));
     }
 
     #[test]

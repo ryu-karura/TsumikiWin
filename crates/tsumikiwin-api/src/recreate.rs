@@ -32,9 +32,14 @@ fn ports(v: &Value) -> Vec<String> {
     out
 }
 
+/// 公開ポートのある場所。`wslc` は最上位の `Ports`、`docker`・`podman` は `HostConfig`。
+fn published(v: &Value) -> [&Value; 3] {
+    [&v["HostConfig"]["PortBindings"], &v["NetworkSettings"]["Ports"], &v["Ports"]]
+}
+
 /// 作り直しで指定できない公開ポート（特定の IPv6 での待ち受け）があるか。
 pub(crate) fn has_unsupported_publish(v: &Value) -> bool {
-    [&v["HostConfig"]["PortBindings"], &v["NetworkSettings"]["Ports"]]
+    published(v)
         .into_iter()
         .filter_map(Value::as_object)
         .flat_map(|o| o.values())
@@ -95,10 +100,6 @@ pub fn from_inspect(v: &Value) -> (RunSpec, Vec<String>) {
     let host = &v["HostConfig"];
     let text = |v: &Value| v.as_str().filter(|s| !s.is_empty()).map(String::from);
 
-    let mut published = ports(&host["PortBindings"]);
-    if published.is_empty() {
-        published = ports(&v["NetworkSettings"]["Ports"]);
-    }
     let mut volumes: Vec<String> = strings(&host["Binds"]).iter().map(|b| plain_bind(b)).collect();
     for m in mounts(&v["Mounts"]) {
         // Binds に同じマウント先があれば、指定した形のままの Binds を使う
@@ -107,17 +108,13 @@ pub fn from_inspect(v: &Value) -> (RunSpec, Vec<String>) {
             volumes.push(m);
         }
     }
-    let restart = text(&host["RestartPolicy"]["Name"]).map(|n| match host["RestartPolicy"]["MaximumRetryCount"].as_u64() {
-        Some(c) if n == "on-failure" && c > 0 => format!("{n}:{c}"),
-        _ => n,
-    });
     let spec = RunSpec {
         image: text(&config["Image"]).or_else(|| text(&v["Image"])).unwrap_or_default(),
         name: v["Name"].as_str().map(|n| n.trim_start_matches('/').to_string()).filter(|n| !n.is_empty()),
-        ports: published,
+        ports: published(v).into_iter().map(ports).find(|p| !p.is_empty()).unwrap_or_default(),
         volumes,
         env: strings(&config["Env"]).into_iter().filter(|e| !added_by_podman(config, e)).collect(),
-        restart: restart.filter(|r| r != "no"),
+        restart: crate::restarts::policy(v),
         pull: None,
         rm: host["AutoRemove"] == true,
         gpus: false,
@@ -216,6 +213,15 @@ mod tests {
         let (s, notes) = from_inspect(&port("fd00::1"));
         assert!(s.ports.is_empty());
         assert!(notes.iter().any(|n| n.contains("IPv6")));
+    }
+
+    /// wslc 3.1.0.0 の `inspect`
+    #[test]
+    fn wslc_ports_are_at_the_top_level() {
+        let port = |ip: &str| json!({ "HostConfig": {}, "Ports": { "3000/tcp": [{ "HostIp": ip, "HostPort": "3001" }] } });
+        assert_eq!(from_inspect(&port("0.0.0.0")).0.ports, ["3001:3000/tcp"]);
+        assert_eq!(from_inspect(&port("127.0.0.1")).0.ports, ["127.0.0.1:3001:3000/tcp"]);
+        assert!(has_unsupported_publish(&port("fd00::1")));
     }
 
     #[test]

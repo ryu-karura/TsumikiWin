@@ -394,6 +394,12 @@ pub fn container_exec_line(id: &str, line: &str) -> Result<WslcCommand, CommandE
     Ok(WslcCommand::new(CommandKind::Job { build: false }, Args::of(&["container", "exec", id, "/bin/sh", "-c", line.trim()]).0))
 }
 
+/// コンテナの中の TCP の待ち受けと接続の一覧（接続図）。
+pub fn container_sockets(id: &str) -> Result<WslcCommand, CommandError> {
+    check_ref("コンテナ ID", id)?;
+    Ok(WslcCommand::new(CommandKind::Query, Args::of(&["container", "exec", id, "cat", "/proc/net/tcp", "/proc/net/tcp6"]).0))
+}
+
 pub fn container_export(id: &str, output: &str) -> Result<WslcCommand, CommandError> {
     check_ref("コンテナ ID", id)?;
     check_free("出力先", output)?;
