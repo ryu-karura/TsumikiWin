@@ -1,6 +1,6 @@
 # TsumikiWin 仕様
 
-現在の実装（0.x、先行版）の仕様のまとめ。画面・API ごとに使うコマンドと `wslc` / `docker` / `podman` の違いは `COMMANDS.md`、SSH 接続先の操作は `REMOTE.md`、プロセス・スレッド・アカウント・ファイルの構成は `RUNTIME.md`、画面のデザインは `DESIGN_FRONTEND.md`、実機で確かめた事実は `FACTS.md`、未実装・未確認の一覧は `PLAN.md`。コードのコメントにある「設計書」は、リポジトリ外の当初の設計書 0.2 を指す。
+現在の実装（0.x、先行版）の仕様のまとめ。画面・API ごとに使うコマンドと `wslc` / `docker` / `podman` の違いは `COMMANDS.md`、SSH 接続先の操作は `REMOTE.md`、プロセス・スレッド・アカウント・ファイルの構成は `RUNTIME.md`、画面のデザインは `DESIGN_FRONTEND.md`、実機で確かめた事実は `FACTS.md`、未実装の一覧は `PLAN.md`、実機で未確認の項目は issue [#49](https://github.com/ryu-karura/TsumikiWin/issues/49)。コードのコメントにある「設計書」は、リポジトリ外の当初の設計書 0.2 を指す。
 
 ## 1. 目的
 
@@ -253,4 +253,4 @@ GitHub Releases の `TsumikiWin-v<版>-windows-x64.zip`（`tsumikiwin.exe` と `
 
 ## 9. 未実装・未検証
 
-一覧は `PLAN.md`。`wslc` の出力形式・終了コード・文字コード・管理者トークンの挙動は実機で確認済み（`FACTS.md`）だが、**サービスとしての導入は実機で未検証**。そのためリリースは先行版（pre-release）にしている。
+未実装の一覧は `PLAN.md`、実機で未確認の項目は issue [#49](https://github.com/ryu-karura/TsumikiWin/issues/49)。`wslc` の出力形式・終了コード・文字コード・管理者トークンの挙動は実機で確認済み（`FACTS.md`）だが、**サービスとしての導入は実機で未検証**。そのためリリースは先行版（pre-release）にしている。

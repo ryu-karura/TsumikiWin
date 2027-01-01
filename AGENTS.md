@@ -78,7 +78,7 @@ cargo test  -p tsumikiwin-ui
 | `docs/DESIGN_FRONTEND.md` | 現在の画面デザイン方針（配色、配置、部品、文言） |
 | `docs/STORAGE.md` | 保存先・ログ・`config.toml` |
 | `docs/FACTS.md` | 実機で確かめた事実だけ（推測は書かない） |
-| `docs/PLAN.md` | 未実装と未確認の一覧だけ（済んだら消す） |
+| `docs/PLAN.md` | 未実装の一覧だけ（済んだら消す）。実機で未確認の項目は issue #49 にまとめ、ここには書かない |
 | `docs/dist-readme.txt` | 配布 ZIP に `README.txt` として同梱する利用者向けの説明（開発者向けのことは書かない） |
 | `templates/README.md` | テンプレートの一覧・使い方・形式 |
 | フォルダの `AGENTS.md` | そのフォルダで作業するときの指示（設計の全文は書かず、docs を参照させる） |
@@ -102,7 +102,7 @@ cargo test  -p tsumikiwin-ui
 | 変えたもの | 直す文書 |
 |---|---|
 | コード全般（`.md` だけの修正は除く） | `CHANGELOG.md` |
-| 機能・動作モード・API・コマンドライン引数 | `docs/SPEC.md`、`docs/PLAN.md`（実装・確認が済んだ項目を消す） |
+| 機能・動作モード・API・コマンドライン引数 | `docs/SPEC.md`、`docs/PLAN.md`（実装が済んだ項目を消す）。実機で未確認のことは issue #49 に足す |
 | API のルート、`wslc` / `docker` / `podman` の引数 | `docs/COMMANDS.md`（コードより先に直す） |
 | SSH 接続先の動作 | `docs/REMOTE.md`（コードより先に直す） |
 | 起動・ログイン・サービス登録など利用者の操作 | `README.md`、`docs/SPEC.md`、`docs/dist-readme.txt` の 3 つとも |
@@ -110,7 +110,7 @@ cargo test  -p tsumikiwin-ui
 | プロセス・スレッド・定期の処理の追加や変更 | `docs/RUNTIME.md` |
 | 保存先・ログ・`config.toml` | `docs/STORAGE.md`、`README.md`、`docs/dist-readme.txt` |
 | 画面の見た目・配置・部品 | `docs/DESIGN_FRONTEND.md`。接続図を変えたら、`README.md` に載せた `design/screenshots/real-map-blocks.png`（積み木）と `real-map.png`（線の図）を、スケジュールの編集画面を変えたら `real-schedule-backup.png` と `real-schedule-cert.png` も撮り直す |
-| wslc の実機での確認結果 | `docs/FACTS.md`（該当する行を書き換える）、`docs/PLAN.md` |
+| wslc の実機での確認結果 | `docs/FACTS.md`（該当する行を書き換える）。issue #49 のチェックを付ける |
 | リリース・配布物・CI（`.github/workflows/`） | `README.md`、`docs/SPEC.md` 7 章 |
 | 文書の追加・改名・削除 | `README.md` の文書一覧、上の分担表、各 `AGENTS.md`、`.github/copilot-instructions.md` |
 
@@ -118,4 +118,4 @@ cargo test  -p tsumikiwin-ui
 
 ## 実機で未確認のこと
 
-サービスとしての導入（`LogonUserW`、`CreateProcessAsUserW`、`install` / `uninstall`）は実機で未検証。ほかの未確認事項は `docs/PLAN.md` 2 章。これらを変えるときは、実機確認が要ることをコミットや PR の説明に書く。
+サービスとしての導入（`LogonUserW`、`CreateProcessAsUserW`、`install` / `uninstall`）は実機で未検証。未確認の項目の一覧は issue [#49](https://github.com/ryu-karura/TsumikiWin/issues/49)。これらを変えるときは、実機確認が要ることをコミットや PR の説明に書く。
