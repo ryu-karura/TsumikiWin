@@ -76,7 +76,7 @@ TsumikiWin のものではなく、WSL が起動する。TsumikiWin は直接止
 | `wslrelay.exe` | 本人 | 同上 | 公開ポートの中継とみられる |
 | `vmmem…`（`vmmemwslc-cli-<ユーザー名>`） | 仮想マシン用のアカウント | 0 | コンテナが動く仮想マシン |
 
-サインイン中の画面から最初に `wslc` を使うと、`wslcsession.exe` と `wslrelay.exe` は、その人の Windows セッションで動く。サインアウトすると終わり、コンテナも止まる可能性がある（`PLAN.md` 2 章）。S4U で最初に使うと、どちらもセッション 0 で動く。
+サインイン中の画面から最初に `wslc` を使うと、`wslcsession.exe` と `wslrelay.exe` は、その人の Windows セッションで動く。サインアウトすると終わり、コンテナも止まる可能性がある（未確認。issue [#49](https://github.com/ryu-karura/TsumikiWin/issues/49)）。S4U で最初に使うと、どちらもセッション 0 で動く。
 
 ## 3. スレッド
 

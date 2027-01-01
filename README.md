@@ -84,7 +84,7 @@ GitHub Releases の `TsumikiWin-v<版>-windows-x64.zip` を展開し、`tsumikiw
 | [`docs/RUNTIME.md`](docs/RUNTIME.md) | 実行の構成（`wslc`・`docker`・`podman` ごとの、プロセス、スレッド、アカウント、ファイル）と、サインインしていない間の動作 |
 | [`docs/STORAGE.md`](docs/STORAGE.md) | 保存先、ログ（アプリ・wslc コマンド）、`config.toml` |
 | [`docs/FACTS.md`](docs/FACTS.md) | 実機の `wslc` で確かめた事実 |
-| [`docs/PLAN.md`](docs/PLAN.md) | 未実装・未確認の一覧 |
+| [`docs/PLAN.md`](docs/PLAN.md) | 未実装の一覧（実機で未確認の項目は issue [#49](https://github.com/ryu-karura/TsumikiWin/issues/49)） |
 | [`docs/DESIGN_FRONTEND.md`](docs/DESIGN_FRONTEND.md) | 画面のデザイン方針（配色、配置、部品、文言） |
 | [`docs/dist-readme.txt`](docs/dist-readme.txt) | 配布 ZIP に入れる `README.txt` |
 | [`CHANGELOG.md`](CHANGELOG.md) | 変更履歴（アプリとリリースの説明にも表示） |
