@@ -2,6 +2,7 @@
 //!
 //! 再起動は `wslc` の再起動ポリシーが行う。ここでは、増えた回数と中止を記録するだけで、コンテナは変えない。
 
+use crate::worker::{self, Task};
 use crate::{AppState, AuditEvent};
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
@@ -37,7 +38,7 @@ pub(crate) fn policy(v: &Value) -> Option<String> {
     Some(tsumikiwin_shared::restart::join(name, &max))
 }
 
-/// 定期に確かめ続ける。`users` は、サインイン中のユーザー本人（トークン）を返す。
+/// 定期に確かめ続ける。接続ごとに別のタスクで行い、終わるのを待たない。`users` は、サインイン中のユーザー本人（トークン）を返す。
 pub async fn run_loop<F, U>(state: Arc<AppState>, users: U)
 where
     F: Future<Output = Vec<Arc<UserContext>>> + Send,
@@ -45,12 +46,12 @@ where
 {
     tokio::time::sleep(FIRST_CHECK).await;
     loop {
-        check_all(&state, &users().await).await;
+        check_all(&state, &users().await);
         tokio::time::sleep(INTERVAL).await;
     }
 }
 
-async fn check_all(state: &AppState, signed_in: &[Arc<UserContext>]) {
+fn check_all(state: &Arc<AppState>, signed_in: &[Arc<UserContext>]) {
     let sids: BTreeSet<String> = signed_in.iter().map(|u| u.sid.clone()).chain(state.store.unattended_users()).collect();
     for sid in sids {
         // 自動起動の実行中は、終わったときに確かめる
@@ -58,19 +59,23 @@ async fn check_all(state: &AppState, signed_in: &[Arc<UserContext>]) {
             continue;
         }
         let own = signed_in.iter().find(|u| u.sid == sid).cloned();
-        // 権限を作れない理由は `user_for` が残す
-        if let Ok(Some(u)) = crate::unattended::user_for(state, &sid, own).await {
-            check(state, &u).await;
-        }
+        let (st, id) = (state.clone(), sid.clone());
+        worker::start(state, &sid, Task::Restarts, async move {
+            match crate::unattended::user_for(&st, &id, own).await {
+                Ok(Some(u)) => Some(check(&st, &u).await.map(|()| "確認しました".into())),
+                Ok(None) => None,
+                Err(e) => Some(Err(e)),
+            }
+        });
     }
 }
 
 /// `user` の「自動」のコンテナを、本人のトークンで確かめる。
-pub(crate) async fn check(state: &AppState, user: &UserContext) {
+pub(crate) async fn check(state: &AppState, user: &UserContext) -> Result<(), String> {
     let names = state.store.autostart(&user.sid);
     let Some(list) = read(state, user, c::container_list(true)).await.and_then(|t| parse_list::<ContainerSummary>(&t).ok()) else {
         tracing::debug!("再起動の回数を確認できません（コンテナの一覧を取得できない）");
-        return;
+        return Err("コンテナの一覧を取得できません（詳しくは wslc コマンドログ）".into());
     };
     let before = state.store.restarts(&user.sid);
     let mut now = HashMap::new();
@@ -100,8 +105,10 @@ pub(crate) async fn check(state: &AppState, user: &UserContext) {
     if now != before {
         if let Err(e) = state.store.set_restarts(&user.sid, &now) {
             tracing::warn!("再起動の回数を保存できません: {e}");
+            return Err(format!("再起動の回数を保存できません: {e}"));
         }
     }
+    Ok(())
 }
 
 /// コンソールには出さずに実行する。

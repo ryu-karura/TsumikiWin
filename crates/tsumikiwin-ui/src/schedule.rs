@@ -116,6 +116,9 @@ pub fn Schedule() -> impl IntoView {
                 <span>{move || when().unwrap_or_else(|| "この起動方法では自動では実行しません（設定ファイルで無効、または開発用の起動）。「今すぐ実行」は使えます".into())}</span>
             </div></div>
         </Show>
+        <Show when=move || data.with(|d| d["stopped"] == true)>
+            <div class="msg" id="schedule-stopped">"常駐処理を停止しているため、予定の時刻になっても実行しません。「設定」の「常駐処理」で開始できます。「今すぐ実行」は使えます。"</div>
+        </Show>
         <Show when=move || loaded() && items().is_empty()>
             <div class="empty">"スケジュールがありません。「+ スケジュール追加」で登録します。"</div>
         </Show>

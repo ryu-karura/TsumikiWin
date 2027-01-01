@@ -134,6 +134,7 @@ CREATE TABLE IF NOT EXISTS connection (
   id INTEGER PRIMARY KEY AUTOINCREMENT, sid TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('local', 'ssh')),
   label TEXT NOT NULL, json TEXT NOT NULL, registered INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS unattended (sid TEXT PRIMARY KEY, enabled_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS worker_stopped (sid TEXT PRIMARY KEY, stopped_at INTEGER NOT NULL);
 CREATE UNIQUE INDEX IF NOT EXISTS connection_local ON connection (sid) WHERE kind = 'local';
 CREATE INDEX IF NOT EXISTS connection_sid ON connection (sid, id);
 PRAGMA user_version = 1;
@@ -312,6 +313,23 @@ impl Store {
         match enabled_at {
             Some(t) => c.execute("INSERT OR REPLACE INTO unattended (sid, enabled_at) VALUES (?1, ?2)", params![sid, t])?,
             None => c.execute("DELETE FROM unattended WHERE sid = ?1", params![sid])?,
+        };
+        Ok(())
+    }
+
+    // ---------- 常駐処理 ----------
+
+    /// 利用者が常駐処理を停止しているか。
+    pub fn worker_stopped(&self, sid: &str) -> bool {
+        let c = self.common.lock().unwrap();
+        c.query_row("SELECT EXISTS (SELECT 1 FROM worker_stopped WHERE sid = ?1)", params![sid], |r| r.get(0)).unwrap_or(false)
+    }
+    /// `stopped_at` は停止した時刻。`None` で開始する。
+    pub fn set_worker_stopped(&self, sid: &str, stopped_at: Option<i64>) -> Result<()> {
+        let c = self.common.lock().unwrap();
+        match stopped_at {
+            Some(t) => c.execute("INSERT OR REPLACE INTO worker_stopped (sid, stopped_at) VALUES (?1, ?2)", params![sid, t])?,
+            None => c.execute("DELETE FROM worker_stopped WHERE sid = ?1", params![sid])?,
         };
         Ok(())
     }

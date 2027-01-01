@@ -1208,6 +1208,7 @@ pub fn Settings(
                         <span>{move || when().unwrap_or_else(|| "この起動方法では自動では実行しません（設定ファイルで無効、または開発用の起動）。「今すぐ実行」は使えます".into())}</span>
                     </div>
                 </div>
+                <crate::worker::Worker />
                 <crate::unattended::Unattended />
                 <Show when=move || !blocked>
                     <div class="minis">

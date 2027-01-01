@@ -89,30 +89,44 @@ pub async fn user_for(state: &AppState, sid: &str, signed_in: Option<Arc<UserCon
     }
 }
 
-/// `sid` のユーザーの自動起動を行う。
-pub async fn autostart(state: &Arc<AppState>, sid: &str, signed_in: Option<Arc<UserContext>>, trigger: crate::autostart::Trigger) {
+/// `sid` のユーザーの自動起動を行う。きっかけからは `worker::autostart` を呼ぶ。
+pub async fn autostart(
+    state: &Arc<AppState>,
+    sid: &str,
+    signed_in: Option<Arc<UserContext>>,
+    trigger: crate::autostart::Trigger,
+) -> crate::worker::Outcome {
     if state.store.autostart(sid).is_empty() {
-        return;
+        return None;
     }
     match user_for(state, sid, signed_in).await {
         Ok(Some(u)) => {
-            let report = crate::autostart::run_for(state, &u, trigger).await;
-            if let (true, Some(r)) = (u.s4u, report) {
-                let ng = r.failed();
-                let text = if ng == 0 { "成功".to_string() } else { format!("{} 件中 {ng} 件失敗", r.items.len()) };
+            let r = crate::autostart::run_for(state, &u, trigger).await?;
+            let (n, ng) = (r.items.len(), r.failed());
+            if u.s4u {
+                let text = if ng == 0 { "成功".to_string() } else { format!("{n} 件中 {ng} 件失敗") };
                 state.unattended.record(sid, ng == 0, format!("コンテナの自動起動（{}）：{text}", trigger.label()));
             }
+            let when = trigger.label();
+            Some(if ng == 0 {
+                Ok(format!("{n} 件（{when}）"))
+            } else {
+                Err(format!("{n} 件中 {ng} 件を起動できません（{when}）"))
+            })
         }
-        Ok(None) => {}
-        Err(e) => state.audit.record(AuditEvent {
-            event_id: 1100,
-            user: sid.into(),
-            action: "container autostart".into(),
-            target: String::new(),
-            result: format!("failure: {e}"),
-            remote: None,
-            s4u: true,
-        }),
+        Ok(None) => None,
+        Err(e) => {
+            state.audit.record(AuditEvent {
+                event_id: 1100,
+                user: sid.into(),
+                action: "container autostart".into(),
+                target: String::new(),
+                result: format!("failure: {e}"),
+                remote: None,
+                s4u: true,
+            });
+            Some(Err(e))
+        }
     }
 }
 

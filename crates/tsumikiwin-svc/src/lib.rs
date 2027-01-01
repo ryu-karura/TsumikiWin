@@ -303,16 +303,17 @@ fn signed_in_users() -> Vec<Arc<winauth::UserContext>> {
 /// - `--no-auth`：現在のユーザー
 /// - それ以外（`--console` の Windows 認証・`--dev-auth`）：自動では行わない
 fn spawn_autostart(state: &Arc<AppState>, cfg: &Config, o: &Options, logons: Option<LogonEvents>) {
-    use tsumikiwin_api::autostart::{run_for, Trigger};
-    #[cfg(windows)]
-    use tsumikiwin_api::unattended::autostart;
+    use tsumikiwin_api::{autostart::Trigger, worker::autostart};
     if !cfg.autostart.enabled {
         tracing::info!("コンテナの自動起動は設定で無効です（[autostart] enabled = false）");
         return;
     }
     if o.no_auth {
         let state = state.clone();
-        tokio::spawn(async move { run_for(&state, &no_auth_user(), Trigger::AppStart).await });
+        tokio::spawn(async move {
+            let me = Arc::new(no_auth_user());
+            autostart(&state, &me.sid.clone(), Some(me), Trigger::AppStart).await
+        });
         return;
     }
     #[cfg(windows)]
@@ -371,17 +372,17 @@ async fn signed_in_user(session_id: u32) -> Option<Arc<winauth::UserContext>> {
 /// サインアウトで止まったコンテナを起動し直す。サインインしていない間も動かす人だけ。
 #[cfg(windows)]
 async fn autostart_after_logoff(state: &Arc<AppState>, sid: &str) {
-    use tsumikiwin_api::{autostart::Trigger, unattended};
+    use tsumikiwin_api::{autostart::Trigger, unattended, worker};
     if !unattended::is_enabled(state, sid) {
         return;
     }
     // 本人のプロセスが終わるのを待つ
     tokio::time::sleep(Duration::from_secs(15)).await;
     // 実行中のものは、止まる前の状態を見ているかもしれないため、終わってからやり直す
-    while state.autostart.is_running(sid) {
+    while state.autostart.is_running(sid) || state.worker.is_busy(sid, worker::Task::Autostart) {
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
-    unattended::autostart(state, sid, None, Trigger::Logoff).await;
+    worker::autostart(state, sid, None, Trigger::Logoff).await;
 }
 
 /// サインインしていないユーザー本人のトークン（`winauth::unattended::s4u_user`）。

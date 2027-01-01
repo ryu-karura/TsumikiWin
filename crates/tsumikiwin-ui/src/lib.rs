@@ -14,6 +14,7 @@ mod secrets;
 mod terminal;
 mod unattended;
 mod update;
+mod worker;
 
 use api::call;
 use leptos::prelude::*;

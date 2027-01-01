@@ -100,8 +100,8 @@ pub async fn start(o: &Options) -> Result<Running> {
     if cfg.autostart.enabled {
         let st = state.clone();
         tokio::spawn(async move {
-            let me = winauth::current_user();
-            tsumikiwin_api::autostart::run_for(&st, &me, tsumikiwin_api::autostart::Trigger::AppStart).await;
+            let me = Arc::new(winauth::current_user());
+            tsumikiwin_api::worker::autostart(&st, &me.sid.clone(), Some(me), tsumikiwin_api::autostart::Trigger::AppStart).await;
         });
     }
     let scheduler = cfg
