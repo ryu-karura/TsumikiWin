@@ -12,6 +12,7 @@ Web UI。Leptos 0.8 の CSR を wasm32 にビルドし（`trunk build`）、`tsu
 - `src/ports.rs`：公開ポートをブラウザーで開くリンクと、除外リストの設定ページのパネル（URL と除外の判定は `tsumikiwin-shared`）
 - `src/remote.rs`：接続先（SSH 接続先の登録と切り替え）。操作の対象と、対象で変わる文言は `tsumikiwin-shared` の `remote`
 - `src/data.rs`：設定ページの「保存データ」（接続先ごとの記録の量と削除）
+- `src/worker.rs`：設定ページの「常駐処理」（状態、停止と開始）
 - `src/unattended.rs`：設定ページの「サインインしていない間も動かす」（切替、確認、最後の結果）
 - `src/update.rs`：更新（設定ページのパネル、トップバーの「更新あり」、変更履歴の表示）
 - `src/map.rs`：接続図（データ、設定の変更、線の図）。線の図の線は描画の後に要素の位置を測って SVG で描く。入力欄は行の増減のときだけ作り直す

@@ -19,6 +19,7 @@ mod sockets;
 pub mod store;
 pub mod unattended;
 pub mod update;
+pub mod worker;
 mod ws;
 
 use axum::routing::{delete, get, post};
@@ -286,6 +287,7 @@ pub struct AppState {
     pub autostart: autostart::AutostartState,
     pub schedule: schedule::ScheduleState,
     pub unattended: unattended::UnattendedState,
+    pub worker: worker::WorkerState,
     pub console: console::ConsoleStore,
     pub configuring: map::Configuring,
     pub assets: Option<Arc<dyn StaticAssets>>,
@@ -332,6 +334,7 @@ impl AppState {
             autostart: Default::default(),
             schedule: Default::default(),
             unattended: Default::default(),
+            worker: Default::default(),
             console: Default::default(),
             configuring: Default::default(),
             cfg,
@@ -408,6 +411,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/autostart", get(h::autostart_get).put(h::autostart_put))
         .route("/autostart/container", axum::routing::put(h::autostart_set_one))
         .route("/autostart/run", post(h::autostart_run))
+        .route("/worker", get(worker::get).put(worker::put))
         .route("/unattended", get(unattended::get).put(unattended::put))
         .route("/schedules", get(schedule::list).post(schedule::create))
         .route("/schedules/{id}", axum::routing::put(schedule::update).delete(schedule::remove))

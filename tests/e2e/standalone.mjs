@@ -114,6 +114,22 @@ await step("単体モードでは、サインインしていない間の動作�
   assert.equal(await page.locator("#unattended .seg button:has-text('有効')").isDisabled(), true);
 });
 
+await step("常駐処理を停止・開始でき、スケジュールの画面にも出る", async () => {
+  const state = (t) => page.waitForFunction((t) => document.querySelector("#worker-state")?.textContent === t, t);
+  await state("動作中");
+  assert.equal(await page.locator("#worker .tasks li").count(), 3);
+  await page.click("#worker-toggle");
+  await state("停止中");
+  if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/worker.png` });
+  await page.click("a.navitem:has-text('スケジュール')");
+  await page.waitForSelector("#schedule-stopped");
+  await page.click("a.navitem:has-text('設定')");
+  await state("停止中");
+  await page.click("#worker-toggle");
+  await state("動作中");
+  await page.waitForSelector("#autostart-list li");
+});
+
 await step("自動起動を今すぐ実行すると結果が出る", async () => {
   await page.click("#autostart-run");
   await page.waitForSelector("#autostart-last");

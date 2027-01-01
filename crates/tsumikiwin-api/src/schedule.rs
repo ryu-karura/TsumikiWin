@@ -9,6 +9,7 @@ use crate::handlers::{audit_local, internal};
 use crate::http::{ApiError, Authed};
 use crate::session::Session;
 use crate::store::{ExportRecord, ScheduleRow, ScheduleRun};
+use crate::worker::{self, Task};
 use crate::{AppState, AuditEvent};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -386,26 +387,53 @@ where
     }
     tokio::time::sleep(FIRST_TICK).await;
     loop {
-        if !state.store.schedule_due(now()).is_empty() {
-            run_due(&state, &users().await).await;
+        if !due_users(&state).is_empty() {
+            // 接続ごとに別のタスクで始め、終わるのを待たない
+            start_due(&state, &users().await);
         }
         tokio::time::sleep(TICK).await;
     }
 }
 
 /// 予定の時刻を過ぎたスケジュールを、本人のトークンで始める。`signed_in` はサインイン中のユーザー。
+/// 始め終わるまで待つ（手順の完了は待たない）。
 pub async fn run_due(state: &Arc<AppState>, signed_in: &[Arc<UserContext>]) {
-    for sid in state.store.schedule_due(now()) {
-        let own = signed_in.iter().find(|u| u.sid == sid).cloned();
-        match crate::unattended::user_for(state, &sid, own).await {
-            Ok(Some(u)) => {
-                if u.s4u {
-                    state.unattended.record(&sid, true, "スケジュールの実行：権限の用意に成功");
-                }
-                tick(state, &u, now());
+    for h in start_due(state, signed_in) {
+        let _ = h.await;
+    }
+}
+
+/// 予定の時刻を過ぎたスケジュールがあり、常駐処理を停止していないユーザー。
+fn due_users(state: &AppState) -> Vec<String> {
+    state.store.schedule_due(now()).into_iter().filter(|sid| !state.store.worker_stopped(sid)).collect()
+}
+
+fn start_due(state: &Arc<AppState>, signed_in: &[Arc<UserContext>]) -> Vec<tokio::task::JoinHandle<()>> {
+    due_users(state)
+        .into_iter()
+        .filter_map(|sid| {
+            let own = signed_in.iter().find(|u| u.sid == sid).cloned();
+            let (st, id) = (state.clone(), sid.clone());
+            worker::start(state, &sid, Task::Schedule, async move { due(&st, &id, own).await })
+        })
+        .collect()
+}
+
+async fn due(state: &Arc<AppState>, sid: &str, own: Option<Arc<UserContext>>) -> worker::Outcome {
+    match crate::unattended::user_for(state, sid, own).await {
+        // 権限を用意している間に停止されたら、予定を残したままやめる
+        Ok(_) if state.store.worker_stopped(sid) => None,
+        Ok(Some(u)) => {
+            if u.s4u {
+                state.unattended.record(sid, true, "スケジュールの実行：権限の用意に成功");
             }
-            Ok(None) => {}
-            Err(e) => fail_due(state, &sid, now(), &e),
+            tick(state, &u, now());
+            Some(Ok("時刻の来た予定を始めました".into()))
+        }
+        Ok(None) => None,
+        Err(e) => {
+            fail_due(state, sid, now(), &e);
+            Some(Err(e))
         }
     }
 }
@@ -783,7 +811,8 @@ pub async fn list(State(state): St, Authed(s): Authed) -> R {
             })
         })
         .collect();
-    Ok(Json(json!({ "items": items, "when": state.cfg.schedule_when, "available": !s.user.elevated && s.remote.is_none() })))
+    Ok(Json(json!({ "items": items, "when": state.cfg.schedule_when, "stopped": state.store.worker_stopped(&s.user.sid),
+        "available": !s.user.elevated && s.remote.is_none() })))
 }
 
 pub async fn create(State(state): St, Authed(s): Authed, Json(b): Json<Spec>) -> R {

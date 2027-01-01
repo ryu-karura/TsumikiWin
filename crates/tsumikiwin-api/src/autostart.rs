@@ -83,6 +83,16 @@ impl AutostartState {
     }
 }
 
+/// 途中で止まっても、実行中の印を必ず消す。
+struct Running<'a>(&'a AutostartState, &'a str);
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut r) = self.0.running.lock() {
+            r.remove(self.1);
+        }
+    }
+}
+
 fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
@@ -112,6 +122,9 @@ pub async fn run_for(state: &Arc<AppState>, user: &UserContext, trigger: Trigger
     if !state.autostart.running.lock().unwrap().insert(sid.to_string()) {
         return None;
     }
+    let _running = Running(&state.autostart, sid);
+    // 実行中に常駐処理が停止されたら、残りはやめる（「今すぐ実行」は続ける）
+    let halted = || trigger != Trigger::Manual && state.store.worker_stopped(sid);
     tracing::info!("コンテナの自動起動を始めます（{}、{account}、{} 件）", trigger.label(), names.len());
     let started_at = now();
 
@@ -147,8 +160,14 @@ pub async fn run_for(state: &Arc<AppState>, user: &UserContext, trigger: Trigger
             }
         }
         // 先に起動したコンテナ（DB など）の準備を待つ
-        if let Some(&sec) = delays.get(&name) {
+        if let Some(&sec) = delays.get(&name).filter(|_| !halted()) {
             tokio::time::sleep(std::time::Duration::from_secs(sec.into())).await;
+        }
+        if halted() {
+            items.push(Item {
+                name, ok: false, attempts: 0, message: "常駐処理を停止したため、起動していません".into()
+            });
+            continue;
         }
         let mut attempts = 0;
         let mut message = String::new();
@@ -156,6 +175,9 @@ pub async fn run_for(state: &Arc<AppState>, user: &UserContext, trigger: Trigger
         for delay in std::iter::once(None).chain(state.cfg.autostart_retry.iter().copied().map(Some)) {
             if let Some(d) = delay {
                 tokio::time::sleep(d).await;
+                if halted() {
+                    break;
+                }
             }
             attempts += 1;
             let cmd = match c::container_action(c::ContainerAction::Start, std::slice::from_ref(&name), false, false, 0) {
@@ -202,7 +224,6 @@ pub async fn run_for(state: &Arc<AppState>, user: &UserContext, trigger: Trigger
         tracing::info!("コンテナの自動起動が終わりました（{account}）");
     }
     state.autostart.last.lock().unwrap().insert(sid.to_string(), report.clone());
-    crate::restarts::check(state, user).await;
-    state.autostart.running.lock().unwrap().remove(sid);
+    let _ = crate::restarts::check(state, user).await;
     Some(report)
 }

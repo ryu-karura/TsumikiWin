@@ -1502,7 +1502,14 @@ impl tsumikiwin_api::unattended::UnattendedLogon for FakeS4u {
         use std::sync::atomic::Ordering::SeqCst;
         self.calls.fetch_add(1, SeqCst);
         let r = if self.fail.load(SeqCst) { Err("権利がありません".to_string()) } else { Ok(plain_user(sid, true)) };
-        Box::pin(async move { r })
+        let sid = sid.to_string();
+        Box::pin(async move {
+            assert!(!sid.contains("panic"), "テスト用の内部エラー");
+            if sid.contains("hang") {
+                std::future::pending::<()>().await;
+            }
+            r
+        })
     }
 }
 fn plain_user(sid: &str, s4u: bool) -> winauth::UserContext {
@@ -1527,7 +1534,14 @@ impl AuditLog {
 
 fn unattended_app(enabled: bool) -> (Arc<AppState>, axum::Router, Arc<FakeS4u>, Arc<AuditLog>) {
     let (s4u, audit) = (Arc::new(FakeS4u::default()), Arc::new(AuditLog::default()));
-    let cfg = ApiConfig { secure_cookie: false, autostart_retry: vec![], unattended_enabled: enabled, ..Default::default() };
+    let cfg = ApiConfig {
+        secure_cookie: false,
+        autostart_retry: vec![],
+        unattended_enabled: enabled,
+        autostart_when: Some("テスト".into()),
+        schedule_when: Some("テスト".into()),
+        ..Default::default()
+    };
     let runner = Runner::new(StdSpawner, env!("CARGO_BIN_EXE_fake-wslc"), 4);
     let st = AppState::new(cfg, Arc::new(DevAuthenticator), Arc::new(runner), Arc::new(Store::memory().unwrap()), audit.clone(), None);
     st.unattended.provide(s4u.clone());
@@ -1661,4 +1675,102 @@ async fn unattended_schedule_runs_or_records_the_failure() {
     }
     assert_eq!(st.store.schedule_runs(me, id, 9)[0].outcome, "success");
     assert!(audit.take().iter().any(|l| l.contains("action=schedule run") && l.ends_with("result=success logon=s4u")));
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64
+}
+
+#[tokio::test]
+async fn worker_stops_and_starts_only_my_own_connection() {
+    use tsumikiwin_api::{autostart::Trigger, schedule::run_due, worker::autostart};
+    let (st, a, _, audit) = unattended_app(true);
+    let (sid, csrf) = login(&a, "rt", false).await;
+    let (other, _) = login(&a, "other", false).await;
+    let (me, path) = ("S-1-5-21-dev-rt", "/api/worker");
+    let signed_in = [Arc::new(plain_user(me, false))];
+    st.store.set_autostart(me, &["db".into()]).unwrap();
+    st.store.add_schedule(me, &schedule("stop", &["web"], "").to_string(), Some(unix_now() - 5)).unwrap();
+    assert_eq!(call(&a, "GET", path, Some(&sid), None, None).await.body["state"], "running", "初期値は動作中");
+
+    let set = |running: bool| json!({ "running": running });
+    assert_eq!(call(&a, "PUT", path, Some(&sid), None, Some(set(false))).await.status, StatusCode::FORBIDDEN);
+    audit.take();
+    assert_eq!(call(&a, "PUT", path, Some(&sid), Some(&csrf), Some(set(false))).await.body["state"], "stopped");
+    assert!(audit.take()[0].contains("action=worker stop"));
+    assert_eq!(call(&a, "GET", "/api/schedules", Some(&sid), None, None).await.body["stopped"], true);
+    assert_eq!(call(&a, "GET", path, Some(&other), None, None).await.body["state"], "running", "ほかの人は変わらない");
+
+    // サインインしていない間の動作が有効でも、どのきっかけでも動かない
+    st.store.set_unattended(me, Some(1)).unwrap();
+    autostart(&st, me, Some(signed_in[0].clone()), Trigger::Logon).await;
+    run_due(&st, &signed_in).await;
+    assert!(audit.take().is_empty());
+    assert_eq!(st.store.schedule_due(unix_now()), [me], "予定は残す");
+    // 「今すぐ実行」は使える
+    assert_eq!(call(&a, "POST", "/api/autostart/run", Some(&sid), Some(&csrf), None).await.status, StatusCode::OK);
+
+    audit.take();
+    assert_eq!(call(&a, "PUT", path, Some(&sid), Some(&csrf), Some(set(true))).await.body["state"], "running");
+    assert_eq!(audit.take().len(), 1, "開始しただけでは、自動起動をしない");
+    run_due(&st, &signed_in).await;
+    assert!(st.store.schedule_due(unix_now()).is_empty());
+    autostart(&st, me, Some(signed_in[0].clone()), Trigger::Logon).await;
+    let g = call(&a, "GET", path, Some(&sid), None, None).await.body;
+    assert_eq!((&g["tasks"][0]["last"]["ok"], &g["tasks"][1]["last"]["ok"]), (&json!(true), &json!(true)), "{g}");
+
+    let (asid, acsrf) = login(&a, "root-admin", true).await;
+    assert_eq!(call(&a, "GET", path, Some(&asid), None, None).await.body["available"], false);
+    assert_eq!(call(&a, "PUT", path, Some(&asid), Some(&acsrf), Some(set(false))).await.status, StatusCode::CONFLICT);
+}
+
+/// 実行の途中で停止したら、まだ起動していないコンテナから後をやめる。
+#[tokio::test]
+async fn worker_stop_halts_a_running_autostart() {
+    use tsumikiwin_api::{autostart::Trigger, worker};
+    let (st, _, _, _) = unattended_app(true);
+    let me = "S-1-rt";
+    st.store.set_autostart(me, &["db".into()]).unwrap();
+    st.store.set_autostart_delays(me, &[("db".to_string(), 1)].into()).unwrap();
+    let st2 = st.clone();
+    let h = tokio::spawn(async move { worker::autostart(&st2, me, Some(Arc::new(plain_user(me, false))), Trigger::AppStart).await });
+    while !st.autostart.is_running(me) {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    st.store.set_worker_stopped(me, Some(1)).unwrap();
+    h.await.unwrap();
+    let r = st.autostart.last(me).unwrap();
+    assert!(!r.items[0].ok && r.items[0].attempts == 0 && r.items[0].message.contains("停止した"), "{r:?}");
+    assert!(!st.autostart.is_running(me) && !st.worker.is_busy(me, worker::Task::Autostart));
+}
+
+#[tokio::test]
+async fn one_connection_does_not_block_or_break_the_others() {
+    use tsumikiwin_api::{schedule::run_due, worker::Task};
+    let (st, a, _, _) = unattended_app(true);
+    let (sid, _) = login(&a, "panic", false).await;
+    let (bad, slow, good) = ("S-1-5-21-dev-panic", "S-1-hang", "S-1-rt");
+    let add = |who: &str| {
+        st.store.set_unattended(who, Some(1)).unwrap();
+        st.store.add_schedule(who, &schedule("stop", &["web"], "").to_string(), Some(unix_now() - 5)).unwrap();
+    };
+    for who in [bad, slow, good] {
+        add(who);
+    }
+    // 1 回目も、終わらない接続が残っている 2 回目も、ほかの接続は動く
+    for _ in 0..2 {
+        let _ = tokio::time::timeout(Duration::from_millis(500), run_due(&st, &[])).await;
+        for _ in 0..200 {
+            if !st.store.schedule_due(unix_now()).contains(&good.to_string()) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(!st.store.schedule_due(unix_now()).contains(&good.to_string()));
+        assert!(st.worker.is_busy(slow, Task::Schedule) && !st.worker.is_busy(bad, Task::Schedule));
+        add(good);
+    }
+    let g = call(&a, "GET", "/api/worker", Some(&sid), None, None).await.body;
+    assert_eq!(g["state"], "failed");
+    assert!(g["tasks"][1]["last"]["message"].as_str().unwrap().contains("内部エラー"), "{g}");
 }
